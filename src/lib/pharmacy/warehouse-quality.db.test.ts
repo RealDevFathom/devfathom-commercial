@@ -24,6 +24,7 @@ let tenancy: typeof import('@/lib/tenancy/scoped-db'),
   temperature: typeof import('./temperature-log');
 const run = <T>(work: (db: ScopedDb) => Promise<T>) => tenancy.withTenantDb(organizationId, work);
 const testRules: string[] = [];
+const safetyOnly = { safety: true, inventory: false };
 const expiry = new Date('2090-01-01T00:00:00Z');
 
 describe('warehouse temperature, custody and recall on PostgreSQL', () => {
@@ -218,10 +219,12 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
     });
   });
 
-  it('records witnessed disposal of a fully quarantined free lot without posting a zero-value journal', async () => {
+  async function disposalFixture(loose = false) {
     const f = await fixture();
-    const disposerId = 'disposer-' + tag,
-      witnessId = 'witness-' + tag;
+    const position = { inventoryLotId: f.lot.id, stockLocationId: f.source.id };
+    const disposerId = 'disposer-' + f.lot.id,
+      witnessId = 'witness-' + f.lot.id,
+      department = 'DISPOSAL-' + f.lot.id;
     const pin = '5837';
     const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
     const pinHash = await hashOperatorCredential('PIN', pin);
@@ -232,14 +235,13 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
       })
     );
     const incident = await run(async (db) => {
-      const department = 'DISPOSAL';
       await db.organizationDepartment.create({
-        data: { organizationId, key: department, name: 'Disposal' },
+        data: { organizationId, key: department, name: department },
       });
       const role = await db.organizationRole.create({
         data: {
           organizationId,
-          key: 'disposal-inventory',
+          key: 'disposal-inventory-' + f.lot.id,
           name: 'Inventory operator',
           permissions: {
             create: { organizationId, capability: 'pharmacy:inventory', effect: 'ALLOW' },
@@ -273,35 +275,39 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
       await db.pharmacyStockMovement.create({
         data: {
           ...from,
-          inventoryLotId: f.lot.id,
-          stockLocationId: f.source.id,
+          ...position,
           kind: 'RECEIPT',
           disposition: 'QUARANTINE',
           quantityUnits: 10,
-          sealedPackDelta: 1,
-          looseUnitDelta: 0,
+          sealedPackDelta: loose ? 0 : 1,
+          looseUnitDelta: loose ? 10 : 0,
           idempotencyKey: 'free-held:' + f.lot.id,
         },
       });
       return quality.openWarehouseIncident(db, from, {
-        inventoryLotId: f.lot.id,
-        stockLocationId: f.source.id,
+        ...position,
         quantityUnits: 10,
         quarantineUnits: 10,
         reason: 'Damaged free stock',
         sourceKey: 'free:' + f.lot.id,
       });
     });
-    await run((db) =>
-      quality.reviewWarehouseQuality(db, from, {
-        incidentId: incident.id,
-        decision: 'DISPOSE',
-        reason: 'Destruction approved',
-        evidenceRef: 'QA authorisation',
-      })
-    );
+    const approve = () =>
+      run((db) =>
+        quality.reviewWarehouseQuality(
+          db,
+          from,
+          {
+            incidentId: incident.id,
+            decision: 'DISPOSE',
+            reason: 'Destruction approved',
+            evidenceRef: 'QA authorisation',
+          },
+          safetyOnly
+        )
+      );
     const { pharmacyInventoryRouter } = await import('@/server/routers/pharmacy-inventory');
-    const dispose = (witnessPin: string) =>
+    const dispose = (witnessPin: string, units = 10, sequence = 1) =>
       run((db) => {
         const api = pharmacyInventoryRouter.createCaller({
           db,
@@ -312,7 +318,7 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
               id: disposerId,
               role: 'EMPLOYEE',
               status: 'ACTIVE',
-              department: 'DISPOSAL',
+              department,
             },
           },
           organization: { id: organizationId, vertical: 'PHARMACY' },
@@ -330,17 +336,36 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
         } as never);
         return api.writeOff({
           branchId: site,
-          inventoryLotId: f.lot.id,
-          stockLocationId: f.source.id,
+          ...position,
           disposition: 'QUARANTINE',
-          units: 10,
+          units,
           witnessId,
           witnessPin,
           reason: 'Approved destruction',
           evidenceRef: 'Disposal certificate',
-          idempotencyKey: 'free-dispose:' + f.lot.id,
+          idempotencyKey: `free-dispose:${f.lot.id}:${sequence}`,
         });
       });
+    const manualRelease = (units: number) =>
+      run((db) =>
+        operations.releaseQuarantinedPart(db, from, {
+          ...position,
+          units,
+          reason: 'Manual release',
+          idempotencyKeyPrefix: 'manual:' + randomUUID(),
+          rights: safetyOnly,
+        })
+      );
+    const decision = () =>
+      run((db) =>
+        db.pharmacyWarehouseQualityIncident.findUniqueOrThrow({ where: { id: incident.id } })
+      );
+    return { f, position, approve, dispose, pin, witnessId, manualRelease, decision };
+  }
+
+  it('records witnessed disposal of a fully quarantined free lot without posting a zero-value journal', async () => {
+    const { f, approve, dispose, pin, witnessId } = await disposalFixture();
+    await approve();
     await expect(dispose('9753')).rejects.toThrow();
     const written = await dispose(pin);
     expect(written.movement).toMatchObject({
@@ -385,6 +410,132 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
       custodyCount: 1,
       journalCount: 0,
       audit: { metadata: { witnessId, pinVerified: true } },
+    });
+  });
+
+  it.each([{ parts: [10] }, { parts: [4, 6] }])(
+    'releases an independent hold in the same bin after witnessed disposal of $parts units',
+    async ({ parts }) => {
+      const { f, position, approve, dispose, pin, witnessId, manualRelease, decision } =
+        await disposalFixture(parts.length > 1);
+      const second = await run(async (db) => {
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...from,
+            ...position,
+            kind: 'RECEIPT',
+            disposition: 'QUARANTINE',
+            quantityUnits: 10,
+            sealedPackDelta: 1,
+            looseUnitDelta: 0,
+            idempotencyKey: 'storage-held:' + f.lot.id,
+          },
+        });
+        return quality.openWarehouseIncident(db, from, {
+          ...position,
+          quantityUnits: 10,
+          quarantineUnits: 10,
+          reason: 'Storage review',
+          sourceKey: 'storage:' + f.lot.id,
+        });
+      });
+      const balances = () =>
+        run((db) =>
+          db.pharmacyStockBalance.findMany({
+            where: { organizationId, branchId: site, ...position, onHandUnits: { gt: 0 } },
+            select: { disposition: true, onHandUnits: true },
+          })
+        );
+      const approved = await approve();
+      let pending = 10;
+      for (const [index, units] of parts.entries()) {
+        await expect(manualRelease(pending)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+        const { movement, custody } = await dispose(pin, units, index + 1);
+        expect(movement).toMatchObject({
+          ...position,
+          kind: 'WRITE_OFF',
+          disposition: 'QUARANTINE',
+          quantityUnits: -units,
+        });
+        expect(custody).toMatchObject({ movementId: movement.id, witnessId });
+        pending -= units;
+        if (pending) expect(await decision()).toMatchObject({ disposedUnits: 10 - pending });
+        const queue = await run((db) => quality.listWarehouseQuality(db, from));
+        expect(queue.find((row) => row.id === approved.id)).toMatchObject({
+          status: 'DISPOSE',
+          quantityUnits: 10,
+          remainingDisposalUnits: pending,
+        });
+        expect(queue.find((row) => row.id === second.id)).toMatchObject({
+          status: 'OPEN',
+          remainingDisposalUnits: 0,
+        });
+        expect(await balances()).toEqual([
+          { disposition: 'QUARANTINE', onHandUnits: 10 + pending },
+        ]);
+      }
+      const released = await run((db) =>
+        quality.reviewWarehouseQuality(
+          db,
+          from,
+          {
+            incidentId: second.id,
+            decision: 'RELEASE',
+            destinationBinCode: f.source.code,
+            reason: 'Storage verified',
+            evidenceRef: 'QA storage report',
+          },
+          safetyOnly
+        )
+      );
+      expect(released).toMatchObject({ id: second.id, status: 'RELEASE' });
+      expect(await balances()).toEqual([{ disposition: 'AVAILABLE', onHandUnits: 10 }]);
+      expect(await decision()).toMatchObject({
+        status: 'DISPOSE',
+        quarantineUnits: 10,
+        disposedUnits: 10,
+      });
+    }
+  );
+
+  it('keeps the disposal reserve intact across unrelated write-offs before and after approval', async () => {
+    const { position, approve, dispose, pin, manualRelease, decision } = await disposalFixture();
+    const writeOffManualHold = async (sequence: number) => {
+      await run(async (db) => {
+        const key = `manual-stock:${position.inventoryLotId}:${sequence}`;
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...from,
+            ...position,
+            kind: 'RECEIPT',
+            disposition: 'AVAILABLE',
+            quantityUnits: 10,
+            sealedPackDelta: 1,
+            looseUnitDelta: 0,
+            idempotencyKey: key,
+          },
+        });
+        await operations.quarantinePart(db, from, {
+          ...position,
+          units: 10,
+          reason: 'Separate manual hold',
+          idempotencyKeyPrefix: key,
+        });
+      });
+      await dispose(pin, 10, sequence);
+    };
+    // The open incident protects its own pack during the earlier write-off.
+    await writeOffManualHold(1);
+    const approved = await approve();
+    await expect(manualRelease(10)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    // A write-off has no incident ID. The second manual pack also leaves first.
+    await writeOffManualHold(2);
+    await expect(manualRelease(10)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    expect(await decision()).toMatchObject({ status: 'DISPOSE', disposedUnits: 0 });
+    const queue = await run((db) => quality.listWarehouseQuality(db, from));
+    expect(queue.find((row) => row.id === approved.id)).toMatchObject({
+      quantityUnits: 10,
+      remainingDisposalUnits: 10,
     });
   });
 
@@ -439,16 +590,34 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
           units: 10,
           reason: 'manual',
           idempotencyKeyPrefix: 'bypass',
+          rights: safetyOnly,
         })
       )
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    const review = {
+      incidentId: incident.id,
+      reason: 'Stability verified.',
+      evidenceRef: 'QA doc',
+    };
+    // The reviewer lost safety access after opening the desk but still has inventory access.
+    for (const decision of ['RELEASE', 'RETURN', 'DISPOSE'] as const) {
+      await expect(
+        run((db) =>
+          quality.reviewWarehouseQuality(
+            db,
+            from,
+            { ...review, decision },
+            {
+              safety: false,
+              inventory: true,
+            }
+          )
+        )
+      ).rejects.toMatchObject({ reason: 'QUARANTINE_RELEASE_REFUSED' });
+    }
+    expect(await run(balances)).toEqual([{ disposition: 'QUARANTINE', onHandUnits: 10 }]);
     await run((db) =>
-      quality.reviewWarehouseQuality(db, from, {
-        incidentId: incident.id,
-        decision: 'RELEASE',
-        reason: 'Stability verified.',
-        evidenceRef: 'QA doc',
-      })
+      quality.reviewWarehouseQuality(db, from, { ...review, decision: 'RELEASE' }, safetyOnly)
     );
     expect(await run(balances)).toEqual([{ disposition: 'AVAILABLE', onHandUnits: 10 }]);
   });
@@ -544,7 +713,12 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
     };
     const review = (code?: string) =>
       run((db) =>
-        quality.reviewWarehouseQuality(db, from, { ...decision, destinationBinCode: code })
+        quality.reviewWarehouseQuality(
+          db,
+          from,
+          { ...decision, destinationBinCode: code },
+          safetyOnly
+        )
       );
     const state = () =>
       run(async (db) => ({
@@ -725,18 +899,16 @@ describe('warehouse temperature, custody and recall on PostgreSQL', () => {
       reason: 'Verified loading log',
       evidenceRef: 'Corrected logger log',
     };
-    await expect(run((db) => quality.reviewWarehouseQuality(db, from, release))).rejects.toThrow();
-    await run((db) =>
-      quality.reviewWarehouseQuality(db, from, { ...release, destinationBinCode: releaseBin.code })
-    );
-    await run((db) =>
-      quality.reviewWarehouseQuality(db, from, { ...release, destinationBinCode: releaseBin.code })
-    );
     await expect(
-      run((db) =>
-        quality.reviewWarehouseQuality(db, from, { ...release, destinationBinCode: f.source.code })
-      )
+      run((db) => quality.reviewWarehouseQuality(db, from, release, safetyOnly))
     ).rejects.toThrow();
+    const releaseInto = (destinationBinCode: string) =>
+      run((db) =>
+        quality.reviewWarehouseQuality(db, from, { ...release, destinationBinCode }, safetyOnly)
+      );
+    await releaseInto(releaseBin.code);
+    await releaseInto(releaseBin.code);
+    await expect(releaseInto(f.source.code)).rejects.toThrow();
     expect(
       await run((db) =>
         quality.warehouseDispatchQualityReason(db, from, transfer.id, f.lot.id, f.source.id)

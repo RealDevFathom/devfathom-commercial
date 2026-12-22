@@ -1,10 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import {
-  PHARMACY_APPROVED_MESSAGE,
-  PHARMACY_AWAITING_APPROVAL_MESSAGE,
-} from '@/lib/pharmacy/approval-status';
+import { PHARMACY_AWAITING_APPROVAL_MESSAGE } from '@/lib/pharmacy/approval-status';
 import { PharmacyApprovalNotice } from './approval-notice';
 
 const now = new Date('2026-11-18T12:00:00Z');
@@ -53,16 +50,15 @@ describe('PharmacyApprovalNotice', () => {
     expect(screen.getByText('Ask your owner or manager to finish these steps.')).toBeVisible();
   });
 
-  it('says a recently approved pharmacy can sell', () => {
-    render(
+  it('renders no card after approval', () => {
+    const { container } = render(
       <PharmacyApprovalNotice
         approval={{ state: 'APPROVED', approvedAt: '2026-11-18T09:00:00.000Z' }}
         canFinishOnboarding
         now={now}
       />
     );
-    expect(screen.getByRole('heading', { name: 'Pharmacy approved' })).toBeVisible();
-    expect(screen.getByRole('status')).toHaveTextContent(PHARMACY_APPROVED_MESSAGE);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('renders nothing for a pharmacy approved long ago or without an answer', () => {

@@ -8,6 +8,7 @@ describe('SubstitutionForm', () => {
     const submit = vi.fn();
     render(
       <SubstitutionForm
+        reviewItemId="fixture-review"
         prescribed={{ id: 'original', label: 'Tablet 10mg' }}
         choices={[{ id: 'replacement', label: 'Tablet 10mg · alternate brand' }]}
         onSubmit={submit}
@@ -38,6 +39,8 @@ describe('SubstitutionForm', () => {
     fireEvent.click(button);
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({
+        evidenceReviewItemId: 'fixture-review',
+        acknowledged: true,
         suppliedPresentationId: 'replacement',
         patientCommunication: 'Alternate brand explained',
       })

@@ -28,7 +28,11 @@ describe('trusted request origin (DEV-957 phase 2)', () => {
       expect(
         trustedRequestOrigin(
           new Request('http://placeholder/x', {
-            headers: { host: internal, 'x-forwarded-host': 'tenant.example', 'x-forwarded-proto': 'https' },
+            headers: {
+              host: internal,
+              'x-forwarded-host': 'tenant.example',
+              'x-forwarded-proto': 'https',
+            },
           })
         )
       ).toBe('https://tenant.example');
@@ -46,7 +50,11 @@ describe('trusted request origin (DEV-957 phase 2)', () => {
     expect(trustedRequestOrigin(noHostHeader)).toBe('https://tenant.example');
     // A TLS-terminating proxy may still say https for the host the client really reached.
     const tls = new Request('http://tenant.example/x', {
-      headers: { host: 'tenant.example', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example' },
+      headers: {
+        host: 'tenant.example',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'evil.example',
+      },
     });
     expect(trustedRequestOrigin(tls)).toBe('https://tenant.example');
   });

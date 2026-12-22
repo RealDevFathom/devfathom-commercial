@@ -61,6 +61,7 @@ vi.mock('@/lib/trpc', () => ({
       organizationAdmin: {
         overview: { invalidate: state.invalidateOverview },
         memberAccess: { invalidate: vi.fn() },
+        convertedBranchAccess: { invalidate: vi.fn() },
       },
     }),
     organizationAdmin: {
@@ -68,6 +69,12 @@ vi.mock('@/lib/trpc', () => ({
       departments: { useQuery: () => state.departments },
       roles: { useQuery: () => state.roles },
       memberAccess: { useQuery: state.memberAccess },
+      convertedBranchAccess: {
+        useQuery: () => ({ data: { converted: [], notConverted: [], withoutBranchLimit: [] } }),
+      },
+      keepConvertedBranchAccess: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+      },
       setMemberSubRole: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) },
       applyMemberRoleTemplate: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -799,5 +806,106 @@ describe('pharmacy team without HR', () => {
     expect(members.getByText('Pharmacy owner')).toBeVisible();
     expect(members.getByText('Ayesha')).toBeVisible();
     expect(members.getByText('Invited')).toBeVisible();
+  });
+});
+
+describe('team heading count (QA pack 12)', () => {
+  it('does not say "departments" in a pharmacy workspace that reads the directory', () => {
+    state.vertical = 'PHARMACY';
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'a',
+          name: 'Ayesha',
+          title: 'Pharmacist',
+          department: 'COUNTER',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+    render(<TeamContent />);
+    expect(screen.getByText('1 team member in this pharmacy.')).toBeVisible();
+    expect(screen.queryByText(/departments/)).toBeNull();
+  });
+
+  it('keeps the departments wording in every other workspace', () => {
+    state.vertical = verticalForModuleKey('restaurant-core')!;
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'a',
+          name: 'Ayesha',
+          title: 'Cook',
+          department: 'KITCHEN',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+    render(<TeamContent />);
+    expect(screen.getByText('1 team member across 1 departments.')).toBeVisible();
+  });
+});
+
+describe('team directory accessibility', () => {
+  beforeEach(() => {
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'casey',
+          name: 'Casey Brooks',
+          title: 'Designer',
+          department: 'FRONT_OF_HOUSE',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+        {
+          id: 'sam',
+          name: 'Sam Patel',
+          title: 'Engineer',
+          department: 'ENGINEERING',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+  });
+
+  it('labels the department filter and matching card without changing the filter key', () => {
+    render(<TeamContent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Front of house' }));
+    const card = screen.getByRole('link', { name: /Casey Brooks/ });
+    expect(within(card).getByText('Front of house')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Sam Patel/ })).toBeNull();
+  });
+
+  it('puts member names directly below the Team heading without changing their links', () => {
+    render(<TeamContent />);
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
+    expect(screen.getAllByRole('heading', { level: 2 })).toEqual([
+      screen.getByRole('heading', { level: 2, name: 'Casey Brooks' }),
+      screen.getByRole('heading', { level: 2, name: 'Sam Patel' }),
+    ]);
+    expect(screen.getByRole('link', { name: /Casey Brooks/ })).toHaveAttribute(
+      'href',
+      '/team/casey'
+    );
+  });
+
+  it('keeps the empty results heading at level two after filtering', () => {
+    render(<TeamContent />);
+    fireEvent.change(screen.getByPlaceholderText('Search by name or role...'), {
+      target: { value: 'No such member' },
+    });
+
+    expect(screen.getByRole('heading', { level: 2, name: 'No team members found' })).toBeVisible();
   });
 });

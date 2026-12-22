@@ -9,6 +9,21 @@ import { signOutEverything } from '@/lib/auth/sign-out';
 import { trpc } from '@/lib/trpc';
 import { AuthenticatorQrCode } from '@/app/(app)/settings/approval-authenticator-section';
 
+/** The setup key in groups of four, easier to read and type on a phone. */
+function groupsOfFour(secret: string): string {
+  return secret.replace(/\s+/g, '').replace(/(.{4})(?=.)/g, '$1 ');
+}
+
+async function copyText(text: string, done: (copied: boolean) => void) {
+  try {
+    await navigator.clipboard.writeText(text);
+    done(true);
+    setTimeout(() => done(false), 3000);
+  } catch {
+    done(false);
+  }
+}
+
 type Step =
   | { kind: 'password' }
   | { kind: 'scan'; secret: string; otpauthUri: string }
@@ -31,6 +46,7 @@ export function ApprovalAuthenticatorSetupForm({
   const [code, setCode] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const begin = trpc.approvalAuthenticator.beginEnrollment.useMutation({
     onSuccess: (data) => {
@@ -126,7 +142,10 @@ export function ApprovalAuthenticatorSetupForm({
             Open an authenticator app on your phone, such as Google Authenticator or Microsoft
             Authenticator.
           </li>
-          <li>Scan this QR code, or add an account with the setup key below.</li>
+          <li>
+            Scan this QR code, or add an account with the setup key below. On this phone, use
+            &quot;Open in authenticator app&quot; or copy the key.
+          </li>
           <li>Enter the 6-digit code the app shows.</li>
         </ol>
         <AuthenticatorQrCode uri={step.otpauthUri} />
@@ -134,9 +153,28 @@ export function ApprovalAuthenticatorSetupForm({
           <p className="mb-1 font-mono text-[11px] font-medium uppercase tracking-wider text-text-muted">
             Setup key
           </p>
-          <code className="block rounded-[var(--radius-xs)] border border-border bg-surface-card px-3 py-2 font-mono text-xs break-all text-text-strong">
-            {step.secret}
+          <code
+            aria-label="Setup key"
+            className="block rounded-[var(--radius-xs)] border border-border bg-surface-card px-3 py-2 font-mono text-xs break-words text-text-strong"
+          >
+            {groupsOfFour(step.secret)}
           </code>
+          <div className="mt-2 flex flex-wrap gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => void copyText(step.secret, setCopied)}
+            >
+              {copied ? 'Copied' : 'Copy key'}
+            </Button>
+            <a
+              href={step.otpauthUri}
+              className="inline-flex min-h-11 items-center rounded-control border border-border px-3 text-sm font-medium text-text-strong"
+            >
+              Open in authenticator app
+            </a>
+          </div>
         </div>
         <label className="block text-sm text-text-body">
           6-digit code from your app
@@ -185,6 +223,19 @@ export function ApprovalAuthenticatorSetupForm({
           </li>
         ))}
       </ul>
+      <div className="flex flex-wrap gap-3 print:hidden">
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          onClick={() => void copyText(step.recoveryCodes.join('\n'), setCopied)}
+        >
+          {copied ? 'Copied' : 'Copy codes'}
+        </Button>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => window.print()}>
+          Print codes
+        </Button>
+      </div>
       <label className="flex items-start gap-2 text-sm text-text-body">
         <Checkbox
           className="mt-0.5"

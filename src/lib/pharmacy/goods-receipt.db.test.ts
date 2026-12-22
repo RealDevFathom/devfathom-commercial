@@ -251,6 +251,7 @@ type LineOverrides = {
   canonicalUnitsPerPack?: number;
   purchaseOrderLineId?: string | null;
   batchNumber?: string;
+  untracked?: boolean;
 };
 
 /** A DRAFT receipt with one line. `direct` takes the PUR-05 path instead. */
@@ -294,9 +295,12 @@ async function draftReceipt(
               : line.purchaseOrderLineId,
           medicineId: f.medicineId,
           packLevelId: f.packLevelId,
-          batchNumber: line.batchNumber ?? `B-${tag(label)}`,
-          printedExpiry: EXPIRY,
-          expiryPrecision: 'DAY',
+          batchNumber: line.untracked ? null : (line.batchNumber ?? `B-${tag(label)}`),
+          printedExpiry: line.untracked ? null : EXPIRY,
+          expiryPrecision: line.untracked ? null : 'DAY',
+          untracked: line.untracked ?? false,
+          untrackedAcknowledgedById: line.untracked ? RECEIVER : null,
+          untrackedAcknowledgedAt: line.untracked ? RECEIVED_AT : null,
           printedMrpMinor: 25_000,
           canonicalUnitsPerPack: unitsPerPack,
           receivedPacks,
@@ -355,6 +359,54 @@ beforeAll(async () => {
   );
 }, 120_000);
 
+async function enableReceivingWarehouse(branchId: string) {
+  const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+  const start = new Date('2026-01-01T00:00:00Z');
+  const end = new Date('2028-01-01T00:00:00Z');
+  const rules = await withPlatformDb((db) =>
+    db.jurisdictionRuleSet.create({
+      data: {
+        code: tag('warehouse-rules'),
+        version: 1,
+        effectiveFrom: start,
+        licenceCategories: {},
+        permittedSchedules: {},
+        prescriptionOnlyClasses: {},
+        prescriptionRetentionDays: {},
+        controlledRegisterFlags: {},
+        pharmacistCoverageRule: {},
+        recordRetentionByClass: {},
+      },
+    })
+  );
+  await inOrg(ORG_A, async (db) => {
+    await db.pharmacyBranch.update({ where: { id: branchId }, data: { warehouseEnabled: true } });
+    await db.branchRegulatoryProfile.create({
+      data: {
+        organizationId: ORG_A,
+        branchId,
+        version: 1,
+        effectiveFrom: start,
+        provinceCode: 'PB',
+        jurisdictionRuleSetId: rules.id,
+        premises: { addressLine: '1 Test Road', city: 'Lahore' },
+        licenceCategory: 'WAREHOUSE',
+        licenceNumber: 'TEST-WH',
+        licenceValidFrom: start,
+        licenceValidTo: end,
+        licenceEvidenceFileRef: 'test-evidence',
+        permittedSchedules: [],
+        qualifiedPersonRegistration: 'TEST-QP',
+        qualifiedPersonValidFrom: start,
+        qualifiedPersonValidTo: end,
+        qualifiedPersonCoverageRosterRef: 'test-roster',
+        fiscalStatus: 'test',
+        retentionPolicy: {},
+      },
+    });
+  });
+}
+
 describeIfDatabase('Warehouse receiving and put-away', () => {
   it('offers a reviewed receipt lot to its recorded supplier after the distributor changes name', async () => {
     const f = await fixture(ORG_A, tag('return-supplier'), 'return-supplier');
@@ -391,12 +443,17 @@ describeIfDatabase('Warehouse receiving and put-away', () => {
         sourceKey: tag('incident'),
         reason: 'Transit excursion',
       });
-      await reviewWarehouseQuality(db, scope, {
-        incidentId: incident.id,
-        decision: 'RETURN',
-        reason: 'Warranty return',
-        evidenceRef: tag('review'),
-      });
+      await reviewWarehouseQuality(
+        db,
+        scope,
+        {
+          incidentId: incident.id,
+          decision: 'RETURN',
+          reason: 'Warranty return',
+          evidenceRef: tag('review'),
+        },
+        { safety: true, inventory: false }
+      );
       const options = await listReturnableLots(db, scope);
       expect(options.filter((row) => row.lot.id === inventoryLotId)).toMatchObject([
         {
@@ -410,55 +467,66 @@ describeIfDatabase('Warehouse receiving and put-away', () => {
     });
   });
 
+  it('refuses untracked warehouse arrivals before posting but keeps rejected units in quarantine', async () => {
+    const branchId = tag('warehouse-untracked');
+    const f = await fixture(ORG_A, branchId, 'warehouse-untracked');
+    const scope = scopeOf(f);
+    await enableReceivingWarehouse(branchId);
+    const { accepted, rejected } = await inOrg(ORG_A, async (db) => {
+      const strip = await db.packLevel.findUniqueOrThrow({ where: { id: f.packLevelId } });
+      const unit = await db.packLevel.create({
+        data: {
+          organizationId: ORG_A,
+          presentationId: strip.presentationId,
+          parentPackLevelId: strip.id,
+          versionGroupId: tag('unit'),
+          version: 1,
+          level: 'UNIT',
+          unitsPerParent: 10,
+          effectiveFrom: strip.effectiveFrom,
+        },
+      });
+      const draft = (rejectedCanonicalUnits: number) =>
+        draftReceipt(db, { ...f, packLevelId: unit.id }, 'untracked', {
+          direct: true,
+          line: {
+            untracked: true,
+            canonicalUnitsPerPack: 1,
+            receivedPacks: 3,
+            bonusPacks: 0,
+            rejectedCanonicalUnits,
+          },
+        });
+      return { accepted: await draft(1), rejected: await draft(3) };
+    });
+    const post = (goodsReceiptId: string) =>
+      inOrg(ORG_A, (db) =>
+        deps.receipts.postGoodsReceipt(db, scope, { goodsReceiptId, at: RECEIVED_AT })
+      );
+    await expect(post(accepted.id)).rejects.toMatchObject({ reason: 'MISSING_BATCH' });
+    const posted = await post(rejected.id);
+    expect(posted.lines[0]).toMatchObject({
+      acceptedMovementId: null,
+      batchExpiryComparison: 'SKIPPED_UNTRACKED',
+    });
+    await inOrg(ORG_A, async (db) => {
+      expect(
+        await db.pharmacyGoodsReceipt.findUniqueOrThrow({ where: { id: accepted.id } })
+      ).toMatchObject({ status: 'DRAFT' });
+      expect(await balancesFor(db, ORG_A, posted.lines[0]!.inventoryLotId)).toEqual({
+        QUARANTINE: 3,
+      });
+      expect(await db.pharmacyWarehousePutAway.count({ where: { branchId } })).toBe(0);
+    });
+  });
+
   it('holds accepted units, keeps rejects in quarantine, validates the physical scans and releases once', async () => {
     const inbound = await import('./warehouse-inbound');
-    const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
     const branchId = tag('warehouse');
     const f = await fixture(ORG_A, branchId, 'warehouse');
     const scope = scopeOf(f);
-    const start = new Date('2026-01-01T00:00:00Z');
-    const end = new Date('2028-01-01T00:00:00Z');
-    const rules = await withPlatformDb((db) =>
-      db.jurisdictionRuleSet.create({
-        data: {
-          code: tag('warehouse-rules'),
-          version: 1,
-          effectiveFrom: start,
-          licenceCategories: {},
-          permittedSchedules: {},
-          prescriptionOnlyClasses: {},
-          prescriptionRetentionDays: {},
-          controlledRegisterFlags: {},
-          pharmacistCoverageRule: {},
-          recordRetentionByClass: {},
-        },
-      })
-    );
+    await enableReceivingWarehouse(branchId);
     const source = await inOrg(ORG_A, async (db) => {
-      await db.pharmacyBranch.update({ where: { id: branchId }, data: { warehouseEnabled: true } });
-      await db.branchRegulatoryProfile.create({
-        data: {
-          organizationId: ORG_A,
-          branchId,
-          version: 1,
-          effectiveFrom: start,
-          provinceCode: 'PB',
-          jurisdictionRuleSetId: rules.id,
-          premises: { addressLine: '1 Test Road', city: 'Lahore' },
-          licenceCategory: 'WAREHOUSE',
-          licenceNumber: 'TEST-WH',
-          licenceValidFrom: start,
-          licenceValidTo: end,
-          licenceEvidenceFileRef: 'test-evidence',
-          permittedSchedules: [],
-          qualifiedPersonRegistration: 'TEST-QP',
-          qualifiedPersonValidFrom: start,
-          qualifiedPersonValidTo: end,
-          qualifiedPersonCoverageRosterRef: 'test-roster',
-          fiscalStatus: 'test',
-          retentionPolicy: {},
-        },
-      });
       await db.medicine.update({ where: { id: f.medicineId }, data: { saleable: true } });
       const destination = await db.pharmacyStockLocation.create({
         data: {
@@ -484,13 +552,14 @@ describeIfDatabase('Warehouse receiving and put-away', () => {
     });
     const [task] = await inOrg(ORG_A, (db) => inbound.listWarehousePutAwayTasks(db, scope));
     expect(task?.quantityUnits).toBe(30);
+    if (!task?.batchNumber) throw new Error('Expected a tracked put-away task.');
     expect(
-      await inOrg(ORG_B, (db) => db.pharmacyWarehousePutAway.count({ where: { id: task!.id } }))
+      await inOrg(ORG_B, (db) => db.pharmacyWarehousePutAway.count({ where: { id: task.id } }))
     ).toBe(0);
     const confirm = {
-      taskId: task!.id,
+      taskId: task.id,
       productScan: f.medicineId,
-      batchScan: task!.batchNumber,
+      batchScan: task.batchNumber,
       destinationCode: source.destination.code,
       quantityUnits: 30,
     };
@@ -2778,4 +2847,106 @@ describeIfDatabase('PUR-05 — direct purchase, same validation and same posting
     });
     expect(message).not.toContain('ACCEPTED');
   });
+});
+
+describeIfDatabase('DEV-1070 receiving against a confirmed recall', () => {
+  it.each([
+    { named: false, warehouse: false },
+    { named: true, warehouse: false },
+    { named: false, warehouse: true },
+  ])(
+    'reports the quarantine on a supplier receipt only for all batches (named=$named, warehouse=$warehouse)',
+    async ({ named, warehouse }) => {
+      const f = await fixture(ORG_A, warehouse ? tag('warehouse-recall') : BRANCH_A, 'recall-grn');
+      const scope = scopeOf(f);
+      const drap = await import('./drap-monitoring');
+      const registration = tag('registration');
+      const reference = tag('synthetic-recall');
+      await inOrg(ORG_A, async (db) => {
+        await db.medicine.update({
+          where: { id: f.medicineId },
+          data: { drapRegistrationNumber: registration },
+        });
+        const first = await draftReceipt(db, f, 'first', {
+          direct: true,
+          line: { batchNumber: 'SYNTH-FIRST' },
+        });
+        await deps.receipts.postGoodsReceipt(db, scope, {
+          goodsReceiptId: first.id,
+          at: RECEIVED_AT,
+        });
+        const draft = await drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: reference,
+          drapRegistrationNumber: registration,
+          ...(named ? { batchNumbers: ['SYNTH-FIRST'] } : {}),
+          reason: 'Synthetic quality check',
+        });
+        await drap.confirmDrapRecall(db, scope, draft.id);
+      });
+      if (warehouse) await enableReceivingWarehouse(f.branchId);
+      const posted = await inOrg(ORG_A, async (db) => {
+        const receipt = await draftReceipt(db, f, 'later', {
+          direct: true,
+          line: { batchNumber: 'SYNTH-LATER', rejectedCanonicalUnits: 10 },
+        });
+        return deps.receipts.postGoodsReceipt(db, scope, {
+          goodsReceiptId: receipt.id,
+          at: RECEIVED_AT,
+        });
+      });
+      const [line] = posted.lines;
+      expect(line!.recallReference).toBe(named ? undefined : reference);
+      if (warehouse) {
+        // A zero receiving balance also hides orphan tasks from the queue, so check storage.
+        expect(
+          await inOrg(ORG_A, (db) =>
+            db.pharmacyWarehousePutAway.count({
+              where: { branchId: f.branchId, goodsReceiptLineId: line!.goodsReceiptLineId },
+            })
+          )
+        ).toBe(0);
+      }
+      if (!named) {
+        await expect(
+          inOrg(ORG_A, (db) =>
+            deps.receipts.reverseGoodsReceipt(db, scope, {
+              goodsReceiptId: posted.goodsReceiptId,
+              reason: 'Synthetic reversal request',
+              at: RECEIVED_AT,
+            })
+          )
+        ).rejects.toMatchObject({ reason: 'REVERSAL_RECALL_HOLD' });
+        expect(
+          await inOrg(ORG_A, (db) =>
+            db.pharmacyGoodsReceipt.findUniqueOrThrow({ where: { id: posted.goodsReceiptId } })
+          )
+        ).toMatchObject({ status: 'POSTED' });
+        expect(
+          await inOrg(ORG_A, (db) =>
+            db.pharmacyRecallQuarantineAction.findFirst({
+              where: { inventoryLotId: line!.inventoryLotId },
+            })
+          )
+        ).toMatchObject({ reversedAt: null, quantityUnits: 110 });
+      }
+      const balances = await inOrg(ORG_A, (db) =>
+        db.pharmacyStockBalance.findMany({
+          where: { inventoryLotId: line!.inventoryLotId, onHandUnits: { gt: 0 } },
+          select: { stockLocationId: true, disposition: true, onHandUnits: true },
+        })
+      );
+      expect(balances).toHaveLength(2);
+      expect(balances).toEqual(
+        expect.arrayContaining([
+          {
+            stockLocationId: f.storeId,
+            disposition: named ? 'AVAILABLE' : 'QUARANTINE',
+            onHandUnits: 110,
+          },
+          { stockLocationId: f.quarantineId, disposition: 'QUARANTINE', onHandUnits: 10 },
+        ])
+      );
+    }
+  );
 });

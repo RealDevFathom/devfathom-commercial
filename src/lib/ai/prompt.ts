@@ -1,44 +1,21 @@
 import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { workspaceTimezone, workspaceToday, workspaceZoneLabel } from '@/lib/timezone';
 
-export type AssistantReplyLocale = 'en' | 'ur';
-
-const URDU_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g;
-
-/** Urdu when the user's own text is mostly Arabic-script; English otherwise. */
-export function detectReplyLocale(text: string | null | undefined): AssistantReplyLocale {
-  const letters = (text ?? '').replace(/[^\p{L}]/gu, '');
-  if (!letters) return 'en';
-  const urdu = letters.match(URDU_SCRIPT)?.length ?? 0;
-  return urdu / letters.length >= 0.3 ? 'ur' : 'en';
-}
-
-/** Language subtag of a stored locale: `ur-PK` and `UR` are Urdu, anything else English. */
-export function normalizeStoredLocale(locale: string | null | undefined): AssistantReplyLocale {
-  return locale?.toLowerCase().split(/[-_]/)[0] === 'ur' ? 'ur' : 'en';
-}
-
-/**
- * Urdu-script text from the user wins; otherwise the workspace's stored locale is the
- * default, and the prompt lets an explicit English message or request override it.
- */
-export function resolveReplyLocale(
-  latestUserText: string | null | undefined,
-  storedLocale: string | null | undefined
-): { locale: AssistantReplyLocale; workspaceDefault: boolean } {
-  if (detectReplyLocale(latestUserText) === 'ur') return { locale: 'ur', workspaceDefault: false };
-  return normalizeStoredLocale(storedLocale) === 'ur'
-    ? { locale: 'ur', workspaceDefault: true }
-    : { locale: 'en', workspaceDefault: false };
-}
+import type { AssistantReplyLocale } from './reply-locale';
+export {
+  detectReplyLocale,
+  normalizeStoredLocale,
+  resolveReplyLocale,
+  type AssistantReplyLocale,
+} from './reply-locale';
 
 /** Applies to every tool (finance, work packs, marketing, insights), not one tool. */
 export function localeInstruction(locale: AssistantReplyLocale, workspaceDefault = false): string {
   if (locale === 'ur' && workspaceDefault)
-    return '- This workspace’s language is Urdu. Write every sentence of the reply, including summaries of finance, work-pack, marketing and insight tool results, in Urdu (Nastaliq script, right-to-left), unless the user’s latest message is written in English or explicitly asks for another language; then reply in the language they chose. Keep figures, currency, dates, ids, names, links and tool-returned labels exactly as returned.';
+    return '- This workspace’s language is Urdu. Write every sentence of the reply, including summaries of finance, work-pack, marketing and insight tool results, in Urdu (Nastaliq script, right-to-left), unless the user explicitly asks for another language. Keep figures, currency, dates, ids, names, links and tool-returned labels exactly as returned.';
   return locale === 'ur'
-    ? '- The user is writing in Urdu. Write every sentence of the reply, including summaries of finance, work-pack, marketing and insight tool results, in Urdu (Nastaliq script, right-to-left). Keep figures, currency, dates, ids, names, links and tool-returned labels exactly as returned. Do not answer in English unless the user asks.'
-    : '- Reply in the language of the user’s latest message (English or Roman Urdu); if they switch to Urdu script, reply in Urdu. Keep figures, ids and links exactly as returned.';
+    ? '- The user chose Urdu. Write every sentence of the reply, including summaries of finance, work-pack, marketing and insight tool results, in Urdu (Nastaliq script, right-to-left). Keep figures, currency, dates, ids, names, links and tool-returned labels exactly as returned. Do not answer in English unless the user asks.'
+    : '- Reply in English or Roman Urdu in Latin script. Keep figures, ids and links exactly as returned.';
 }
 
 export function assistantSystemPrompt(

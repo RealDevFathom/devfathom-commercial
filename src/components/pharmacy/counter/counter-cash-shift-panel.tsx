@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 
+import { useApprovalSecretKind } from '@/components/pharmacy/own-approval-copy';
+
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -9,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cashShiftNeedsApproval } from '@/lib/pharmacy/cash-shift-report';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
+import { CloseRefusalMessage } from './provider-refund-open-notice';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { trpc } from '@/lib/trpc';
 
@@ -58,6 +61,7 @@ export function CounterCashShiftPanel({
   currency,
   timeZone,
   actorIsManager,
+  canCloseShift = true,
   cashiers,
   currentUserId,
   onChanged,
@@ -68,6 +72,8 @@ export function CounterCashShiftPanel({
   currency: string;
   timeZone: string;
   actorIsManager: boolean;
+  /** DEV-958: false when this person lacks the Close a cash shift permission. */
+  canCloseShift?: boolean;
   cashiers?: readonly CounterCashier[];
   currentUserId?: string;
   onChanged: () => void;
@@ -84,6 +90,7 @@ export function CounterCashShiftPanel({
           currency={currency}
           timeZone={timeZone}
           mayClose={open.isYours || actorIsManager}
+          hasClosePermission={canCloseShift}
           onClosed={onChanged}
         />
       ) : (
@@ -176,6 +183,7 @@ function CloseShift({
   currency,
   timeZone,
   mayClose,
+  hasClosePermission,
   onClosed,
 }: {
   branchId: string;
@@ -183,8 +191,11 @@ function CloseShift({
   currency: string;
   timeZone: string;
   mayClose: boolean;
+  hasClosePermission: boolean;
   onClosed: () => void;
 }) {
+  const mode = useApprovalSecretKind();
+  const secret = mode === 'CODE' ? 'authenticator code' : 'PIN';
   const [expanded, setExpanded] = useState(false);
   const [counted, setCounted] = useState('');
   const [note, setNote] = useState('');
@@ -200,6 +211,7 @@ function CloseShift({
     { enabled: expanded, staleTime: 60_000 }
   );
   const close = trpc.pharmacySales.closeShift.useMutation();
+  const utils = trpc.useUtils();
   const countedMinor = typedMinor(counted);
   const expected = report.data?.report.cash.expectedMinor ?? null;
   const tolerance = report.data?.toleranceMinor ?? 0;
@@ -238,12 +250,20 @@ function CloseShift({
             type="button"
             variant="outline"
             className="min-h-11 rounded-control"
+            disabled={!hasClosePermission}
+            aria-describedby={hasClosePermission ? undefined : `counter-shift-${shift.id}-denied`}
             onClick={() => setExpanded(true)}
           >
             Close shift
           </Button>
         ) : null}
       </div>
+      {mayClose && !hasClosePermission ? (
+        <p id={`counter-shift-${shift.id}-denied`} className="text-sm text-text-muted">
+          You do not have permission to close a shift. Ask the owner to give your role &ldquo;Close
+          a cash shift&rdquo;.
+        </p>
+      ) : null}
       {!mayClose ? (
         <p className="text-sm text-text-muted">
           Only {shift.cashierName ?? 'the cashier running it'} or a manager or owner can close this
@@ -269,7 +289,20 @@ function CloseShift({
               {
                 // The PIN is never kept after an attempt, accepted or refused.
                 onSettled: () => setApproverPin(''),
-                onSuccess: () => onClosed(),
+                // The OPEN report cached for this shift would otherwise be shown as the closed
+                // shift's report; read the closed one back from the server.
+                // Wait for the refetch so the closed report, not the cached OPEN one, is what
+                // renders once the close is announced.
+                onSuccess: async () => {
+                  try {
+                    await utils.pharmacySales.shiftReport.invalidate({
+                      branchId,
+                      shiftId: shift.id,
+                    });
+                  } finally {
+                    onClosed();
+                  }
+                },
                 onError: () => void report.refetch(),
               }
             );
@@ -344,7 +377,7 @@ function CloseShift({
               </legend>
               <p className="text-sm text-text-body">
                 The difference is above the owner&apos;s limit of {currency}{' '}
-                {formatMinor(tolerance)}. A manager or owner approves it with their PIN.
+                {formatMinor(tolerance)}. A manager or owner approves it with their {secret}.
               </p>
               {approvers.isLoading ? (
                 <p role="status" className="text-sm text-text-muted">
@@ -373,7 +406,7 @@ function CloseShift({
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor={`shift-approver-pin-${shift.id}`}>Their PIN</Label>
+                    <Label htmlFor={`shift-approver-pin-${shift.id}`}>Their {secret}</Label>
                     <Input
                       id={`shift-approver-pin-${shift.id}`}
                       className="min-h-11"
@@ -391,16 +424,18 @@ function CloseShift({
               ) : (
                 <p role="alert" className="text-sm text-text-body">
                   No one else at this branch can approve this shift, and you cannot approve your
-                  own. Ask a manager or owner with a PIN to approve it, or the owner to set a PIN
-                  up.
+                  own. Ask a manager or owner who has set up their {secret} to approve it.
                 </p>
               )}
             </fieldset>
           ) : null}
           {close.error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {counterErrorMessage(close.error)}
-            </p>
+            <CloseRefusalMessage
+              error={close.error}
+              branchId={branchId}
+              mode={mode}
+              className="text-sm text-destructive"
+            />
           ) : null}
           <div className="flex flex-wrap gap-2">
             <Button

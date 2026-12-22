@@ -57,6 +57,9 @@ function contextStub(enabledModules = ['pharmacy-procurement']) {
     organization: actor.organization,
     entitlements: { organizationId: 'org-1', enabledModules },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
@@ -596,7 +599,7 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
     exceptions: [],
   };
   const list = vi.fn().mockResolvedValue([receipt]);
-  const post = vi.fn().mockResolvedValue({});
+  const post = vi.fn().mockResolvedValue({ lines: [{ recallReference: 'SYNTH-RECALL' }] });
   const reverse = vi.fn().mockResolvedValue({});
   mocks.createCaller.mockReturnValue(
     callerStub({ goodsReceipts: list, postGoodsReceipt: post, reverseGoodsReceipt: reverse })
@@ -612,6 +615,10 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
   const reverseButton = screen.getByRole('button', { name: 'Reverse posting' });
   expect(reverseButton).toBeEnabled();
   expect(screen.getByRole('status')).toHaveTextContent('posted');
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'open DRAP recall was quarantined (SYNTH-RECALL)'
+  );
+  expect(screen.getByRole('status')).not.toHaveTextContent('saleable');
   expect(reverse).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Invoice correction' },
@@ -886,11 +893,14 @@ it.each([
       })
     );
     render(await ReturnsPage({ searchParams: params({ return: row.id }) }));
-    const select = screen.getByLabelText(/Dispatch witness/);
+    const select = screen.getByRole('combobox', { name: /Dispatch witness/ });
+    const witnessOption = within(select).getByRole<HTMLOptionElement>('option', {
+      name: /^Witness pharmacist$/,
+    });
     const secret = screen.getByLabelText(label, { exact: true });
     expect(secret).toHaveAttribute('type', 'password');
     expect(secret).toBeRequired();
-    fireEvent.change(select, { target: { value: 'staff-w' } });
+    fireEvent.change(select, { target: { value: witnessOption.value } });
     fireEvent.change(secret, { target: { value: '123456' } });
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Dispatch to supplier' }));
@@ -1329,7 +1339,11 @@ it('collects a fresh independent witness when reversing a controlled receipt', a
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Wrong consignment' },
   });
-  fireEvent.change(screen.getByLabelText('Reversal witness'), { target: { value: 'fresh-staff' } });
+  const witnessPicker = screen.getByRole('combobox', { name: /^Reversal witness$/ });
+  const witnessOption = within(witnessPicker).getByRole<HTMLOptionElement>('option', {
+    name: /^Fresh pharmacist$/,
+  });
+  fireEvent.change(witnessPicker, { target: { value: witnessOption.value } });
   fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '1234' } });
   expect(screen.getByLabelText('PIN')).toHaveAttribute('type', 'password');
   await act(async () => {

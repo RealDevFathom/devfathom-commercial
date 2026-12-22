@@ -12,6 +12,11 @@ type ConsentRow = {
 };
 
 const store = vi.hoisted(() => ({
+  wahaConnected: true,
+  organizations: vi.fn(),
+  refillScans: vi.fn(),
+  lockCustomerConsent: vi.fn(async (): Promise<void> => undefined),
+  cycles: [] as Array<Record<string, unknown>>,
   captures: [] as Array<Record<string, unknown>>,
   accounts: [] as Array<Record<string, unknown>>,
   customers: [] as Array<Record<string, unknown>>,
@@ -21,6 +26,8 @@ const store = vi.hoisted(() => ({
   beforeClaim: null as (() => void) | null,
 }));
 
+vi.mock('@/lib/secret-crypto', () => ({ decryptSecret: () => 'synthetic-issued-key' }));
+
 vi.mock('@/lib/entitlements', () => ({
   hasModule: () => true,
   resolveOrganizationEntitlements: async () => ({}),
@@ -28,7 +35,7 @@ vi.mock('@/lib/entitlements', () => ({
 vi.mock('../consent-writer', () => ({
   // Row locking is covered by the message-log tests; consent writes append a version.
   lockPatientConsent: async () => undefined,
-  lockCustomerConsent: async () => undefined,
+  lockCustomerConsent: store.lockCustomerConsent,
   writePatientConsent: async (
     _db: unknown,
     _organizationId: string,
@@ -62,12 +69,23 @@ vi.mock('../whatsapp/inbound', () => ({
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => {
   const db = {
-    $queryRaw: async (query: { sql: string }) => {
-      if (query.sql.includes('pharmacy_family_accounts')) return store.accounts;
-      if (query.sql.includes('pharmacy_refill_reminder_captures')) return store.captures;
+    $queryRaw: async (query: { sql: string } | TemplateStringsArray) => {
+      if (Array.isArray(query) && query.join('').includes('pharmacy_waha_sessions')) {
+        return store.wahaConnected ? [{ status: 'WORKING', encryptedApiKey: 'fixture' }] : [];
+      }
+      const { sql } = query as { sql: string };
+      if (
+        sql.includes('pharmacy_refill_subscription_cycles') ||
+        sql.includes('pharmacy_refill_reminder_captures')
+      ) {
+        store.refillScans(query);
+        return sql.includes('pharmacy_refill_subscription_cycles') ? store.cycles : store.captures;
+      }
+      if (sql.includes('pharmacy_family_accounts')) return store.accounts;
       return [{ id: 'locked' }];
     },
     organization: {
+      findMany: store.organizations,
       findUnique: async () => ({ vertical: 'PHARMACY', status: 'ACTIVE', timezone: 'UTC' }),
     },
     pharmacyBranch: { findFirst: async () => ({ id: 'branch-1' }) },
@@ -93,6 +111,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
           .sort((left, right) => right.version - left.version)[0] ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       findFirst: async ({
         where,
       }: {
@@ -173,7 +197,11 @@ import {
   WhatsAppProviderError,
   type WhatsAppProvider,
 } from '../whatsapp/provider';
-import { processDueWhatsAppRefillReminders } from '../whatsapp/refill-reminders';
+import { runSenderJob } from '../whatsapp/waha-jobs';
+import {
+  processDueWhatsAppRefillReminders,
+  processDueSubscriptionRefillReminders,
+} from '../whatsapp/refill-reminders';
 import { handleInboundSmsMessage } from './inbound';
 import { MockSmsProvider, readSmsConfig } from './provider';
 
@@ -234,6 +262,9 @@ function failingWhatsApp(definitive: boolean): WhatsAppProvider {
 }
 
 beforeEach(() => {
+  store.wahaConnected = true;
+  store.lockCustomerConsent.mockReset();
+  store.cycles = [];
   store.captures = [refillCapture];
   store.accounts = [];
   store.customers = [];
@@ -368,6 +399,32 @@ describe('refill reminders with SMS fallback', () => {
     });
     expect(transient).toMatchObject({ unknown: 1, sms: { prepared: 0 } });
     expect(transientSms.calls).toEqual([]);
+  });
+});
+
+describe('an SMS another attempt already holds', () => {
+  it('counts as a duplicate: the provider is not called and nothing fails', async () => {
+    store.customers = [customer(null)];
+    store.consents = [consent('SMS')];
+    const whatsapp = new MockWhatsAppProvider(whatsappConfig);
+    const sms = new MockSmsProvider(smsConfig);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppRefillReminders({
+        now: NOW,
+        config: whatsappConfig,
+        provider: whatsapp,
+        smsConfig,
+        smsProvider: sms,
+      });
+      expect(result).toMatchObject({
+        sms: { duplicate: 1, prepared: 0, sent: 0, unknown: 0, failed: 0 },
+      });
+      expect(sms.calls).toEqual([]);
+      expect(whatsapp.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
 });
 
@@ -661,5 +718,230 @@ describe('inbound SMS STOP / START', () => {
       )
     ).resolves.toBe('IGNORED');
     expect(sms.calls).toEqual([]);
+  });
+});
+
+describe('independent SMS sender when WAHA is disconnected', () => {
+  const config = readWhatsAppConfig({
+    PHARMACY_WHATSAPP_PROVIDER: 'waha',
+    PHARMACY_WAHA_REFILL_EN: 'Your refill is due on {{1}}.',
+    PHARMACY_WAHA_KHATA_EN: 'Dear {{1}}, your overdue balance is {{2}}.',
+  });
+  const account = { organizationId: 'org_a', branchId: 'branch-1', familyAccountId: 'family-1' };
+  beforeEach(() => {
+    store.wahaConnected = false;
+    store.accounts = [
+      {
+        ...account,
+        displayName: 'Synthetic family',
+        payerCustomerId: 'customer-1',
+        balanceMinor: 250_000,
+        oldestOverdueAt: EARLIER,
+      },
+    ];
+    store.cycles = [
+      {
+        ...refillCapture,
+        id: 'cycle-1',
+        dueAt: new Date('2026-10-01T09:00:00Z'),
+        reminderLeadDays: 3,
+      },
+    ];
+    store.customers = [customer(null)];
+    store.consents = [consent('SMS')];
+  });
+
+  it('includes just the bound SMS sender alongside connected tenants in scheduled khata discovery', async () => {
+    vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+    vi.stubEnv('PHARMACY_SMS_PROVIDER', 'mock');
+    vi.stubEnv('PHARMACY_SMS_ORGANIZATION_ID', 'org_a');
+    store.organizations.mockResolvedValueOnce([{ id: 'org_b' }, { id: 'org_a' }]);
+    const sms = new MockSmsProvider(smsConfig);
+    const run = vi.fn((options: { limit: number; config?: typeof config }) =>
+      processDueWhatsAppKhataReminders({ ...options, now: NOW, smsProvider: sms })
+    );
+    try {
+      const result = await runSenderJob(1, run, { includeSmsSender: true });
+      expect(store.organizations).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            isDemo: false,
+            vertical: 'PHARMACY',
+            OR: [{ pharmacyWahaConnected: true }, { id: 'org_a' }],
+          }),
+        })
+      );
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          connected: false,
+          config: expect.objectContaining({ organizationId: 'org_a' }),
+        })
+      );
+      expect(result).toMatchObject({ configured: false, scanned: 1, sms: { prepared: 1 } });
+      expect(sms.calls).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('discovers both refill sources for the SMS tenant even when WhatsApp consent is still granted', async () => {
+    store.customers = [customer(true)];
+    store.consents.push(consent('WHATSAPP'));
+    store.refillScans.mockClear();
+    const sms = new MockSmsProvider(smsConfig);
+    const options = { now: NOW, config, smsConfig, smsProvider: sms };
+    await processDueWhatsAppRefillReminders(options);
+    await processDueSubscriptionRefillReminders(options);
+    expect(store.refillScans).toHaveBeenCalledTimes(2);
+    for (const [query] of store.refillScans.mock.calls) {
+      expect(query.sql).toMatch(/org\."pharmacyWahaConnected" OR .*org\.id = \?/);
+      expect(query.values).toContain('org_a');
+    }
+    // One customer receives at most one refill SMS across both sources.
+    expect(sms.calls).toHaveLength(1);
+    expect(store.logs).toMatchObject([{ channel: 'SMS', refillCaptureId: 'capture-1' }]);
+  });
+
+  it.each([
+    ['en', 'ur'],
+    ['ur', 'en'],
+  ])('cancels a claimed Khata SMS once when language changes from %s to %s', async (from, to) => {
+    store.customers = [customer(null, from)];
+    const sms = new MockSmsProvider(smsConfig);
+    const provider = new MockWhatsAppProvider(config);
+    const run = () =>
+      processDueWhatsAppKhataReminders({
+        now: NOW,
+        config,
+        provider,
+        smsConfig,
+        smsProvider: sms,
+        account,
+      });
+    // A preference update commits after the SMS claim, just before the locked send-time read.
+    store.lockCustomerConsent.mockImplementationOnce(async () => {
+      expect(store.logs[0]).toMatchObject({
+        channel: 'SMS',
+        kind: 'KHATA_REMINDER',
+        status: 'PENDING',
+      });
+      store.customers = [customer(null, to)];
+    });
+
+    expect(await run()).toMatchObject({
+      failed: 0,
+      sms: { failed: 1, sent: 0, prepared: 0, unknown: 0, duplicate: 0 },
+    });
+    expect(store.logs[0]).toMatchObject({
+      status: 'CANCELLED_STALE',
+      error: 'LANGUAGE_CHANGED_BEFORE_SEND',
+    });
+    const firstClaim = store.logs.map((row) => ({ ...row }));
+    expect(await run()).toMatchObject({ failed: 0, sms: { failed: 0, sent: 0, prepared: 0 } });
+    expect(store.logs).toEqual(firstClaim);
+    expect(sms.calls).toEqual([]);
+    expect(provider.calls).toEqual([]);
+  });
+
+  it.each(['owner khata', 'capture', 'subscription'])(
+    'prepares %s once without claiming WhatsApp',
+    async (kind) => {
+      const sms = new MockSmsProvider(smsConfig);
+      const options = { now: NOW, config, smsConfig, smsProvider: sms };
+      const run = () =>
+        kind === 'owner khata'
+          ? processDueWhatsAppKhataReminders({ ...options, account })
+          : kind === 'capture'
+            ? processDueWhatsAppRefillReminders(options)
+            : processDueSubscriptionRefillReminders(options);
+      expect(await run()).toMatchObject({ scanned: 1, sent: 0, sms: { prepared: 1, failed: 0 } });
+      await run();
+      expect(sms.calls).toHaveLength(1);
+      if (kind === 'owner khata')
+        expect(sms.calls[0]!.body).toContain('of your pharmacy account is overdue');
+      expect(sms.calls[0]!.body).toContain('STOP');
+      expect(sms.calls[0]!.body).not.toMatch(/Panadol|medicine-1/i);
+      expect(store.logs.every((row) => row.channel === 'SMS')).toBe(true);
+    }
+  );
+
+  it.each([
+    'other tenant',
+    'disabled',
+    'quiet hours',
+    'SMS STOP',
+    'missing consent',
+    'inactive',
+    'unknown WhatsApp outcome',
+  ])('does not send after %s', async (scenario) => {
+    const sms = new MockSmsProvider(smsConfig);
+    if (scenario === 'SMS STOP') store.consents.push(consent('SMS', false, 2));
+    if (scenario === 'missing consent') store.consents = [];
+    if (scenario === 'inactive') store.customers[0]!.active = false;
+    if (scenario === 'unknown WhatsApp outcome') {
+      for (const kind of ['KHATA_REMINDER', 'REFILL_REMINDER'])
+        store.logs.push({
+          id: kind,
+          organizationId: 'org_a',
+          customerId: 'customer-1',
+          kind,
+          channel: 'WHATSAPP',
+          direction: 'OUTBOUND',
+          dedupeKey: kind,
+          status: 'PENDING',
+          error: 'UNKNOWN_PROVIDER_OUTCOME',
+          createdAt: NOW,
+        });
+    }
+    const opts = {
+      config,
+      now: scenario === 'quiet hours' ? new Date('2026-09-29T08:59:00Z') : NOW,
+      smsConfig:
+        scenario === 'other tenant'
+          ? { ...smsConfig, organizationId: 'org_b' }
+          : scenario === 'disabled'
+            ? { ...smsConfig, provider: 'disabled' as const }
+            : smsConfig,
+      smsProvider: sms,
+    };
+    await processDueWhatsAppKhataReminders({ ...opts, account });
+    await processDueWhatsAppRefillReminders(opts);
+    await processDueSubscriptionRefillReminders(opts);
+    expect(sms.calls).toEqual([]);
+    expect(store.logs.some((log) => log.channel === 'SMS')).toBe(false);
+  });
+});
+
+describe('WAHA refill delivery at the reminder entry point', () => {
+  it.each([
+    ['absent', true, 1],
+    ['ambiguous', true, 0],
+    ['absent', false, 0],
+  ] as const)('handles %s with SMS consent %s', async (outcome, allowed, expected) => {
+    const { WahaWhatsAppProvider } = await import('../whatsapp/waha-provider');
+    const send = vi
+      .spyOn(WahaWhatsAppProvider.prototype, 'sendTemplate')
+      .mockRejectedValue(
+        new WhatsAppProviderError(
+          outcome === 'absent' ? 'NOT_ON_WHATSAPP' : 'SEND_FAILED',
+          undefined,
+          outcome === 'absent'
+        )
+      );
+    try {
+      store.captures = [refillCapture];
+      store.customers = [customer(true)];
+      store.consents = [consent('WHATSAPP'), consent('SMS', allowed)];
+      const config = readWhatsAppConfig({
+        PHARMACY_WHATSAPP_PROVIDER: 'waha',
+        PHARMACY_WAHA_REFILL_EN: 'Your refill is due on {{1}}.',
+      });
+      const sms = new MockSmsProvider(smsConfig);
+      await processDueWhatsAppRefillReminders({ now: NOW, config, smsConfig, smsProvider: sms });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(sms.calls).toHaveLength(expected);
+    } finally {
+      send.mockRestore();
+    }
   });
 });

@@ -76,8 +76,12 @@ export async function readPharmacyCashCloseCheck(
     readAllVoidEvents(db, scope, dayStart, dayEnd),
   ]);
   // Belt and braces: the interval already is the local day.
+  // A bill line changed or removed at the counter is not a voided sale: the shift report keeps
+  // those apart, so the day's void count and rate leave them out too.
   const voids = voidEvents.filter(
-    (event) => pharmacyBusinessDay(dayClock, event.occurredAt) === day
+    (event) =>
+      pharmacyBusinessDay(dayClock, event.occurredAt) === day &&
+      lineChangeVoidMinor(event.payload) === null
   );
 
   const refundedSaleIds = [...new Set(refunds.map((refund) => refund.saleId))];
@@ -170,16 +174,9 @@ export async function readPharmacyCashCloseCheck(
   return { ...check, branchName: branch.name, timezone };
 }
 
-/**
- * DEV-977B: a bill line changed to fewer units at the counter is voided as its own one-line
- * record that still holds the whole old line; the event records the value that came off the bill
- * (`voidedMinor`), which is what the day's void total counts. Every other void counts its lines.
- */
-function voidValueMinor(event: {
-  payload: unknown;
-  sale: { lines: Parameters<typeof saleTotalMinor>[0] };
-}) {
-  return lineChangeVoidMinor(event.payload) ?? saleTotalMinor(event.sale.lines);
+/** A voided sale's value is what its lines came to. Line edits never reach here. */
+function voidValueMinor(event: { sale: { lines: Parameters<typeof saleTotalMinor>[0] } }) {
+  return saleTotalMinor(event.sale.lines);
 }
 
 async function readAllVoidEvents(

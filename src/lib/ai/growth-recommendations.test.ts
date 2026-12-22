@@ -73,6 +73,20 @@ describe('shared grounded growth generator', () => {
     expect(card.limitations.join(' ')).toContain('no causal uplift');
     expect(card.limitations.join(' ')).toContain('cost is unavailable');
   });
+  it('presents the same validated evidence in Urdu without changing identifiers or the stored hash', async () => {
+    const english = await generateGrowthRecommendations(facts);
+    const urdu = await generateGrowthRecommendations(facts, { locale: 'ur' });
+    expect(JSON.parse(mocks.generate.mock.calls[1][0].prompt).presentationLanguage).toBe('Urdu');
+    expect(urdu.inputHash).toBe(english.inputHash);
+    const card = presentGrowthRecommendation(urdu.input, urdu.output!.recommendations[0], 'ur');
+    expect(card.facts[0]).toMatchObject({
+      ref: 'e1',
+      value: '20',
+      definition: expect.stringContaining('رسیدیں'),
+    });
+    for (const text of [card.hypothesis, card.action, ...card.limitations])
+      expect(text).toMatch(/\p{Script=Arabic}/u);
+  });
   it('suppresses sparse cohorts without invoking the model', async () => {
     expect(
       (

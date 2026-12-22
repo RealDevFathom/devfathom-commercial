@@ -215,7 +215,11 @@ export default async function DashboardPage({
           ) : pharmacyStaffHome ? (
             <PharmacyStaffHome home={pharmacyStaffHome} />
           ) : (
-            <PharmacyDashboardContent role={ssr.session?.user?.role} reportAccess={reportAccess} />
+            <PharmacyDashboardContent
+              organizationName={ssr.organization?.displayName}
+              role={ssr.session?.user?.role}
+              reportAccess={reportAccess}
+            />
           ),
           pharmacyApproval,
           checklist !== null

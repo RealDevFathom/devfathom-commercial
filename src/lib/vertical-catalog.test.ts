@@ -32,6 +32,7 @@ import {
   memberDepartmentKeyForVertical,
   isPackageCompatibleWithVertical,
   isRestaurantModuleKey,
+  isRestaurantVertical,
   jobRoleTemplatesForVertical,
   limitKeysForVertical,
   mandatoryModulesForVertical,
@@ -42,6 +43,7 @@ import {
   packagesForVertical,
   restaurantModuleByKey,
   roleTemplatesForVertical,
+  walletModuleForVertical,
 } from './vertical-catalog';
 
 describe('vertical definitions (§2)', () => {
@@ -52,6 +54,37 @@ describe('vertical definitions (§2)', () => {
     expect(VERTICALS.PHARMACY.label).toBe('Pharmacy');
     expect(VERTICALS.HOSPITALITY.label).toBe('Hospitality');
   });
+});
+
+describe('restaurant tenant identity', () => {
+  it('only accepts the exact vertical, never a module or a missing tenant value', () => {
+    expect(isRestaurantVertical('RESTAURANT')).toBe(true);
+    for (const other of [
+      'AGENCY',
+      'PHARMACY',
+      'HOSPITALITY',
+      'restaurant',
+      'restaurant-integrations',
+      'restaurant-core',
+      'UNKNOWN',
+      null,
+      undefined,
+    ]) {
+      expect(isRestaurantVertical(other)).toBe(false);
+    }
+  });
+});
+
+describe('wallet loyalty module selection', () => {
+  it('requires the module belonging to that business', () => {
+    expect(walletModuleForVertical('PHARMACY')).toBe('pharmacy-crm');
+    expect(walletModuleForVertical('RESTAURANT')).toBe('restaurant-loyalty');
+  });
+
+  it.each(['AGENCY', 'HOSPITALITY', 'UNKNOWN', 'restaurant', '', null, undefined])(
+    'fails closed for %j',
+    (vertical) => expect(walletModuleForVertical(vertical)).toBeNull()
+  );
 });
 
 describe('vertical department defaults', () => {
@@ -485,7 +518,7 @@ function expectExactPharmacyFinanceGrants(capabilities: readonly string[]) {
 }
 
 describe('optional pharmacy Owner / Operator', () => {
-  it('offers exactly eighteen explicit grants accepted by the pharmacy capability catalog', () => {
+  it('offers exactly nineteen explicit grants accepted by the pharmacy capability catalog', () => {
     const templates = roleTemplatesForVertical('PHARMACY').filter(
       (role) => role.key === 'owner-operator'
     );
@@ -507,6 +540,7 @@ describe('optional pharmacy Owner / Operator', () => {
           'pharmacy:inventory',
           'pharmacy:counter',
           'pharmacy:close',
+          'pharmacy:shift-close',
           'pharmacy:manage',
           'pharmacy:procurement-approve',
           'pharmacy:catalogue-edit',
@@ -554,13 +588,17 @@ describe('optional pharmacy Owner / Operator', () => {
         key: 'manager',
         capabilities: [
           'pharmacy:manage',
+          'pharmacy:shift-close',
           'pharmacy:orders',
           'pharmacy:procurement',
           'pharmacy:procurement-approve',
           'pharmacy:inventory',
         ],
       },
-      { key: 'cashier', capabilities: ['pharmacy:counter', 'pharmacy:orders'] },
+      {
+        key: 'cashier',
+        capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
+      },
       { key: 'procurement', capabilities: ['pharmacy:procurement'] },
       { key: 'inventory', capabilities: ['pharmacy:inventory'] },
       {
@@ -591,13 +629,22 @@ describe('optional pharmacy Owner / Operator', () => {
         'pharmacy:catalogue-review',
         'pharmacy:close',
         'pharmacy:counter',
+        'pharmacy:shift-close',
         'pharmacy:orders',
       ]);
       expect(new Set(base('pharmacist-cashier'))).toEqual(
         new Set([...base('pharmacist'), ...base('cashier')])
       );
-      // DEV-751's approved SOP grant list is unchanged; the owner can add SOP actions.
-      expect(combined.capabilities).toEqual(base('pharmacist-cashier'));
+      // The one-pharmacist shop does its own daily procedures: the two Pharmacist SOP grants.
+      expect(PHARMACY_SOP_TEMPLATE_GRANTS['pharmacist-cashier']).toEqual([
+        'sop:complete',
+        'sop:verify',
+      ]);
+      expect(combined.capabilities).toEqual([
+        ...base('pharmacist-cashier'),
+        'sop:complete',
+        'sop:verify',
+      ]);
     });
 
     it('grants no management, refund, safety or purchasing power', () => {
@@ -789,6 +836,7 @@ describe('pharmacy SOP grants (DEV-751)', () => {
     ['owner-operator', ['sop:manage', 'sop:complete', 'sop:verify']],
     ['manager', ['sop:manage', 'sop:complete', 'sop:verify']],
     ['pharmacist', ['sop:complete', 'sop:verify']],
+    ['pharmacist-cashier', ['sop:complete', 'sop:verify']],
     ['cashier', ['sop:complete']],
     ['inventory', ['sop:complete']],
     ['procurement', ['sop:complete']],

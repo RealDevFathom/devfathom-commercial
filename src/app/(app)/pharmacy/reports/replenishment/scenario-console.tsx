@@ -834,7 +834,15 @@ function ReportEvidence({
             Day by day
           </summary>
           {demand.days.length ? (
-            <Table>
+            <Table
+              containerProps={{
+                role: 'region',
+                'aria-label': 'Day-by-day demand',
+                tabIndex: 0,
+                className:
+                  'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+              }}
+            >
               <TableHeader>
                 <TableRow>
                   <TableHead>Day</TableHead>
@@ -907,7 +915,15 @@ function ReportEvidence({
               . Period: {report.forecast.result.period.startDate} to{' '}
               {report.forecast.result.period.endDateExclusive} (exclusive).
             </p>
-            <Table>
+            <Table
+              containerProps={{
+                role: 'region',
+                'aria-label': 'Demand forecast',
+                tabIndex: 0,
+                className:
+                  'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+              }}
+            >
               <TableHeader>
                 <TableRow>
                   <TableHead>Day</TableHead>
@@ -1046,7 +1062,15 @@ function ReportEvidence({
                   {report.planning.goalComparison.label.replaceAll('_', ' ')}.{' '}
                   {report.planning.goalComparison.definition}
                 </p>
-                <Table>
+                <Table
+                  containerProps={{
+                    role: 'region',
+                    'aria-label': 'Sales and margin goal what-if',
+                    tabIndex: 0,
+                    className:
+                      'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                  }}
+                >
                   <TableHeader>
                     <TableRow>
                       <TableHead>Policy</TableHead>

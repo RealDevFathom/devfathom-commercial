@@ -231,11 +231,8 @@ async function beginIdempotent(
     select: { commandType: true, payloadHash: true, resultRef: true },
   });
   if (existing) {
-    // A key minted before payload binding (NULL hash) is still bound to its type.
-    if (
-      existing.commandType !== commandType ||
-      (existing.payloadHash !== null && existing.payloadHash !== payloadHash)
-    ) {
+    // A legacy key without a payload hash cannot establish the original target.
+    if (existing.commandType !== commandType || existing.payloadHash !== payloadHash) {
       throw new OrderCommandError(
         'This idempotency key is already bound to a different order command.',
         'IDEMPOTENCY_CONFLICT'
@@ -603,6 +600,23 @@ export async function openOrder(db: ScopedDb, input: OpenOrderInput): Promise<Op
       throw new OrderCommandError('The branch does not exist.', 'BRANCH_NOT_FOUND');
     }
 
+    if (input.sectionId != null) {
+      const section = await tx.restaurantServerSection.findFirst({
+        where: { id: input.sectionId, branchId: branch.id, active: true },
+        select: { id: true },
+      });
+      if (!section)
+        throw new OrderCommandError('Choose an active section at this branch.', 'INVALID');
+    }
+    if (input.serverStaffProfileId != null) {
+      const server = await tx.restaurantStaffProfile.findFirst({
+        where: { id: input.serverStaffProfileId, primaryBranchId: branch.id, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (!server)
+        throw new OrderCommandError('Choose an active server at this branch.', 'INVALID');
+    }
+
     const tableIds = input.tableIds ?? [];
     if (tableIds.length > 0 && input.channel !== 'DINE_IN') {
       throw new OrderCommandError(
@@ -818,6 +832,7 @@ export async function adjustItem(db: ScopedDb, input: AdjustItemInput): Promise<
     const idem = await beginIdempotent(tx, input.actor, 'item.adjust', input);
     if (idem.replay) return { itemId: idem.resultRef ?? input.itemId, replayed: true };
 
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const item = findItem(order, input.itemId);
@@ -859,7 +874,7 @@ export async function adjustItem(db: ScopedDb, input: AdjustItemInput): Promise<
       itemId: item.id,
       quantity: input.quantity ?? item.quantity,
       course: input.course ?? item.course,
-      seatNumber: input.seatNumber ?? item.seatNumber,
+      seatNumber: input.seatNumber === undefined ? item.seatNumber : input.seatNumber,
       modifiers: modifiers?.map((m) => ({
         modifierOptionId: m.modifierOptionId,
         name: m.name,
@@ -885,6 +900,7 @@ export async function removeItem(db: ScopedDb, input: RemoveItemInput): Promise<
     const idem = await beginIdempotent(tx, input.actor, 'item.remove', input);
     if (idem.replay) return { itemId: idem.resultRef ?? input.itemId, replayed: true };
 
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const item = findItem(order, input.itemId);
@@ -933,6 +949,7 @@ export async function sendOrder(db: ScopedDb, input: SendOrderInput): Promise<Fi
         replayed: true,
       };
     }
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const held = order.items.filter((i) => i.status === 'HELD');
@@ -960,6 +977,7 @@ export async function fireCourse(db: ScopedDb, input: FireCourseInput): Promise<
         replayed: true,
       };
     }
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const held = order.items.filter((i) => i.status === 'HELD' && i.course === input.course);
@@ -1102,6 +1120,7 @@ export async function holdCourse(
     if (idem.replay)
       return { orderId: idem.resultRef ?? input.orderId, itemIds: [], replayed: true };
 
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const queued = order.items.filter((i) => i.status === 'QUEUED' && i.course === input.course);
@@ -1142,6 +1161,7 @@ export async function advanceItem(db: ScopedDb, input: AdvanceItemInput): Promis
     const idem = await beginIdempotent(tx, input.actor, 'item.advance', input);
     if (idem.replay) return { itemId: idem.resultRef ?? input.itemId, replayed: true };
 
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const item = findItem(order, input.itemId);
@@ -1186,6 +1206,7 @@ export async function requestRemake(
       return { itemId: input.itemId, remakeItemId: idem.resultRef ?? '', replayed: true };
     }
     const reason = requireReason(input.reason);
+    await lockRestaurantOrder(tx, input.orderId);
     const order = await loadOrder(tx, input.orderId);
     assertMutable(order);
     const item = findItem(order, input.itemId);
@@ -1371,29 +1392,39 @@ export async function cancelOrder(
     assertMutable(order);
 
     if (order.channel === 'DELIVERY') {
-      const fulfillments = await tx.$queryRaw<Array<{ id: string; status: string }>>(
-        Prisma.sql`SELECT "id", "status" FROM "restaurant_delivery_fulfillments" WHERE "orderId" = ${order.id} ORDER BY "id" FOR UPDATE`
+      const fulfillments = await tx.$queryRaw<Array<{ status: string }>>(
+        Prisma.sql`SELECT "status" FROM "restaurant_delivery_fulfillments" WHERE "orderId" = ${order.id} ORDER BY "id" FOR UPDATE`
       );
-      const bills = await tx.$queryRaw<Array<{ id: string; status: string }>>(
-        Prisma.sql`SELECT "id", "status" FROM "restaurant_bills" WHERE "orderId" = ${order.id} ORDER BY "id" FOR UPDATE`
-      );
-      const tenders = await tx.$queryRaw<Array<{ id: string }>>(
-        Prisma.sql`SELECT t."id" FROM "restaurant_tenders" t JOIN "restaurant_bills" b ON b."id" = t."billId" WHERE b."orderId" = ${order.id} ORDER BY t."id" FOR UPDATE OF t`
-      );
-      if (
-        tenders.length > 0 ||
-        bills.some((bill) => bill.status !== 'OPEN' && bill.status !== 'VOID') ||
-        fulfillments.some((fulfillment) => ['DISPATCHED', 'DELIVERED'].includes(fulfillment.status))
-      ) {
+      if (fulfillments.some((row) => ['DISPATCHED', 'DELIVERED'].includes(row.status))) {
         throw new OrderCommandError(
-          'A tendered, dispatched, or delivered delivery order cannot be cancelled.',
+          'A dispatched or delivered order cannot be cancelled.',
           'NOT_CLOSABLE'
         );
       }
-      await tx.restaurantBill.updateMany({
-        where: { orderId: order.id, status: 'OPEN' },
-        data: { status: 'VOID', voidReason: reason },
-      });
+    }
+
+    const bills = await tx.$queryRaw<Array<{ status: string }>>(
+      Prisma.sql`SELECT "status" FROM "restaurant_bills" WHERE "orderId" = ${order.id} ORDER BY "id" FOR UPDATE`
+    );
+    // Posting a tender locks the same order and bill. The append-only tender ledger
+    // must be read with SELECT under its insert/select-only runtime policies.
+    const tenders = await tx.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`SELECT t."id" FROM "restaurant_tenders" t JOIN "restaurant_bills" b ON b."id" = t."billId" WHERE b."orderId" = ${order.id} LIMIT 1`
+    );
+    if (
+      tenders.length > 0 ||
+      bills.some((bill) => bill.status !== 'OPEN' && bill.status !== 'VOID')
+    ) {
+      throw new OrderCommandError(
+        'An order with a tender or a settled bill cannot be cancelled.',
+        'NOT_CLOSABLE'
+      );
+    }
+    await tx.restaurantBill.updateMany({
+      where: { orderId: order.id, status: 'OPEN' },
+      data: { status: 'VOID', voidReason: reason },
+    });
+    if (order.channel === 'DELIVERY') {
       await tx.restaurantDeliveryFulfillment.updateMany({
         where: { orderId: order.id, status: 'PENDING' },
         data: { status: 'CANCELLED', cancelledAt: new Date() },
@@ -1411,7 +1442,13 @@ export async function cancelOrder(
           'CO_AUTH_REQUIRED'
         );
       }
-      disposition = input.wastageDisposition ?? 'NONE';
+      if (!input.wastageDisposition) {
+        throw new OrderCommandError(
+          'Cancelling prepared items requires a wastage disposition.',
+          'DISPOSITION_REQUIRED'
+        );
+      }
+      disposition = input.wastageDisposition;
       coAuthId = await persistCoAuth(tx, {
         actingStaffProfileId: input.actor.staffProfileId,
         approvingStaffProfileId: input.approvingStaffProfileId,
@@ -1478,7 +1515,7 @@ export type CloseOrderInput = { orderId: string; actor: CommandActor; now?: Date
 export async function closeOrder(
   db: ScopedDb,
   input: CloseOrderInput
-): Promise<{ orderId: string; replayed: boolean }> {
+): Promise<{ orderId: string; replayed: boolean; enteredPaymentPending?: true }> {
   const closedAt = input.now ?? new Date();
   if (!(closedAt instanceof Date) || !Number.isFinite(closedAt.getTime())) {
     throw new OrderCommandError('The close timestamp is invalid.', 'INVALID');
@@ -1533,7 +1570,7 @@ export async function closeOrder(
     if (!settlement.settled) {
       if (wasServed) {
         await recordIdempotentResult(tx, input.actor, order.id);
-        return { orderId: order.id, replayed: false };
+        return { orderId: order.id, replayed: false, enteredPaymentPending: true };
       }
       throw new OrderCommandError(
         `The order cannot close until it is fully settled (${settlement.blocker}).`,

@@ -156,8 +156,13 @@ export const pharmacyScreens: Record<string, ReactNode> = {
       <SectionCard title="Record prepaid payment" titleLevel={2}>
         <PrepaidPaymentForm
           customers={[
-            { id: 'fixture-customer-a', displayName: 'Amina Example', pinSet: true },
-            { id: 'fixture-customer-b', displayName: 'Bilal Example', pinSet: false },
+            { id: 'fixture-customer-a', displayName: 'Amina Example', pinSet: true, pinVersion: 1 },
+            {
+              id: 'fixture-customer-b',
+              displayName: 'Bilal Example',
+              pinSet: false,
+              pinVersion: 0,
+            },
           ]}
           branches={branches}
           drawers={[
@@ -173,6 +178,7 @@ export const pharmacyScreens: Record<string, ReactNode> = {
     <>
       <PageHeader eyebrow="PHARMACY MARKETING" heading="Vouchers" />
       <VoucherPanel
+        approvalKind="CODE"
         branchId={branches[0].id}
         vouchers={[]}
         unavailable={false}

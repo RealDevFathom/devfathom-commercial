@@ -49,6 +49,7 @@ import {
   admittedInventoryBranchIds,
   admittedRecallBranchIds,
   admittedScopeFor,
+  quarantineReleaseRights,
 } from './pharmacy-inventory';
 
 const inventory = capabilityProcedure('pharmacy:inventory');
@@ -99,9 +100,12 @@ async function mutate<T>(
             ? 'NOT_FOUND'
             : error.reason === 'IDEMPOTENCY_CONFLICT'
               ? 'CONFLICT'
-              : ['BLOCKED_STOCK', 'CROSS_TENANT_REFERENCE', 'CROSS_BRANCH_REFERENCE'].includes(
-                    error.reason
-                  )
+              : [
+                    'BLOCKED_STOCK',
+                    'CROSS_TENANT_REFERENCE',
+                    'CROSS_BRANCH_REFERENCE',
+                    'QUARANTINE_RELEASE_REFUSED',
+                  ].includes(error.reason)
                 ? 'FORBIDDEN'
                 : 'BAD_REQUEST',
         message: error.userMessage ?? error.reason,
@@ -348,7 +352,9 @@ export const pharmacyWarehouseRouter = router({
       })
     )
     .mutation(({ ctx, input }) =>
-      mutate(ctx, input.branchId, (db, scope) => reviewWarehouseQuality(db, scope, input))
+      mutate(ctx, input.branchId, async (db, scope) =>
+        reviewWarehouseQuality(db, scope, input, await quarantineReleaseRights(ctx, db))
+      )
     ),
   proposeProductTemperatures: safety
     .input(

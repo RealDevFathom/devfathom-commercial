@@ -1,8 +1,11 @@
 import 'server-only';
 
 import { can, subjectFromSession } from '@/lib/abac';
+import { PHARMACY_FINANCE_MANAGE } from '@/lib/abac/pharmacy-finance-actions';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { counterBranchAssignmentDenial, counterOperatorDenial } from '../counter-capability';
+import { reachesBranch, SWITCHED_PATH_REACH } from '../branch-admission';
+import { counterOperatorDenial } from '../counter-capability';
+import { canAccessPharmacyFinance } from '../finance-access';
 import type { LedgerScope } from '../stock-ledger';
 
 /**
@@ -23,12 +26,35 @@ import type { LedgerScope } from '../stock-ledger';
  *   - they hold `pharmacy:manage` (the refund rule).
  *
  * DEV-103: another control that reuses this rule but whose procedure does not apply the counter
- * gate passes `gate: 'branch'`: then the operator gate is only the branch rule the counter gate
- * ends with (`counterBranchAssignmentDenial`: an active assignment to this branch, or an
- * organization ADMIN), without the `pharmacy:counter` grant. The default is the card-terminal
- * rule above, unchanged.
+ * gate passes `gate: 'branch'`: then the operator gate is only the branch rule that control's
+ * procedures apply, without the `pharmacy:counter` grant: branch reach (assigned, owner or all-branches holder). That is the finance (general journal)
+ * rule, not the counter's; it is the same `branchReach` rule `authorizeGeneralJournal` enforces, so
+ * the approver list and the procedure's enforcement agree. The default is the card-terminal
+ * rule above. Refund-correction witnesses need an active assignment to this branch, even as an
+ * ADMIN, and both accounts administration and finance management access.
  */
-export type ReviewerGate = 'counter' | 'branch';
+/**
+ * OW4: the finance branch rule, the same one `authorizeGeneralJournal` enforces: the person
+ * reaches the branch (assigned, owner or all-branches holder). The approver list and the
+ * procedures' enforcement therefore agree exactly.
+ */
+async function financeBranchDenial(
+  db: ScopedDb,
+  user: { id: string },
+  organizationId: string,
+  branchId: string
+): Promise<'branch_forbidden' | null> {
+  return (await reachesBranch(
+    db,
+    { organizationId, actorId: user.id },
+    branchId,
+    SWITCHED_PATH_REACH
+  ))
+    ? null
+    : 'branch_forbidden';
+}
+
+export type ReviewerGate = 'counter' | 'branch' | 'refund-correction';
 
 export async function otherCardTerminalReviewers(
   db: ScopedDb,
@@ -36,6 +62,7 @@ export async function otherCardTerminalReviewers(
   now = new Date(),
   options: { gate?: ReviewerGate } = {}
 ): Promise<{ id: string; name: string | null }[]> {
+  const refundCorrection = options.gate === 'refund-correction';
   const credentials = await db.restaurantOperatorCredential.findMany({
     where: {
       organizationId: scope.organizationId,
@@ -48,6 +75,18 @@ export async function otherCardTerminalReviewers(
           organizationId: scope.organizationId,
           status: 'ACTIVE',
           id: { not: scope.actorId },
+          ...(refundCorrection
+            ? {
+                pharmacyBranchAssignments: {
+                  some: {
+                    organizationId: scope.organizationId,
+                    branchId: scope.branchId,
+                    active: true,
+                    branch: { organizationId: scope.organizationId, active: true },
+                  },
+                },
+              }
+            : {}),
         },
       },
     },
@@ -69,21 +108,23 @@ export async function otherCardTerminalReviewers(
     const other = credential.staffProfile.user;
     if (!other || other.id === scope.actorId || checked.has(other.id)) continue;
     checked.add(other.id);
-    const denial =
-      options.gate === 'branch'
-        ? await counterBranchAssignmentDenial(db, other, scope.organizationId, scope.branchId)
-        : await counterOperatorDenial(db, other, scope.organizationId, scope.branchId, {
-            source: 'TRPC',
-          });
-    if (denial) continue;
-    if (
-      !(await can(subjectFromSession(other), 'pharmacy:manage', undefined, {
-        db,
-        now,
-        source: 'TRPC',
-      }))
-    )
-      continue;
+    const subject = subjectFromSession(other);
+    const access = { db, now, source: 'TRPC' as const };
+    if (refundCorrection) {
+      if (
+        !(await can(subject, 'admin:access', undefined, access)) ||
+        !(await canAccessPharmacyFinance(other, access, PHARMACY_FINANCE_MANAGE))
+      )
+        continue;
+    } else {
+      const denial =
+        options.gate === 'branch'
+          ? await financeBranchDenial(db, other, scope.organizationId, scope.branchId)
+          : await counterOperatorDenial(db, other, scope.organizationId, scope.branchId, {
+              source: 'TRPC',
+            });
+      if (denial || !(await can(subject, 'pharmacy:manage', undefined, access))) continue;
+    }
     reviewers.push({ id: other.id, name: other.name });
   }
   return reviewers;

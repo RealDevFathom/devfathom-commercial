@@ -143,6 +143,21 @@ afterEach(() => {
 });
 
 describe('Ask Fathom settings and the assistant route agree', () => {
+  it.each(environments)('demo workspace, %s: launcher and route both refuse', async (_l, env) => {
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    boundaries.findOrganization.mockResolvedValue({
+      id: 'org_a',
+      askFathomEnabled: true,
+      isDemo: true,
+    });
+    const settings = await app.createCaller(context()).organizationAdmin.askFathomSettings();
+    const response = await ask();
+    expect(settings).toMatchObject({ available: false, unavailableReason: 'DEMO_WORKSPACE' });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Not available in demo.' });
+    expect(sdk.stream).not.toHaveBeenCalled();
+  });
+
   for (const askFathomEnabled of [true, false]) {
     it.each(environments)(
       `company chat ${askFathomEnabled ? 'on' : 'off'}, %s`,
@@ -157,6 +172,7 @@ describe('Ask Fathom settings and the assistant route agree', () => {
         expect(settings.available).toBe(response.status === 200);
         const expectedStatus = {
           COMPANY_DISABLED: 403,
+          DEMO_WORKSPACE: 403,
           AI_NOT_CONFIGURED: 503,
           AI_UNAVAILABLE: 503,
         } as const;

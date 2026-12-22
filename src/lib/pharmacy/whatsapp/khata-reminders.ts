@@ -37,6 +37,9 @@ import {
 import { isUtilityReminderQuietHour, reminderLocalHour } from './reminder-quiet-hours';
 import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messages';
 import {
+  bindWhatsAppTenant,
+  hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type KhataTemplateParameter,
@@ -110,6 +113,17 @@ function reminderWeek(now: Date, timeZone: string) {
   return { period: `w${year}-${week}`, start, end, legacyPeriods };
 }
 
+export function khataReminderAliases(
+  familyAccountId: string,
+  now: Date,
+  timeZone: string
+): MessageLogAliases {
+  return {
+    dedupeKeys: [`khata:${familyAccountId}:w${Math.floor(now.getTime() / WEEK_MS)}`],
+    since: reminderWeek(now, timeZone).start,
+  };
+}
+
 /** Do not nag over a few paisa: a reminder needs a real outstanding balance. */
 const DEFAULT_MIN_BALANCE_MINOR = KHATA_REMINDER_DEFAULTS.minBalanceMinor;
 const DEFAULT_CADENCE_DAYS = KHATA_REMINDER_DEFAULTS.cadenceDays;
@@ -166,6 +180,8 @@ type DueAccount = {
   displayName: string;
   payerCustomerId: string;
   balanceMinor: bigint | number;
+  /** The part of the balance actually overdue now (P34): never a future-dated charge. */
+  overdueMinor?: bigint | number | null;
   oldestOverdueAt: Date;
   /** The branch owner's schedule; absent rows fall back to the defaults. */
   cadenceDays?: number;
@@ -177,6 +193,7 @@ export type KhataReminderRunResult = {
   scanned: number;
   sent: number;
   prepared: number;
+  held?: number;
   unknown: number;
   failed: number;
   duplicate: number;
@@ -210,7 +227,7 @@ type KhataRecipientResult =
 function baseConfigurationErrors(config: WhatsAppConfig): string[] {
   const errors: string[] = [];
   if (!config.organizationId) errors.push('ORGANIZATION_NOT_CONFIGURED');
-  if (!config.phoneNumberId) errors.push('PHONE_NUMBER_NOT_CONFIGURED');
+  if (!hasWhatsAppSender(config)) errors.push('PHONE_NUMBER_NOT_CONFIGURED');
   if (config.provider === 'meta' && !config.accessToken) errors.push('ACCESS_TOKEN_NOT_CONFIGURED');
   // Live Meta sending requires the explicit owner-approval flag, not just credentials.
   if (config.provider === 'meta' && !config.liveSendApproved) errors.push('LIVE_SEND_NOT_APPROVED');
@@ -256,6 +273,19 @@ export class KhataParameterUnavailable extends Error {
   }
 }
 
+/**
+ * P34 (R1.1): the amount a reminder calls "due". The text pairs it with the oldest
+ * overdue date, so it is only the overdue part of the balance, never a charge whose due
+ * date is still ahead. Capped by the balance, which unallocated payments also reduce.
+ */
+export function khataReminderAmountMinor(
+  account: Pick<DueAccount, 'balanceMinor' | 'overdueMinor'>
+): number {
+  const balance = Number(account.balanceMinor);
+  if (account.overdueMinor === undefined || account.overdueMinor === null) return balance;
+  return Math.max(0, Math.min(balance, Number(account.overdueMinor)));
+}
+
 /** The oldest overdue charge's due date, in the workspace's own calendar. */
 export function formatKhataDueDate(dueAt: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-GB', {
@@ -293,7 +323,10 @@ export async function processDueWhatsAppKhataReminders(
   } = {}
 ): Promise<KhataReminderRunResult> {
   const now = options.now ?? new Date();
-  const config = options.config ?? readWhatsAppConfig();
+  const selection = options.config ?? readWhatsAppConfig();
+  const config = options.account
+    ? bindWhatsAppTenant(selection, options.account.organizationId)
+    : selection;
   const provider = options.provider ?? createWhatsAppProvider(config);
   const smsConfig = options.smsConfig ?? readSmsConfig();
   const smsProvider = options.smsProvider ?? createSmsProvider(smsConfig);
@@ -312,11 +345,17 @@ export async function processDueWhatsAppKhataReminders(
     configurationErrors: baseConfigurationErrors(config),
     sms: emptySmsFallbackCounts(),
   };
-  result.configured = result.configurationErrors.length === 0;
+  result.configured =
+    result.configurationErrors.length === 0 &&
+    (config.provider !== 'waha' || (await isWhatsAppSenderConnected(config)));
   // `configured` reports the WhatsApp channel. A bound SMS sender still runs
   // the job for customers it can reach, without WhatsApp credentials.
-  const whatsappReady = result.configured && Boolean(config.organizationId && config.phoneNumberId);
-  const smsReady = smsConfig.provider !== 'disabled' && Boolean(smsConfig.organizationId);
+  const whatsappReady =
+    result.configured && Boolean(config.organizationId && hasWhatsAppSender(config));
+  const smsReady =
+    smsConfig.provider !== 'disabled' &&
+    Boolean(smsConfig.organizationId) &&
+    (config.provider !== 'waha' || config.organizationId === smsConfig.organizationId);
   const organizationId = whatsappReady
     ? config.organizationId
     : smsReady
@@ -340,6 +379,7 @@ export async function processDueWhatsAppKhataReminders(
   for (const account of accounts) {
     result.scanned += 1;
     const balanceMinor = Number(account.balanceMinor);
+    const dueMinor = khataReminderAmountMinor(account);
     const plan = planKhataReminder(
       {
         familyAccountId: account.familyAccountId,
@@ -388,8 +428,8 @@ export async function processDueWhatsAppKhataReminders(
           return null;
         // UTC for a stored zone Intl refuses ("PKT", "UTC+5"), as the other readers do.
         const timeZone = workspaceTimezone(organization.timezone);
-        if (isUtilityReminderQuietHour(reminderLocalHour(now, timeZone)))
-          return { kind: 'quiet-hours' };
+        const quiet = isUtilityReminderQuietHour(reminderLocalHour(now, timeZone));
+        if (quiet && (!whatsappBound || config.provider !== 'waha')) return { kind: 'quiet-hours' };
         // The weekly period follows this workspace's calendar, known only here.
         ({ dedupeKey, dueDate } = planKhataReminder(
           {
@@ -435,12 +475,7 @@ export async function processDueWhatsAppKhataReminders(
           // An older worker still running claims the UTC epoch week of `now`; this
           // claim takes that key too, in the same transaction, on either channel,
           // so whichever worker claims first blocks the other (DEV-899).
-          aliases = {
-            dedupeKeys: [
-              `khata:${account.familyAccountId}:w${Math.floor(now.getTime() / WEEK_MS)}`,
-            ],
-            since: week.start,
-          };
+          aliases = khataReminderAliases(account.familyAccountId, now, timeZone);
           // Keep persisted claims effective across the namespace change, on both
           // channels. The consent lock serializes this check with other sends.
           // Include FAILED claims: the old unique key also prevented their replay.
@@ -472,7 +507,9 @@ export async function processDueWhatsAppKhataReminders(
           consent.revokedAt ||
           consent.recordedAt > now
         )
-          return { kind: 'sms', customerId: customer.id, ...details };
+          return quiet
+            ? { kind: 'quiet-hours' }
+            : { kind: 'sms', customerId: customer.id, ...details };
         const language = customer.preferredLanguage;
         if (language !== 'en' && language !== 'ur')
           return { kind: 'configuration', configurationError: 'KHATA_LANGUAGE_UNSUPPORTED' };
@@ -480,7 +517,7 @@ export async function processDueWhatsAppKhataReminders(
         try {
           parameters = khataReminderParameters(config, language, {
             name: sanitizeReminderDisplayName(account.displayName),
-            balance: formatMinor(balanceMinor),
+            balance: formatMinor(dueMinor),
             ...details,
           });
         } catch (error) {
@@ -521,6 +558,7 @@ export async function processDueWhatsAppKhataReminders(
             organizationId: account.organizationId,
             direction: 'OUTBOUND',
             status: 'PENDING',
+            ...(options.account && config.provider === 'waha' ? { ownerRequestedKhata: true } : {}),
             kind: 'KHATA_REMINDER',
             dedupeKey,
             customerDayKey: `khata:${customer.id}:${day}`,
@@ -567,7 +605,7 @@ export async function processDueWhatsAppKhataReminders(
           aliases,
           content: {
             kind: 'KHATA_REMINDER',
-            balance: formatMinor(balanceMinor),
+            balance: formatMinor(dueMinor),
             dueDate: details.dueDate,
             payTo: details.payTo,
           },
@@ -615,9 +653,18 @@ export async function processDueWhatsAppKhataReminders(
           language: recipient.language,
           // Only the explicitly configured approved-template placeholder order is used.
           parameters: recipient.parameters,
-        })
+        }),
+      provider.name === 'waha',
+      recipient.language
     );
+    if (outcome === 'LANGUAGE_CHANGED') {
+      // This is a stale claim, not a provider rejection eligible for SMS fallback.
+      result.failed += 1;
+      continue;
+    }
     if (outcome === 'SENT') result.sent += 1;
+    else if (outcome === 'DEFERRED') result.held = (result.held ?? 0) + 1;
+    else if (outcome === 'OPTED_OUT') result.skippedNoConsent += 1;
     else if (outcome === 'PREPARED') result.prepared += 1;
     else if (outcome === 'UNKNOWN') result.unknown += 1;
     else if (outcome === 'FAILED') result.failed += 1;
@@ -661,7 +708,12 @@ export async function readDueKhataAccounts(
   now: Date,
   limit: number,
   minBalanceMinor?: number,
-  only?: { branchId: string; familyAccountId: string }
+  only?: {
+    branchId: string;
+    familyAccountId: string;
+    retryLogId?: string;
+    ownerRequestedKhata?: boolean;
+  }
 ): Promise<DueAccount[]> {
   const override =
     minBalanceMinor === undefined
@@ -676,7 +728,10 @@ export async function readDueKhataAccounts(
     : Prisma.empty;
   // The owner's on/off switch governs the scheduled job; an owner's explicit
   // one-account send (DEV-730) still goes out through every other gate.
-  const scheduleSwitch = only ? Prisma.empty : Prisma.sql`AND br."khataReminderEnabled" = true`;
+  const scheduleSwitch =
+    only && (!only.retryLogId || only.ownerRequestedKhata)
+      ? Prisma.empty
+      : Prisma.sql`AND br."khataReminderEnabled" = true`;
   return db.$queryRaw<DueAccount[]>(Prisma.sql`
     WITH settlements AS (
       -- A dishonoured cheque re-opens what it bounced, as readKhataBalance counts it: linked
@@ -715,6 +770,12 @@ export async function readDueKhataAccounts(
            br."khataReminderMinBalanceMinor" AS "minBalanceMinor",
            SUM(CASE WHEN ev."kind" = 'PAYMENT' THEN -ev."amountMinor"::bigint
                     ELSE ev."amountMinor"::bigint END)::bigint AS "balanceMinor",
+           -- P34: only what is overdue now; a charge due later is not called due.
+           (COALESCE(SUM(GREATEST(0, LEAST(ev."amountMinor"::bigint,
+                       ev."amountMinor"::bigint - COALESCE(payments.paid, 0)))) FILTER (
+              WHERE ev."kind" = 'CHARGE' AND ev."dueAt" <= ${now}), 0)
+            + COALESCE(SUM(ev."amountMinor"::bigint) FILTER (WHERE unlinked."id" IS NOT NULL), 0)
+           )::bigint AS "overdueMinor",
            MIN(COALESCE(ev."dueAt", ev."occurredAt")) FILTER (
              WHERE (ev."kind" = 'CHARGE' AND ev."dueAt" <= ${now}
                     AND ev."amountMinor" > COALESCE(payments.paid, 0))
@@ -739,7 +800,8 @@ export async function readDueKhataAccounts(
         SELECT 1 FROM "pharmacy_message_logs" ml
         WHERE ml."organizationId" = acct."organizationId"
           AND ml."direction" = 'OUTBOUND' AND ml."kind" = 'KHATA_REMINDER'
-          AND ml."status" <> 'FAILED'
+          AND ml."status" NOT IN ('FAILED', 'CANCELLED_STALE', 'EXPIRED')
+          ${only?.retryLogId ? Prisma.sql`AND ml.id <> ${only.retryLogId}` : Prisma.empty}
           AND ml."error" IS DISTINCT FROM ${DEDUPE_ALIAS_ERROR}
           AND (starts_with(ml."dedupeKey", 'khata:' || acct."id" || ':')
             OR starts_with(ml."dedupeKey", 'sms:khata:' || acct."id" || ':'))

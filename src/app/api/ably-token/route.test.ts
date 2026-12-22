@@ -63,9 +63,8 @@ describe('GET /api/ably-token presence scoping', () => {
     vi.clearAllMocks();
     mocks.createTokenRequest.mockResolvedValue({ keyName: 'app.key', mac: 'x' });
     mocks.findMany.mockResolvedValue([{ channelId: 'chan-a' }]);
-    mocks.withTenantDb.mockImplementation(
-      (_orgId: string, fn: (db: unknown) => unknown) =>
-        fn({ channelMember: { findMany: mocks.findMany } })
+    mocks.withTenantDb.mockImplementation((_orgId: string, fn: (db: unknown) => unknown) =>
+      fn({ channelMember: { findMany: mocks.findMany } })
     );
   });
 

@@ -180,12 +180,11 @@ describe('order command idempotency binding', () => {
       replayed: true,
     });
 
-    // A key minted before payload binding replays its stored result for its own
-    // command type only.
+    // A legacy key cannot prove which request it belongs to.
     const legacy = makeDb({ commandType: 'table.move', payloadHash: null, resultRef: 'order-a' });
     await expect(
       moveTable(legacy.db, { orderId: 'order-b', fromTableId: 't1', toTableId: 't2', actor })
-    ).resolves.toEqual({ orderId: 'order-a', replayed: true });
+    ).rejects.toMatchObject({ reason: 'IDEMPOTENCY_CONFLICT' });
     await expect(
       cancelOrder(legacy.db, { orderId: 'order-a', reason: 'x', actor })
     ).rejects.toMatchObject({ reason: 'IDEMPOTENCY_CONFLICT' });

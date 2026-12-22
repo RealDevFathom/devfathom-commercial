@@ -2,7 +2,7 @@ import { csvCell } from '@/lib/csv';
 
 /**
  * Posted cash-coverage KPI: recorded CASH + BANK closing balances against recorded
- * ACCOUNTS_PAYABLE + GOODS_RECEIVED_ACCRUAL closing balances, kept separate per recorded
+ * ACCOUNTS_PAYABLE + GOODS_RECEIVED_ACCRUAL + CARD_REFUNDS_PAYABLE closing balances, kept separate per recorded
  * currency. It is a posted-ledger indicator only: not a solvency, current or quick ratio.
  */
 export const LIQUIDITY_KPI_MAX_ROWS = 256;
@@ -10,7 +10,11 @@ export const LIQUIDITY_KPI_COVERAGE =
   'Posted branch journal lines only; unposted activity and coverage remain unknown.';
 
 const CASH_CODES = ['CASH', 'BANK'] as const;
-const LIABILITY_CODES = ['ACCOUNTS_PAYABLE', 'GOODS_RECEIVED_ACCRUAL'] as const;
+const LIABILITY_CODES = [
+  'ACCOUNTS_PAYABLE',
+  'GOODS_RECEIVED_ACCRUAL',
+  'CARD_REFUNDS_PAYABLE',
+] as const;
 const KPI_CODES = new Set<string>([...CASH_CODES, ...LIABILITY_CODES]);
 const RATIO_DECIMALS = 4;
 
@@ -25,6 +29,7 @@ export type LiquidityKpiCurrency = {
   /** Credit-positive recorded closing balances. */
   accountsPayableMinor: string;
   goodsReceivedAccrualMinor: string;
+  providerRefundLiabilityMinor: string;
   numeratorMinor: string;
   denominatorMinor: string;
   /** Exact `numerator/denominator` in minor units, or null when unavailable. */
@@ -109,7 +114,8 @@ export function projectLiquidityKpi(accounts: unknown): LiquidityKpi {
       const accountsPayable = -(codes.get('ACCOUNTS_PAYABLE') ?? ZERO);
       const goodsReceivedAccrual = -(codes.get('GOODS_RECEIVED_ACCRUAL') ?? ZERO);
       const numerator = cash + bank;
-      const denominator = accountsPayable + goodsReceivedAccrual;
+      const providerRefundLiability = -(codes.get('CARD_REFUNDS_PAYABLE') ?? ZERO);
+      const denominator = accountsPayable + goodsReceivedAccrual + providerRefundLiability;
       const hasLiabilities = LIABILITY_CODES.some((code) => codes.has(code));
       const unavailableReason = !hasLiabilities
         ? 'NO_RECORDED_LIABILITIES'
@@ -126,6 +132,7 @@ export function projectLiquidityKpi(accounts: unknown): LiquidityKpi {
         cashMinor: cash.toString(),
         bankMinor: bank.toString(),
         accountsPayableMinor: accountsPayable.toString(),
+        providerRefundLiabilityMinor: providerRefundLiability.toString(),
         goodsReceivedAccrualMinor: goodsReceivedAccrual.toString(),
         numeratorMinor: numerator.toString(),
         denominatorMinor: denominator.toString(),
@@ -139,22 +146,44 @@ export function projectLiquidityKpi(accounts: unknown): LiquidityKpi {
 }
 
 export const LIQUIDITY_KPI_CSV_HEADER = [
-  'evidence_scope',
-  'branch_id',
-  'cutoff_exclusive_utc',
-  'retrieved_at_utc',
-  'recorded_currency',
-  'cash_minor',
-  'bank_minor',
-  'accounts_payable_minor',
-  'goods_received_accrual_minor',
-  'numerator_minor',
-  'denominator_minor',
-  'ratio_exact',
-  'ratio_truncated_4dp',
-  'status',
-  'flags',
+  'Source',
+  'Branch',
+  'Through (before, UTC)',
+  'Report read at (UTC)',
+  'Currency',
+  'Cash in hand',
+  'Cash in bank',
+  'Accounts payable',
+  'Goods received, not yet billed',
+  'Card refunds payable',
+  'Cash and bank total',
+  'Amounts owed total',
+  'Coverage (exact)',
+  'Coverage (4 decimals)',
+  'Status',
+  'Warnings',
 ] as const;
+
+/** Paisa as a rupee amount with two decimals, on integers; non-integers stay blank. */
+function rupees(minor: string): string {
+  if (!INTEGER.test(minor)) return '';
+  const value = BigInt(minor);
+  const absolute = value < ZERO ? -value : value;
+  const hundred = BigInt(100);
+  return `${value < ZERO ? '-' : ''}${absolute / hundred}.${String(absolute % hundred).padStart(2, '0')}`;
+}
+
+const CSV_STATUS = {
+  NO_RECORDED_LIABILITIES: 'Not available: nothing owed',
+  NONPOSITIVE_LIABILITIES: 'Not available: amounts owed are zero or below',
+} as const;
+
+const CSV_FLAG: Record<LiquidityKpiFlag, string> = {
+  NEGATIVE_CASH: 'Cash in hand is below zero',
+  NEGATIVE_BANK: 'Cash in bank is below zero',
+  DEBIT_ACCOUNTS_PAYABLE: 'Accounts payable is in debit',
+  DEBIT_GOODS_RECEIVED_ACCRUAL: 'Goods received is in debit',
+};
 
 /** Injection-safe CSV of the computed KPI rows. Reads nothing and mutates nothing. */
 export function liquidityKpiCsv(
@@ -169,16 +198,17 @@ export function liquidityKpiCsv(
       meta.cutoff,
       meta.retrievedAt,
       row.currency,
-      row.cashMinor,
-      row.bankMinor,
-      row.accountsPayableMinor,
-      row.goodsReceivedAccrualMinor,
-      row.numeratorMinor,
-      row.denominatorMinor,
+      rupees(row.cashMinor),
+      rupees(row.bankMinor),
+      rupees(row.accountsPayableMinor),
+      rupees(row.goodsReceivedAccrualMinor),
+      rupees(row.providerRefundLiabilityMinor),
+      rupees(row.numeratorMinor),
+      rupees(row.denominatorMinor),
       row.ratio ?? '',
       row.ratioDecimal ?? '',
-      row.unavailableReason ?? 'AVAILABLE',
-      row.flags.join(' '),
+      row.unavailableReason ? CSV_STATUS[row.unavailableReason] : 'Available',
+      row.flags.map((flag) => CSV_FLAG[flag]).join('; '),
     ]),
   ]
     .map((line) => line.map(csvCell).join(','))

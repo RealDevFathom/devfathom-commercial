@@ -2,6 +2,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { redirect, unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Button } from '@/components/ui/button';
@@ -25,6 +26,10 @@ const day = (date: Date, timeZone: string | null | undefined) =>
 
 /** Result codes carried on the redirect back to the list. */
 const notices: Record<string, { tone: 'status' | 'alert'; text: string }> = {
+  'reminder-held': {
+    tone: 'status',
+    text: 'WhatsApp held this reminder. Check consent, sending limits and the pharmacy connection.',
+  },
   'reminder-sent': { tone: 'status', text: 'WhatsApp reminder sent.' },
   'reminder-prepared': {
     tone: 'status',
@@ -141,19 +146,18 @@ export default async function KhataPage({
     return (
       <div className="min-w-0 space-y-6">
         {header}
-        <SectionCard
-          title={data.denied ? 'Khata access required' : 'Khata unavailable'}
-          titleLevel={2}
-        >
-          <p role="alert">
-            {data.denied
-              ? 'An authorized owner and the Pharmacy counter package are required.'
-              : 'The Khata ledger could not be loaded. Check the branch selection, then retry.'}
-          </p>
-          <Link className={linkClass} href="/pharmacy/khata">
-            Reset selection and retry
-          </Link>
-        </SectionCard>
+        {data.denied ? (
+          <NoAccessCard what="Khata (who owes what)" />
+        ) : (
+          <SectionCard title="Khata unavailable" titleLevel={2}>
+            <p role="alert">
+              The Khata ledger could not be loaded. Check the branch selection, then retry.
+            </p>
+            <Link className={linkClass} href="/pharmacy/khata">
+              Reset selection and retry
+            </Link>
+          </SectionCard>
+        )}
       </div>
     );
   if (data.state === 'empty')
@@ -166,12 +170,9 @@ export default async function KhataPage({
       </div>
     );
 
-  const { branches, branchId, accounts, truncated } = data;
+  const { branches, branchId, accounts, truncated, totals } = data;
   const branchName = branches.find((branch) => branch.id === branchId)!.name;
   const notice = notices[text('notice')];
-  const owing = accounts.filter((account) => account.balanceMinor > 0);
-  const totalMinor = owing.reduce((sum, account) => sum + account.balanceMinor, 0);
-  const overdueCount = owing.filter((account) => account.oldestOverdueAt).length;
 
   return (
     <div className="min-w-0 space-y-6">
@@ -205,15 +206,20 @@ export default async function KhataPage({
           </Button>
         </form>
         <div className="mt-5 grid gap-4 sm:grid-cols-3">
-          <Stat label="Total owed" value={money(totalMinor)} />
-          <Stat label="Accounts owing" value={owing.length} />
-          <Stat label="Overdue accounts" value={overdueCount} />
+          <Stat label="Total owed" value={money(totals.owedMinor)} />
+          <Stat label="Accounts owing" value={totals.owingCount} />
+          <Stat label="Overdue accounts" value={totals.overdueCount} />
         </div>
       </SectionCard>
 
       <SectionCard title={`Who owes what · ${branchName}`} titleLevel={2}>
         {accounts.length ? (
-          <div className="overflow-x-auto" role="region" aria-label="Khata accounts" tabIndex={0}>
+          <div
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            role="region"
+            aria-label="Khata accounts"
+            tabIndex={0}
+          >
             <table className="w-full text-sm">
               <caption className="sr-only">
                 Khata balances at {branchName}, largest balance first
@@ -288,7 +294,7 @@ export default async function KhataPage({
                           <>
                             <Link
                               className={linkClass}
-                              href={`/pharmacy/counter?${new URLSearchParams({ branchId })}`}
+                              href={`/pharmacy/counter?${new URLSearchParams({ branchId, khataAccountId: a.id })}`}
                               aria-label={`Collect payment from ${a.displayName} at the counter`}
                             >
                               Collect payment
@@ -323,7 +329,8 @@ export default async function KhataPage({
         )}
         {truncated && (
           <p role="status" className="mt-3 text-sm">
-            Showing the first 500 accounts by name. Older accounts remain in the ledger.
+            Showing the first 500 accounts by name. The totals above count every account on this
+            branch.
           </p>
         )}
         <p className="mt-3 text-sm text-text-muted">

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COUNTER_CONTROLLED_REFUSALS,
   COUNTER_ERROR_MESSAGES,
   COUNTER_GENERIC_ERROR_MESSAGE,
   COUNTER_PAYMENT_NEEDS_COUNTER_ACCESS_MESSAGE,
@@ -31,6 +32,17 @@ import { PharmacySettlementError } from './settlement';
  * fell through to `error.message` for any reason it did not know.
  */
 describe('counterErrorMessage', () => {
+  it.each([
+    'SERIAL_FEFO_APPROVAL_REQUIRED',
+    'SHIFT_APPROVAL_REQUIRED',
+    'SHIFT_APPROVAL_NEEDS_ANOTHER',
+  ])('uses the configured approval method for %s', (reason) => {
+    const format =
+      reason === 'SERIAL_FEFO_APPROVAL_REQUIRED' ? counterSaleErrorMessage : counterErrorMessage;
+    expect(format(new Error(reason), 'CODE')).toContain('their authenticator code');
+    expect(format(new Error(reason), 'PIN')).toContain('their PIN');
+  });
+
   it('maps the drawer reason that leaked to the counter', () => {
     expect(counterErrorMessage(new PharmacySettlementError('DRAWER_NOT_OPEN'))).toBe(
       'The cash drawer for this counter is not open. Open it before taking or paying out cash.'
@@ -113,6 +125,8 @@ describe('counterErrorMessage', () => {
       'TENDER_ATTEMPT_DISCARDED',
       // DEV-743: a terminal payment still open on the day being closed.
       'CARD_TERMINAL_PAYMENT_OPEN',
+      // DEV-1073: a refund to the payment company is not settled.
+      'PROVIDER_REFUND_OPEN',
       // DEV-743: a terminal charge is refunded through the provider, never in cash.
       'CARD_TERMINAL_REFUND_VIA_PROVIDER',
     ] as const;
@@ -151,7 +165,7 @@ describe('counterErrorMessage', () => {
 
   it('DEV-713 names the provider gap without blaming a card terminal', () => {
     const message = counterErrorMessage(new PharmacySettlementError('UNCERTIFIED_PROVIDER'));
-    expect(message).toBe('This tender needs a connected provider. Take another tender.');
+    expect(message).toBe('This payment method is not connected yet. Take payment another way.');
     expect(message).not.toMatch(/card terminal/i);
   });
 });
@@ -356,5 +370,25 @@ describe('DEV-860: sale admission messages', () => {
       COUNTER_UNKNOWN_ERROR_MESSAGE
     );
     expect(counterSaleErrorMessage(null)).toBe(COUNTER_UNKNOWN_ERROR_MESSAGE);
+  });
+});
+
+describe('shop wording (QA pack 05)', () => {
+  it('no longer uses countersign, connected provider or deployment', () => {
+    const messages = [
+      COUNTER_ERROR_MESSAGES.COAUTH_REQUIRED,
+      COUNTER_ERROR_MESSAGES.UNCERTIFIED_PROVIDER,
+      COUNTER_ERROR_MESSAGES.MOCK_PROVIDER_IN_RELEASE,
+    ];
+    for (const message of messages) {
+      expect(message).toBeTruthy();
+      expect(message).not.toMatch(/countersign|connected provider|deployment/i);
+    }
+  });
+
+  it('gives each controlled refusal its own shop sentence', () => {
+    const sentences = Object.values(COUNTER_CONTROLLED_REFUSALS);
+    expect(new Set(sentences).size).toBe(sentences.length);
+    for (const sentence of sentences) expect(sentence).not.toMatch(/[A-Z]{2,}_[A-Z]/);
   });
 });

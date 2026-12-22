@@ -37,7 +37,22 @@ const money = (minor: string) => {
   return `PKR ${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, '0')}`;
 };
 
-export function OwnerImportWizard() {
+type Destination = { branchId: string; stockLocationId: string };
+
+function initialDestination(data: Outputs['options'], hint?: string): Destination {
+  const branchId =
+    hint === undefined && data.branches.length === 1
+      ? data.branches[0].id
+      : (data.branches.find((branch) => branch.id === hint)?.id ?? '');
+  const locations = data.locations.filter((location) => location.branchId === branchId);
+  const preferred = locations.find((location) => location.isDefault);
+  return {
+    branchId,
+    stockLocationId: preferred?.id ?? (locations.length === 1 ? locations[0].id : ''),
+  };
+}
+
+export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: string }) {
   const options = trpc.pharmacyOwnerImport.options.useQuery(undefined, { retry: false });
   const upload = trpc.pharmacyOwnerImport.upload.useMutation();
   const dryRun = trpc.pharmacyOwnerImport.preview.useMutation();
@@ -45,9 +60,20 @@ export function OwnerImportWizard() {
   const [source, setSource] = useState<{ fileName: string; content: string } | null>(null);
   const [sheet, setSheet] = useState<Outputs['upload'] | null>(null);
   const [mapping, setMapping] = useState<ImportMapping>({});
-  const [branchId, setBranchId] = useState('');
-  const [stockLocationId, setStockLocationId] = useState('');
-  const [preview, setPreview] = useState<Outputs['preview'] | null>(null);
+  const [destination, setDestination] = useState<Destination | null>(null);
+  const [review, setReview] = useState<{
+    destination: Destination;
+    preview: Outputs['preview'];
+  } | null>(null);
+  // A late response belongs only to the selection that requested it.
+  const preview = review && review.destination === destination ? review.preview : null;
+  const branchId = destination?.branchId ?? '';
+  const stockLocationId = destination?.stockLocationId ?? '';
+  const locations =
+    options.data?.locations.filter((location) => location.branchId === branchId) ?? [];
+  const inventoryHref = branchId
+    ? `/pharmacy/inventory?${new URLSearchParams({ branch: branchId })}`
+    : '/pharmacy/inventory';
   const [receipt, setReceipt] = useState<Outputs['commit'] | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [reading, setReading] = useState(false);
@@ -55,10 +81,23 @@ export function OwnerImportWizard() {
   const hasCostWarnings = preview?.lines.some((line) => Boolean(line.warnings?.length)) ?? false;
   const busy = reading || upload.isPending || dryRun.isPending || commit.isPending;
   const clearPreview = () => {
-    setPreview(null);
+    setReview(null);
     setConfirmed(false);
     setError('');
   };
+  // Seed once after a successful options read. Never redirect an existing selection
+  // to another branch or shelf when permissions or defaults change on a refetch.
+  if (options.data && !options.isPending && !options.error && !receipt) {
+    if (!destination) {
+      setDestination(initialDestination(options.data, initialBranchId));
+    } else if (branchId && !options.data.branches.some((branch) => branch.id === branchId)) {
+      setDestination({ branchId: '', stockLocationId: '' });
+      clearPreview();
+    } else if (stockLocationId && !locations.some((location) => location.id === stockLocationId)) {
+      setDestination({ branchId, stockLocationId: '' });
+      clearPreview();
+    }
+  }
   const denied =
     options.error?.data?.code === 'FORBIDDEN' || options.error?.data?.code === 'UNAUTHORIZED';
 
@@ -98,9 +137,9 @@ export function OwnerImportWizard() {
       <PageHeader
         eyebrow="Pharmacy inventory · Owner setup"
         heading="Import opening stock"
-        description="Upload your stock file from the previous system, map its columns, and review the physical opening position before posting."
+        description="Upload the stock list from your old system, match its columns and check the counts before saving."
         actions={
-          <Link href="/pharmacy/inventory" className={buttonVariants({ variant: 'secondary' })}>
+          <Link href={inventoryHref} className={buttonVariants({ variant: 'secondary' })}>
             Back to Inventory
           </Link>
         }
@@ -126,24 +165,33 @@ export function OwnerImportWizard() {
           )}
         </SectionCard>
       ) : receipt ? (
-        <SectionCard title="Opening stock committed" titleLevel={2}>
+        <SectionCard title="Opening stock saved" titleLevel={2}>
           <div role="status" className="space-y-3 text-sm text-text-body">
             <StatusPill
               status="success"
-              label={receipt.replayed ? 'Already committed · receipt recovered' : 'Committed'}
+              label={receipt.replayed ? 'Already saved · receipt recovered' : 'Saved'}
             />
             <p>
-              {receipt.totalUnits} single units posted · Opening valuation{' '}
+              {receipt.totalUnits} single units added · Opening stock value{' '}
               {money(receipt.totalValueMinor)}.
             </p>
-            <p className="break-all font-mono text-xs">Session: {receipt.sessionId}</p>
+            {!!receipt.recallHolds?.length && (
+              <ul className="list-disc space-y-1 break-words pl-5">
+                {receipt.recallHolds.map((hold) => (
+                  <li key={hold.sourceRef}>
+                    {hold.sourceRef} · {hold.units} units quarantined at posting under recall{' '}
+                    {hold.reference}.
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="break-all font-mono text-xs">Receipt reference {receipt.sessionId}</p>
             <p>
-              The counted quantities are now in inventory. Variance explanations were recorded with
-              each row; independent sign-off of this opening session is not yet available in this
-              screen.
+              Your counted quantities are now in inventory. Each reason for a difference was saved
+              with its row. This import does not ask a second person to sign off.
             </p>
           </div>
-          <Link href="/pharmacy/inventory" className={buttonVariants({ className: 'mt-5' })}>
+          <Link href={inventoryHref} className={buttonVariants({ className: 'mt-5' })}>
             View inventory
           </Link>
         </SectionCard>
@@ -164,7 +212,7 @@ export function OwnerImportWizard() {
         <>
           <nav aria-label="Import progress">
             <ol className="flex flex-wrap gap-3 text-sm text-text-muted">
-              {['Upload', 'Map columns', 'Review and commit'].map((step, index) => (
+              {['Upload', 'Match columns', 'Review and save'].map((step, index) => (
                 <li
                   key={step}
                   aria-current={index === (preview ? 2 : sheet ? 1 : 0) ? 'step' : undefined}
@@ -186,9 +234,9 @@ export function OwnerImportWizard() {
               <p>{error}</p>
               <p className="text-text-body">
                 {preview
-                  ? 'If the connection failed, retry Commit opening stock with the same reviewed file to recover its receipt safely. If validation refused the commit, run the dry-run diff again and review the rows.'
+                  ? 'If the connection failed, retry Save opening stock with the same reviewed file to recover its receipt safely. If the stock could not be saved because of errors, fix them and preview the changes again.'
                   : sheet
-                    ? 'No inventory has changed. Review the column mapping or choose a corrected file, then run the dry-run diff again.'
+                    ? 'No inventory has changed. Review the column mapping or choose a corrected file, then preview the changes again.'
                     : 'No inventory has changed. Check the file format against the CSV template, then choose the corrected file.'}
               </p>
               {!preview && <ImportCorrectionLinks hasMapping={Boolean(sheet)} />}
@@ -201,11 +249,15 @@ export function OwnerImportWizard() {
             titleLevel={2}
           >
             <p className="mb-4 text-sm text-text-muted">
-              Complete opening imports before sales or receiving begin. Publish your medicines and
-              configure their packs first. Counts and costs use single units (tablets, capsules,
-              ml); printed MRP is per selected pack. Physical counts are entered separately from the
-              old system’s quantities. Large stock files may use several files with distinct
-              medicine/batch/pack rows.
+              Complete opening imports before sales or receiving begin. If this branch has started
+              trading, load new stock through{' '}
+              <Link href="/pharmacy/purchasing/receiving" className="underline">
+                Goods in
+              </Link>{' '}
+              instead. Publish your medicines and configure their packs first. Counts and costs use
+              single units (tablets, capsules, ml); printed MRP is per selected pack. Physical
+              counts are entered separately from the old system’s quantities. Large stock files may
+              use several files with distinct medicine/batch/pack rows.
             </p>
             <div className="mb-5 flex flex-wrap gap-3">
               <a
@@ -215,9 +267,7 @@ export function OwnerImportWizard() {
               >
                 Download CSV template
               </a>
-              <Link href="/pharmacy/medicines" className={buttonVariants({ variant: 'ghost' })}>
-                Medicine catalogue and packs
-              </Link>
+              <MedicineCatalogLink />
             </div>
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
               <label className="space-y-2 text-sm text-text-body">
@@ -227,8 +277,7 @@ export function OwnerImportWizard() {
                   value={branchId}
                   disabled={busy}
                   onChange={(event) => {
-                    setBranchId(event.target.value);
-                    setStockLocationId('');
+                    setDestination(initialDestination(options.data!, event.target.value));
                     clearPreview();
                   }}
                 >
@@ -240,27 +289,41 @@ export function OwnerImportWizard() {
                   ))}
                 </StudioSelect>
               </label>
-              <label className="space-y-2 text-sm text-text-body">
-                <span>Stock location</span>
+              <div className="space-y-2 text-sm text-text-body">
+                <label htmlFor="opening-stock-location">Stock location</label>
+                {/* Discard the old menu before it can emit a reset for the previous branch's shelf. */}
                 <StudioSelect
+                  key={branchId}
                   className={control}
+                  id="opening-stock-location"
+                  aria-describedby={
+                    branchId && !locations.length ? 'opening-location-help' : undefined
+                  }
                   value={stockLocationId}
-                  disabled={busy || !branchId}
+                  disabled={busy || !locations.length}
                   onChange={(event) => {
-                    setStockLocationId(event.target.value);
+                    setDestination({ branchId, stockLocationId: event.target.value });
                     clearPreview();
                   }}
                 >
                   <option value="">Choose stock location</option>
-                  {options.data.locations
-                    .filter((location) => location.branchId === branchId)
-                    .map((location) => (
-                      <option key={location.id} value={location.id}>
-                        {location.name}
-                      </option>
-                    ))}
+                  {locations.map((location) => (
+                    <option key={location.id} value={location.id}>
+                      {location.name}
+                    </option>
+                  ))}
                 </StudioSelect>
-              </label>
+                {branchId && !locations.length && (
+                  <span
+                    id="opening-location-help"
+                    role="status"
+                    className="block text-sm text-text-muted"
+                  >
+                    This branch has no stock location for opening stock. Set up a shelf, rack,
+                    fridge or safe in Inventory.
+                  </span>
+                )}
+              </div>
               <label className="space-y-2 text-sm text-text-body md:col-span-2">
                 <span>CSV or XLSX file</span>
                 <Input
@@ -286,9 +349,9 @@ export function OwnerImportWizard() {
             {busy && (
               <p role="status" className="mt-3 text-sm text-text-muted">
                 {commit.isPending
-                  ? 'Posting stock and valuation…'
+                  ? 'Saving opening stock…'
                   : dryRun.isPending
-                    ? 'Checking the dry-run diff…'
+                    ? 'Preparing your preview…'
                     : 'Reading and checking your upload…'}
               </p>
             )}
@@ -297,12 +360,12 @@ export function OwnerImportWizard() {
             <SectionCard
               id="import-mapping"
               tabIndex={-1}
-              title="2. Map your columns"
+              title="2. Match your columns"
               titleLevel={2}
             >
               <p className="mb-5 break-words text-sm text-text-muted">
-                {source.fileName} · {sheet.rowCount} stock rows. Review every suggested mapping.
-                Unmapped extra columns do not affect stock.
+                {source.fileName} · {sheet.rowCount} stock rows. Check each suggested match. Columns
+                you leave unmatched are ignored.
               </p>
               <div className="grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {IMPORT_FIELDS.map(([field, label, required]) => (
@@ -342,8 +405,8 @@ export function OwnerImportWizard() {
               </div>
               <p className="mt-4 text-sm text-text-muted">
                 * Required. Use plain numbers without currency symbols or thousands separators. PKR
-                amounts allow up to two decimal places. Exported and counted units must be whole
-                numbers, including an explicit 0. Explain every count difference.
+                amounts allow up to two decimal places. Enter whole numbers for both quantities,
+                including 0. Give a reason for each difference.
               </p>
               <Button
                 className="mt-5 min-h-11"
@@ -358,24 +421,29 @@ export function OwnerImportWizard() {
                 onClick={async () => {
                   clearPreview();
                   try {
-                    setPreview(
-                      await dryRun.mutateAsync({ ...source, branchId, stockLocationId, mapping })
-                    );
+                    if (!destination || !branchId || !stockLocationId) return;
+                    const result = await dryRun.mutateAsync({
+                      ...source,
+                      branchId,
+                      stockLocationId,
+                      mapping,
+                    });
+                    setReview({ destination, preview: result });
                   } catch (failure) {
                     setError(
                       failure instanceof Error
                         ? failure.message
-                        : 'Dry run failed. Your stock has not changed.'
+                        : 'The preview could not be prepared. Your stock has not changed.'
                     );
                   }
                 }}
               >
-                Run dry-run diff
+                Preview changes
               </Button>
             </SectionCard>
           )}
           {preview && source && (
-            <SectionCard title="3. Review the opening-stock diff" titleLevel={2}>
+            <SectionCard title="3. Review and save" titleLevel={2}>
               <div role="status" className="mb-4 space-y-2 text-sm text-text-body">
                 <StatusPill
                   status={preview.canCommit ? (hasCostWarnings ? 'warning' : 'success') : 'blocked'}
@@ -384,39 +452,57 @@ export function OwnerImportWizard() {
                     preview.canCommit
                       ? hasCostWarnings
                         ? 'Review cost warnings'
-                        : 'Ready for review'
-                      : 'Commit blocked'
+                        : 'Ready to save'
+                      : 'Fix errors before saving'
                   }
                 />
                 <p>
                   {preview.lines.filter((line) => line.errors.length === 0).length} of{' '}
                   {preview.lines.length} valid rows · {preview.totalUnits} counted single units ·{' '}
-                  {money(preview.totalValueMinor)} opening valuation.
+                  {money(preview.totalValueMinor)} opening stock value.
                 </p>
                 <p>
-                  No inventory has changed during this dry run. Rejected rows are excluded from
-                  these totals. Each valid row adds its physical count as a new opening lot. The
-                  export is comparison evidence. Previously imported lots cannot be imported again.
+                  Previewing the file does not change inventory. Rejected rows are excluded from
+                  these totals. Each valid row adds the quantity you counted as a new opening lot.
+                  The old system’s quantity is only for comparison. Previously imported lots cannot
+                  be imported again.
                 </p>
               </div>
               {preview.blockers.length > 0 && (
                 <ul className="mb-4 list-disc space-y-2 pl-5 text-sm text-destructive">
                   {preview.blockers.map((blocker) => (
-                    <li key={blocker}>{blocker}</li>
+                    <li key={blocker}>
+                      {blocker}
+                      {blocker.startsWith('This branch has started trading') && (
+                        <>
+                          {' '}
+                          <Link href="/pharmacy/purchasing/receiving" className="underline">
+                            Go to Goods in
+                          </Link>
+                        </>
+                      )}
+                    </li>
                   ))}
                 </ul>
               )}
               {!preview.canCommit && (
                 <div className="mb-5 space-y-3 text-sm text-text-body">
                   <p>
-                    Fix the listed errors in your source file or column mapping, then run the
-                    dry-run diff again. For an unmatched pack, check Medicine catalogue and packs
-                    above. Nothing can be committed until every blocker is resolved.
+                    Fix the listed errors in your source file or column mapping, then preview the
+                    changes again. Resolve every error before saving.
                   </p>
                   <ImportCorrectionLinks hasMapping />
                 </div>
               )}
-              <Table>
+              <Table
+                containerProps={{
+                  role: 'region',
+                  'aria-label': 'Import preview',
+                  tabIndex: 0,
+                  className:
+                    'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                }}
+              >
                 <caption className="sr-only">
                   Opening stock rows, count differences, cost warnings and blocking validation
                   errors
@@ -426,12 +512,12 @@ export function OwnerImportWizard() {
                     <TableHead>Row / source</TableHead>
                     <TableHead>Medicine / pack / batch</TableHead>
                     <TableHead>Expiry</TableHead>
-                    <TableHead numeric>Current</TableHead>
-                    <TableHead numeric>Exported</TableHead>
+                    <TableHead numeric>In stock now</TableHead>
+                    <TableHead numeric>Old system</TableHead>
                     <TableHead numeric>Counted / added</TableHead>
-                    <TableHead numeric>Proposed total</TableHead>
-                    <TableHead numeric>Variance</TableHead>
-                    <TableHead>Validation</TableHead>
+                    <TableHead numeric>New total</TableHead>
+                    <TableHead numeric>Difference</TableHead>
+                    <TableHead>Check</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -463,11 +549,16 @@ export function OwnerImportWizard() {
                       <TableCell numeric>{line.varianceUnits ?? 'Unknown'}</TableCell>
                       <TableCell className="min-w-64 max-w-96 whitespace-normal">
                         {line.errors.length ? (
-                          <ul className="list-disc space-y-1 pl-4 text-destructive">
-                            {line.errors.map((message) => (
-                              <li key={message}>{message}</li>
-                            ))}
-                          </ul>
+                          <>
+                            <ul className="list-disc space-y-1 pl-4 text-destructive">
+                              {line.errors.map((message) => (
+                                <li key={message}>{message}</li>
+                              ))}
+                            </ul>
+                            {line.errors.some((message) =>
+                              message.startsWith('Match exactly one published medicine pack')
+                            ) && <PackMatchHelp line={line} />}
+                          </>
                         ) : (
                           <>
                             <StatusPill
@@ -490,7 +581,7 @@ export function OwnerImportWizard() {
                         )}
                         {line.varianceNote && (
                           <p className="mt-2 break-words text-xs text-text-muted">
-                            Variance note: {line.varianceNote}
+                            Reason for the difference: {line.varianceNote}
                           </p>
                         )}
                       </TableCell>
@@ -508,8 +599,8 @@ export function OwnerImportWizard() {
                 />
                 <span>
                   I verified the physical counts, unit costs, printed pack MRPs, pack conversions,
-                  batches, expiry dates and destination, and reviewed every cost warning. Commit all
-                  rows as opening stock and record their valuation.
+                  batches, expiry dates and destination, and reviewed every cost warning. Save all
+                  rows as opening stock and record their value.
                 </span>
               </label>
               <Button
@@ -532,22 +623,64 @@ export function OwnerImportWizard() {
                     setError(
                       failure instanceof Error
                         ? failure.message
-                        : 'Commit failed. Retry to recover its receipt safely.'
+                        : 'The save could not be confirmed. Retry with the same file to recover the receipt.'
                     );
                   }
                 }}
               >
-                {commit.isPending ? 'Committing opening stock…' : 'Commit opening stock'}
+                {commit.isPending ? 'Saving opening stock…' : 'Save opening stock'}
               </Button>
               <p className="mt-3 text-sm text-text-muted">
-                This posts the entire reviewed file once. A retry recovers the same receipt. Every
-                count difference must carry a variance explanation; independent sign-off is not
-                performed by this import.
+                The whole file is saved once. A retry recovers the same receipt without adding stock
+                twice. Explain every difference in counts. This import does not ask a second person
+                to sign off.
               </p>
             </SectionCard>
           )}
         </>
       )}
+    </div>
+  );
+}
+
+function MedicineCatalogLink() {
+  return (
+    <Link
+      href="/pharmacy/medicines"
+      target="_blank"
+      rel="noopener noreferrer"
+      prefetch={false}
+      className={buttonVariants({
+        variant: 'secondary',
+        size: 'touch',
+        className: 'h-auto min-h-11 whitespace-normal text-center',
+      })}
+    >
+      Medicine catalog and packs (new tab)
+    </Link>
+  );
+}
+
+function PackMatchHelp({ line }: { line: Outputs['preview']['lines'][number] }) {
+  return (
+    <div className="mt-2 space-y-2 text-sm text-text-body">
+      {!line.packReference ? (
+        <p>Check the column mapping or add the pack barcode or pack ID to this row.</p>
+      ) : !line.medicineName ? (
+        <p>
+          Open Medicine reference connectors, then Packs for receiving. Find the correct pack and
+          copy its barcode or ID into your file. If the medicine is missing, ask a catalog editor to
+          save a draft under Add medicine for review and publication.
+        </p>
+      ) : line.unitsPerPack === null ? (
+        <p>
+          Check the number of single units in this pack under Medicine reference connectors, then
+          Packs for receiving.
+        </p>
+      ) : (
+        <p>Ask a catalog reviewer to check that this medicine is published for sale.</p>
+      )}
+      <MedicineCatalogLink />
     </div>
   );
 }

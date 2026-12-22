@@ -579,6 +579,7 @@ describe('custom ABAC decisions', () => {
 
   it('pins customer management and the M8 capabilities as typed default-deny actions', async () => {
     const actions = [
+      'camera:playback',
       'finance:manage',
       'customers:read',
       'customers:manage',
@@ -607,9 +608,13 @@ describe('custom ABAC decisions', () => {
       'orders:void',
       // DEV-66: a discount without a manager's PIN. Exact grant only, default deny.
       'pharmacy:discount',
+      // OW1: work at every branch. Exact grant only, default deny.
+      'pharmacy:all-branches',
+      // DEV-958: close a cash shift. Granted by role, default deny.
+      'pharmacy:shift-close',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(53);
+    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(56);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);

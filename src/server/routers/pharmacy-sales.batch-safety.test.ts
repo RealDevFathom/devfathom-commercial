@@ -26,6 +26,7 @@ import { PharmacySaleBatchError } from '@/lib/pharmacy/sale-batch-safety';
 import { PharmacyLoyaltyError } from '@/lib/pharmacy/customer-loyalty';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-1';
@@ -46,7 +47,7 @@ function caller(granted = true, assignedBranches: string[] = [BRANCH]) {
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => assignedBranches.map((branchId) => ({ branchId }))),
     },
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -55,7 +56,7 @@ function caller(granted = true, assignedBranches: string[] = [BRANCH]) {
         },
         permissionOverrides: [],
       })),
-    },
+    }),
   };
   return app.createCaller({
     db,

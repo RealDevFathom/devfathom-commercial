@@ -12,8 +12,13 @@ const mocks = vi.hoisted(() => ({
   fetching: false,
   mutationClose: null as Record<string, unknown> | null,
   mutationError: null as Error | null,
+  refundReviewAccess: { isPending: false, error: null } as unknown,
   drawerId: 'd',
-  branches: [{ id: 'b', name: 'Main' }],
+  branches: [{ id: 'b', name: 'Main' }] as {
+    id: string;
+    name: string;
+    businessDayEndsAtHistory?: { from: string; hour: number }[];
+  }[],
   /** The server's day-close refusal, if any (DEV-505). */
   branchesError: null as { message: string; data?: { code: string } } | null,
   loading: false,
@@ -23,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   /** The options the day-close mutation was created with (its onSuccess). */
   closeOptions: vi.fn(),
   reopenMutate: vi.fn(),
+  approvalCodeRequired: false,
+  reopenError: null as Error | null,
   reopenAccessInput: vi.fn(),
   invalidateTradingDay: vi.fn(),
   /** Whether the server says this actor may reopen a day (owner or manager). */
@@ -39,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   checkError: null as { message: string; data?: { code: string } } | null,
   /** Drawers beyond the one every fixture has, e.g. a second open counter. */
   extraDrawers: [] as Array<Record<string, unknown>>,
+  extraTenders: [] as Array<Record<string, unknown>>,
   openBills: undefined as { open: number; held: number } | undefined,
   /** The rail capability read (DEV-127): who it answered for and what it granted. */
   accessUserId: 'owner',
@@ -77,9 +85,13 @@ vi.mock('@/components/entitlements-provider', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyProviderRefunds: { open: { useQuery: () => mocks.refundReviewAccess } },
     useUtils: () => ({
       pharmacySales: { tradingDayStatus: { invalidate: mocks.invalidateTradingDay } },
     }),
+    approvalAuthenticator: {
+      mode: { useQuery: () => ({ data: { required: mocks.approvalCodeRequired } }) },
+    },
     pharmacyAccess: {
       navigation: {
         useQuery: (input: unknown, options: { enabled: boolean }) => {
@@ -127,6 +139,7 @@ vi.mock('@/lib/trpc', () => ({
               totals: { cashExpectedMinor: 12500, sourceHash: 'hash' },
               tenderTotals: [
                 { type: 'CASH', amountMinor: 13000, refundMinor: 500, netMinor: 12500 },
+                ...mocks.extraTenders,
               ],
               drawers: [
                 {
@@ -163,7 +176,12 @@ vi.mock('@/lib/trpc', () => ({
         },
       },
       reopenDay: {
-        useMutation: () => ({ mutate: mocks.reopenMutate, reset: vi.fn(), isPending: false }),
+        useMutation: () => ({
+          mutate: mocks.reopenMutate,
+          reset: vi.fn(),
+          isPending: false,
+          error: mocks.reopenError,
+        }),
       },
       shiftHandoverNote: {
         useQuery: () => ({ data: { note: 'Draft shift handover' }, isLoading: false }),
@@ -208,6 +226,7 @@ beforeEach(() => {
   mocks.fetching = false;
   mocks.mutationClose = null;
   mocks.mutationError = null;
+  mocks.refundReviewAccess = { isPending: false, error: null };
   mocks.drawerId = 'd';
   mocks.zone = WORKSPACE_ZONE;
   mocks.role = 'ADMIN';
@@ -224,6 +243,7 @@ beforeEach(() => {
   mocks.checkFindings = [];
   mocks.checkError = null;
   mocks.extraDrawers = [];
+  mocks.extraTenders = [];
   mocks.openBills = undefined;
   mocks.accessUserId = 'owner';
   mocks.accessOrganizationId = 'org';
@@ -238,10 +258,35 @@ beforeEach(() => {
   mocks.invalidateTradingDay.mockReset();
   mocks.reopenMutate.mockReset();
   mocks.reopenAuthorized = true;
+  mocks.approvalCodeRequired = false;
+  mocks.reopenError = null;
   mocks.previewInput.mockReset();
   mocks.printZReport.mockReset();
 });
 describe('day-close console', () => {
+  it('DEV-1073: a close refused for an unsettled refund links a manager to the refunds screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A card or wallet refund is not settled yet'
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('PROVIDER_REFUND_OPEN');
+    expect(
+      screen.getByRole('link', { name: 'Review refunds waiting for a person' })
+    ).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/pharmacy\/accounts\/refund-reviews\?branch=/)
+    );
+  });
+
+  it('DEV-1073: the same refusal names no link to a person who may not open the screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    mocks.refundReviewAccess = { isPending: false, error: { data: { code: 'FORBIDDEN' } } };
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByText('Ask a manager or owner to review it, then try again.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Review refunds/ })).toBeNull();
+  });
+
   it('does not read browser drafts during server rendering', () => {
     const read = vi.spyOn(Storage.prototype, 'getItem');
     expect(renderToString(<PharmacyDayCloseConsole />)).toContain('Day close');
@@ -494,10 +539,130 @@ describe('day-close console', () => {
       ],
     };
     render(<PharmacyDayCloseConsole />);
-    const card = screen.getByRole('list', { name: 'CARD confirmed by' });
+    const card = screen.getByRole('list', { name: 'Card confirmed by' });
     expect(card).toHaveTextContent('Confirmed by Ayesha Karim · 1 payment · 2.50 USD');
     expect(card).toHaveTextContent('Confirmed by Bilal Shah · 2 payments · 10.50 USD');
     expect(screen.queryByRole('list', { name: 'CASH confirmed by' })).not.toBeInTheDocument();
+  });
+
+  describe('payment photo after day close', () => {
+    const transfer = {
+      type: 'BANK_TRANSFER',
+      amountMinor: 250,
+      refundMinor: 0,
+      netMinor: 250,
+      details: [{ id: 'paid', label: 'Bank transfer', amountMinor: 250 }],
+    };
+    const report = {
+      id: 'c1',
+      isFinal: true,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      tenderTotals: [transfer],
+    };
+    beforeEach(() => {
+      mocks.extraTenders = [transfer];
+    });
+
+    it('locks a pending removal on mutation and checks again after reopening', async () => {
+      const status = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ attached: true, editable: true }))
+        .mockResolvedValueOnce(Response.json({ attached: true, editable: true }));
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove photo' }));
+      expect(screen.getByRole('button', { name: 'Confirm removal' })).toBeVisible();
+
+      mocks.mutationClose = report;
+      view.rerender(<PharmacyDayCloseConsole />);
+      expect(screen.queryByText('Confirm removal')).toBeNull();
+      expect(screen.queryByLabelText('Replace photo')).toBeNull();
+      expect(screen.queryByLabelText('Payment photo from rear camera')).toBeNull();
+      expect(screen.getByRole('link', { name: 'View photo (new tab)' })).toBeVisible();
+      expect(screen.getByText('The day is closed. Photo is read-only.')).toBeVisible();
+
+      mocks.mutationClose = null;
+      mocks.close = { ...report, reopen: { reason: 'Early close', createdAt: new Date() } };
+      view.rerender(<PharmacyDayCloseConsole />);
+      expect(screen.queryByText('Confirm removal')).toBeNull();
+      expect(screen.queryByLabelText('Replace photo')).toBeNull();
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      expect(await screen.findByRole('button', { name: 'Remove photo' })).toBeVisible();
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(status).toHaveBeenLastCalledWith('/api/pharmacy/payment-photo?tender=paid&status=1', {
+        cache: 'no-store',
+      });
+    });
+
+    it('discards removal when a preview skips straight to another reopen', async () => {
+      const status = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json({ attached: true, editable: true }));
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      for (const id of ['r1', 'r2']) {
+        fireEvent.click(await screen.findByRole('button', { name: 'Remove photo' }));
+        expect(screen.getByRole('button', { name: 'Confirm removal' })).toBeVisible();
+        mocks.close = {
+          ...report,
+          id: 'close-' + id,
+          reopen: { id, reason: 'Early close', createdAt: new Date() },
+        };
+        view.rerender(<PharmacyDayCloseConsole />);
+        expect(screen.queryByText('Confirm removal')).toBeNull();
+        expect(screen.queryByLabelText('Replace photo')).toBeNull();
+        fireEvent.click(screen.getByText('Payment photo (optional)'));
+      }
+      expect(await screen.findByRole('button', { name: 'Remove photo' })).toBeVisible();
+      expect(status).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects a late editable status when the preview reports a close', async () => {
+      const pending = Promise.withResolvers<Response>();
+      vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(pending.promise);
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      expect(await screen.findByText('Checking payment photo…')).toBeVisible();
+
+      mocks.close = report;
+      view.rerender(<PharmacyDayCloseConsole />);
+      await act(async () => pending.resolve(Response.json({ attached: false, editable: true })));
+      expect(screen.queryByLabelText('Add photo')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Take photo with rear camera' })).toBeNull();
+      expect(screen.getByText('The day is closed. No photo attached.')).toBeVisible();
+    });
+  });
+
+  it('DEV-1045 shows each card and transfer without evidence in its day-close list', () => {
+    mocks.close = {
+      id: 'close',
+      sequence: 1,
+      isFinal: true,
+      grossSalesMinor: 100,
+      refundTotalMinor: 0,
+      netSalesMinor: 100,
+      cashExpectedMinor: 0,
+      cashCountedMinor: 0,
+      cashVarianceMinor: 0,
+      tenderTotals: [
+        ['CARD', 'No slip details'],
+        ['BANK_TRANSFER', 'No transfer details'],
+      ].map(([type, label]) => ({
+        type,
+        amountMinor: 50,
+        netMinor: 50,
+        refundMinor: 0,
+        details: [{ id: type, label, amountMinor: 50 }],
+      })),
+    };
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByRole('list', { name: 'CARD payment details' })).toHaveTextContent(
+      'No slip details'
+    );
+    expect(screen.getByRole('list', { name: 'BANK_TRANSFER payment details' })).toHaveTextContent(
+      'No transfer details'
+    );
   });
 
   it('DEV-713 lists two confirmers who share a name as separate rows', () => {
@@ -607,6 +772,50 @@ describe('day-close console', () => {
       businessDate: new Date('2026-10-22T00:00:00.000Z'),
     });
   });
+  it.each([false, true])('refreshes the maximum at workspace midnight, picked=%s', (picked) => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T14:59:30.000Z') });
+    render(<PharmacyDayCloseConsole />);
+    const date = screen.getByLabelText('Business date');
+    if (picked) fireEvent.change(date, { target: { value: '2026-10-20' } });
+    fireEvent.change(screen.getByLabelText('Counted cash for drawer 1 (USD)'), {
+      target: { value: '124.00' },
+    });
+    expect(date).toHaveAttribute('max', '2026-10-21');
+
+    act(() => vi.advanceTimersByTime(30_000));
+
+    expect(date).toHaveAttribute('max', '2026-10-22');
+    expect(date).toHaveValue(picked ? '2026-10-20' : '2026-10-21');
+    expect(screen.getByLabelText('Counted cash for drawer 1 (USD)')).toHaveValue('124.00');
+    fireEvent.change(date, { target: { value: '2026-10-22' } });
+    expect(date).toBeValid();
+    expect(mocks.previewInput).toHaveBeenLastCalledWith({
+      branchId: 'b',
+      businessDate: new Date('2026-10-22T00:00:00.000Z'),
+    });
+  });
+  it('refreshes the maximum when a suspended tab regains focus', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T14:59:30.000Z') });
+    render(<PharmacyDayCloseConsole />);
+    vi.setSystemTime(new Date('2026-10-22T15:01:00.000Z'));
+    fireEvent.focus(window);
+    expect(screen.getByLabelText('Business date')).toHaveAttribute('max', '2026-10-23');
+    expect(screen.getByLabelText('Business date')).toHaveValue('2026-10-21');
+  });
+  it('waits for the selected branch’s day end before advancing the maximum', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T17:59:30.000Z') });
+    mocks.branches.push({
+      id: 'late',
+      name: 'Late',
+      businessDayEndsAtHistory: [{ from: '2026-10-01', hour: 3 }],
+    });
+    render(<PharmacyDayCloseConsole initial={{ branch: 'late' }} />);
+    const date = screen.getByLabelText('Business date');
+    expect(date).toHaveAttribute('max', '2026-10-21');
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(date).toHaveAttribute('max', '2026-10-22');
+    expect(date).toHaveValue('2026-10-21');
+  });
   it.each(['PKT', 'UTC+5'])(
     'still renders, in UTC, for a stored zone Intl refuses (%s)',
     (zone) => {
@@ -632,7 +841,7 @@ describe('day-close console', () => {
     render(<PharmacyDayCloseConsole />);
     expect(screen.getByRole('heading', { level: 1, name: 'Day close' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(
-      'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.'
+      'This day-close screen requires day-close permission. Ask the owner to give you day-close access.'
     );
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close and lock day' })).not.toBeInTheDocument();
@@ -646,11 +855,13 @@ describe('day-close console', () => {
     mocks.accessCapabilities = ['pharmacy:procurement', 'pharmacy:close'];
     mocks.branches = [{ id: 'assigned', name: 'Assigned branch' }];
     render(<PharmacyDayCloseConsole />);
-    const branch = screen.getByRole('combobox');
-    expect(branch).toHaveValue('assigned');
-    expect(Array.from((branch as HTMLSelectElement).options).map((o) => o.value)).toEqual([
-      'assigned',
-    ]);
+    const branch = screen.getByRole('combobox', { name: 'Branch' });
+    expect(branch).toHaveTextContent('Assigned branch');
+    const native = document.querySelector<HTMLSelectElement>(
+      'select[data-slot="select-native-control"]'
+    )!;
+    expect(native).toHaveValue('assigned');
+    expect(Array.from(native.options).map((o) => o.value)).toEqual(['assigned']);
     expect(mocks.previewInput).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'assigned' })
     );
@@ -665,7 +876,7 @@ describe('day-close console', () => {
     };
     render(<PharmacyDayCloseConsole />);
     expect(screen.getByRole('status')).toHaveTextContent(
-      'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.'
+      'This day-close screen requires day-close permission. Ask the owner to give you day-close access.'
     );
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(mocks.previewInput).not.toHaveBeenCalled();
@@ -900,6 +1111,10 @@ describe('day-close console', () => {
     expect(submit).toBeDisabled();
     const pin = within(form).getByLabelText('Your staff PIN');
     expect(pin).toHaveAttribute('type', 'password');
+    expect(pin).toHaveAttribute('maxlength', '8');
+    expect(pin).toHaveAccessibleDescription(
+      'Re-enter your 4 to 8 digit staff PIN to confirm this reopen.'
+    );
     fireEvent.change(pin, { target: { value: '12' } });
     expect(submit).toBeDisabled();
     fireEvent.change(pin, { target: { value: '4321' } });
@@ -932,6 +1147,87 @@ describe('day-close console', () => {
     act(() => onSuccess());
     expect(mocks.invalidateTradingDay).toHaveBeenCalledWith({ branchId: 'b' });
   });
+  it('requires exactly six digits from the authenticator app when approval codes are on', () => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    render(<PharmacyDayCloseConsole />);
+    const form = within(screen.getByRole('form', { name: 'Reopen today for trading' }));
+    const field = form.getByLabelText('Your authenticator code');
+    expect(field).toHaveAttribute('maxlength', '6');
+    expect(field).toHaveAccessibleDescription(/6-digit code from your authenticator app/);
+    expect(screen.getByText(/The owner or a manager can reopen today/)).toHaveTextContent(
+      'their authenticator code'
+    );
+    fireEvent.change(form.getByLabelText('Reason for reopening'), {
+      target: { value: 'Closed early by mistake' },
+    });
+    const submit = form.getByRole('button', { name: 'Reopen day for trading' });
+    fireEvent.change(field, { target: { value: '4321' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: '01234567' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: '012345' } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(mocks.reopenMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ownerPin: '012345' }),
+      expect.any(Object)
+    );
+  });
+
+  it.each([
+    'Set up your approval code first',
+    'Set up your authenticator app for approvals before continuing.',
+  ])('links to setup if the server refuses an unenrolled approver: %s', (message) => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    mocks.reopenError = new Error(message);
+    render(<PharmacyDayCloseConsole />);
+    const form = within(screen.getByRole('form', { name: 'Reopen today for trading' }));
+    expect(
+      within(form.getByRole('alert')).getByRole('link', {
+        name: 'Set up your approval code first',
+      })
+    ).toHaveAttribute('href', '/approval-authenticator-setup');
+  });
+
+  it('links to Your PIN first when an approver has no staff PIN in code mode', () => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    mocks.reopenError = new Error(
+      'You have not set up your PIN yet. Create it in Settings, Your PIN, then try again.'
+    );
+    render(<PharmacyDayCloseConsole />);
+    const alert = within(screen.getByRole('form', { name: 'Reopen today for trading' })).getByRole(
+      'alert'
+    );
+    expect(within(alert).getByRole('link', { name: 'Set up your PIN' })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/pin'
+    );
+    expect(
+      within(alert).queryByRole('link', { name: 'Set up your approval code first' })
+    ).toBeNull();
+  });
+
   it('refreshes the counter closed-day status once the day is closed (DEV-631)', () => {
     render(<PharmacyDayCloseConsole />);
     const { onSuccess } = mocks.closeOptions.mock.calls.at(-1)![0] as { onSuccess: () => void };
@@ -1107,9 +1403,19 @@ describe('day-close console', () => {
     const reasons = () => document.getElementById('day-close-blocked');
     expect(reasons()).toHaveTextContent('Enter the counted cash for drawer 1.');
     expect(reasons()).toHaveTextContent('Tick the confirmation');
-    fireEvent.change(screen.getByLabelText('Counted cash for drawer 1 (USD)'), {
+    const varianceNote = screen.getByLabelText(/Variance note/);
+    expect(varianceNote).not.toBeRequired();
+    const counted = screen.getByLabelText('Counted cash for drawer 1 (USD)');
+    fireEvent.change(counted, { target: { value: '125.00' } });
+    expect(varianceNote).not.toBeRequired();
+    fireEvent.change(counted, { target: { value: '' } });
+    expect(varianceNote).not.toBeRequired();
+    expect(reasons()).toHaveTextContent('Enter the counted cash for drawer 1.');
+    expect(submit).toBeDisabled();
+    fireEvent.change(counted, {
       target: { value: '124.00' },
     });
+    expect(varianceNote).toBeRequired();
     expect(reasons()).toHaveTextContent('Add a variance note');
     expect(reasons()).not.toHaveTextContent('Enter the counted cash');
     fireEvent.change(screen.getByLabelText(/Variance note/), { target: { value: 'Short' } });
@@ -1145,7 +1451,7 @@ describe('day-close console', () => {
     expect(
       screen.getByText('4 refunds totalling USD 900.00 have no matching stock-return record.')
     ).toBeInTheDocument();
-    expect(screen.getByText(/Nothing is posted, reopened or sent/)).toBeInTheDocument();
+    expect(screen.getByText(/This check changes nothing/)).toBeInTheDocument();
     // Read-only: the panel offers no action beyond the existing close controls.
     const panel = screen.getByText('Cash-close check').closest('[data-slot="section-card"]');
     expect(
@@ -1178,7 +1484,7 @@ describe('day-close console', () => {
       { id: 'b2', name: 'Second' },
     ];
     render(<PharmacyDayCloseConsole initial={{ branch: 'b2', date: '2026-09-20' }} />);
-    expect(screen.getByLabelText('Branch')).toHaveValue('b2');
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Second');
     expect(screen.getByLabelText('Business date')).toHaveValue('2026-09-20');
     expect(mocks.previewInput).toHaveBeenLastCalledWith({
       branchId: 'b2',
@@ -1187,7 +1493,7 @@ describe('day-close console', () => {
   });
   it('falls back to defaults for an unknown branch or malformed day in the link', () => {
     render(<PharmacyDayCloseConsole initial={{ branch: 'foreign', date: 'yesterday' }} />);
-    expect(screen.getByLabelText('Branch')).toHaveValue('b');
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Main');
     expect(screen.getByLabelText('Business date')).toHaveValue(workspaceToday(WORKSPACE_ZONE));
   });
 });
@@ -1208,6 +1514,15 @@ describe('day-close open bills warning (DEV-623)', () => {
     render(<PharmacyDayCloseConsole />);
 
     expect(screen.queryByText(/still unpaid/)).not.toBeInTheDocument();
+  });
+
+  it('words the warning for an earlier day as bills opened later', () => {
+    expect(openBillsWarning({ open: 2, held: 1 }, false)).toMatch(
+      /^3 bills opened later are still unpaid/
+    );
+    expect(openBillsWarning({ open: 1, held: 0 }, false)).toMatch(
+      /^1 bill opened later is still unpaid/
+    );
   });
 
   it('words a single bill in the singular', () => {

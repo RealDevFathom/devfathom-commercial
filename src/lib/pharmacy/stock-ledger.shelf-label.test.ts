@@ -79,3 +79,93 @@ describe('shelf-label allocation under stock locks', () => {
     expect(db.pharmacyAllocationOverride.create).toHaveBeenCalledOnce();
   });
 });
+
+describe('counter sales from a lot stored on several shelves', () => {
+  const counterSale = { id: 'sale', unit: 'UNIT' as const, unitsPerSaleUnit: 1 };
+  const sale = { ...input, counterSale, expectedInventoryLotId: 'early' };
+
+  function shelves(firstAvailable = 10, secondAvailable = 14) {
+    const db = dbWithLots();
+    const shelf = {
+      ...scope,
+      inventoryLotId: 'early',
+      stockLocationId: 'a',
+      batchState: 'ACTIVE',
+      disposition: 'AVAILABLE',
+      expiresAt: new Date('2027-01-01'),
+      receivedAt: at,
+      availableUnits: firstAvailable,
+      unitsPerPack: 10,
+      sealedPacks: 1,
+      looseUnits: 0,
+      packDosageForm: 'Tablet',
+    };
+    const open = { ...shelf, stockLocationId: 'b', looseUnits: 4, availableUnits: secondAvailable };
+    const rows = [
+      shelf,
+      open,
+      { ...open, stockLocationId: 'c', availableUnits: 2, looseUnits: 8, sealedPacks: 0 },
+      { ...open, stockLocationId: 'd', disposition: 'QUARANTINE' },
+      { ...open, inventoryLotId: 'later', expiresAt: new Date('2028-01-01') },
+    ];
+    db.$queryRaw.mockResolvedValue(rows);
+    return db;
+  }
+
+  it('takes open units first, respecting holds and blocked stock on the same lot', async () => {
+    const db = shelves();
+    const result = await allocateForSale(db as never, scope, { ...sale, requiredUnits: 6 });
+    expect(result.allocations).toEqual([
+      { inventoryLotId: 'early', stockLocationId: 'b', units: 4 },
+      { inventoryLotId: 'early', stockLocationId: 'c', units: 2 },
+    ]);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens only the shortfall for strips without changing lots or duplicating debits', async () => {
+    const db = shelves();
+    const result = await allocateForSale(db as never, scope, {
+      ...sale,
+      counterSale: { ...counterSale, unit: 'STRIP', unitsPerSaleUnit: 5 },
+      requiredUnits: 15,
+    });
+    expect(result.allocations).toEqual([
+      { inventoryLotId: 'early', stockLocationId: 'a', units: 9 },
+      { inventoryLotId: 'early', stockLocationId: 'b', units: 4 },
+      { inventoryLotId: 'early', stockLocationId: 'c', units: 2 },
+    ]);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(4);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        inventoryLotId: 'early',
+        stockLocationId: 'a',
+        actorId: scope.actorId,
+        kind: 'BREAK_PACK',
+        counterSaleId: 'sale',
+        quantityUnits: 0,
+      }),
+    });
+  });
+
+  it('opens only the shelf that can cover the shortfall after holds', async () => {
+    const db = shelves(3, 11);
+    const result = await allocateForSale(db as never, scope, { ...sale, requiredUnits: 13 });
+    expect(result.allocations).toEqual([
+      { inventoryLotId: 'early', stockLocationId: 'b', units: 11 },
+      { inventoryLotId: 'early', stockLocationId: 'c', units: 2 },
+    ]);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves the original shelf allocation intact for a signed offline replay', async () => {
+    const db = shelves();
+    const result = await allocateForSale(db as never, scope, {
+      ...sale,
+      counterSale: { ...counterSale, offlineReplay: true },
+      requiredUnits: 6,
+    });
+    expect(result.allocations).toEqual([
+      { inventoryLotId: 'early', stockLocationId: 'a', units: 6 },
+    ]);
+  });
+});

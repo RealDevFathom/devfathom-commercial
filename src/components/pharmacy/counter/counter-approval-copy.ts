@@ -20,6 +20,8 @@ export function approvalSecretKind(required: boolean | null | undefined): Approv
 export type CounterApprovalCopy = {
   /** Label of a field for another person's approval. */
   approverLabel: string;
+  secretName: string;
+  managerInstruction: string;
   /** Label of the signed-in manager's or owner's own re-entry (refunds and returns). */
   ownLabel: string;
   /** Hint under the field. */
@@ -37,9 +39,10 @@ export type CounterApprovalCopy = {
   /** The discount sheet: who approves a discount the cashier may not give alone, and how. */
   discountApproval: string;
   /** DEV-977 phase 3: the same, when the discount sheet applies to the whole bill. */
+  discountApprovalLine: string;
   discountApprovalBill: string;
   /** DEV-977 phase 3: the supervisor block's "how", before "when you add the item" (or apply). */
-  discountSupervisorHow: string;
+  discountSupervisorHow: (codeFirst: boolean) => string;
   /** DEV-977 phase 3: the controlled line's refusal notice, and the Authorise sheet's lines. */
   controlledNeeds: string;
   controlledSecretNeeded: string;
@@ -49,7 +52,10 @@ export type CounterApprovalCopy = {
 
 export const COUNTER_APPROVAL_COPY: Record<ApprovalSecretKind, CounterApprovalCopy> = {
   CODE: {
-    approverLabel: 'Approval code',
+    approverLabel: 'Authenticator code',
+    secretName: 'authenticator code',
+    managerInstruction:
+      'A manager or owner enters their current authenticator code. A solo owner can enter their own code.',
     ownLabel: 'Your approval code',
     hint: "Enter the approver's current 6-digit code from their authenticator app. A staff member with no login enters their PIN. Nothing is saved on this device.",
     ownHint:
@@ -63,11 +69,15 @@ export const COUNTER_APPROVAL_COPY: Record<ApprovalSecretKind, CounterApprovalCo
     witnessIntro:
       'Controlled medicine. A different pharmacist must witness this return with the current code from their authenticator app (a pharmacist with no login enters their PIN). Nothing is saved on this device.',
     discountApproval:
-      'Prescription, restricted and controlled medicines are never discounted. If you cannot give discounts on your own, a manager or owner approves with their approval code when you add the item.',
+      'Prescription, restricted and controlled medicines are never discounted. If you cannot give discounts on your own, a manager or owner approves with their authenticator code when you add the item.',
+    discountApprovalLine:
+      'The server checks this line’s price and cost. If approval is required, a manager or owner enters their current authenticator code here.',
     discountApprovalBill:
-      'Prescription, restricted and controlled medicines, and items that already have their own discount, voucher or promotion, are left out of a whole-bill discount and named. If you cannot give discounts on your own, a manager or owner approves with their approval code when you apply it.',
-    discountSupervisorHow:
-      'They choose their name and enter the current 6-digit code from their authenticator app on this till (a staff member with no login enters their PIN)',
+      'Prescription, restricted and controlled medicines, and items that already have their own discount, voucher or promotion, are left out of a whole-bill discount and named. If you cannot give discounts on your own, a manager or owner approves with their authenticator code when you apply it.',
+    discountSupervisorHow: (codeFirst) =>
+      codeFirst
+        ? 'They enter the current 6-digit code from their authenticator app on this till'
+        : 'They choose their name and enter the current 6-digit code from their authenticator app on this till (a staff member with no login enters their PIN)',
     controlledNeeds:
       'Controlled medicine needs the patient address, the pharmacist’s approval code, and a prescription or an emergency prescriber.',
     controlledSecretNeeded: 'the pharmacist’s approval code',
@@ -77,6 +87,9 @@ export const COUNTER_APPROVAL_COPY: Record<ApprovalSecretKind, CounterApprovalCo
   },
   PIN: {
     approverLabel: 'Approver PIN',
+    secretName: 'PIN',
+    managerInstruction:
+      'A manager or owner must enter a fresh PIN. A solo owner can enter their own PIN.',
     ownLabel: 'Your manager or owner PIN',
     hint: "Enter the approver's permanent PIN. The owner has turned the authenticator for approvals off. Nothing is saved on this device.",
     ownHint:
@@ -91,9 +104,12 @@ export const COUNTER_APPROVAL_COPY: Record<ApprovalSecretKind, CounterApprovalCo
       'Controlled medicine. A different pharmacist must witness this return with a fresh PIN. The PIN is never saved on this device.',
     discountApproval:
       'Prescription, restricted and controlled medicines are never discounted. If you cannot give discounts on your own, a manager or owner approves with their PIN when you add the item.',
+    discountApprovalLine:
+      'The server checks this line’s price and cost. If approval is required, a manager or owner enters their staff PIN here.',
     discountApprovalBill:
       'Prescription, restricted and controlled medicines, and items that already have their own discount, voucher or promotion, are left out of a whole-bill discount and named. If you cannot give discounts on your own, a manager or owner approves with their PIN when you apply it.',
-    discountSupervisorHow: 'They choose their name and enter their own staff PIN on this till',
+    discountSupervisorHow: () =>
+      'They choose their name and enter their own staff PIN on this till',
     controlledNeeds:
       'Controlled medicine needs the patient address, a pharmacist PIN, and a prescription or an emergency prescriber.',
     controlledSecretNeeded: "the pharmacist's PIN",

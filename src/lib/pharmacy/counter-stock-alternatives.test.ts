@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { counterSearchBalances } from '@/lib/test-support/counter-search-balances';
 import { searchCounterCatalog } from './counter';
 
 const at = new Date('2026-11-17T00:00:00Z');
@@ -51,6 +52,8 @@ function fixture(
     stockLocationId: 'rack-a',
     disposition: 'AVAILABLE',
     onHandUnits: 30,
+    // The stored arrangement of those 30 units in the lot's sealed packs.
+    sealedPacks: Math.floor(30 / entry.unitsPerPack),
   }));
   type Args = {
     where: {
@@ -58,7 +61,6 @@ function fixture(
       branchId?: string;
       id?: { in: string[] };
       batch?: { medicineId: { in: string[] } };
-      inventoryLotId?: { in: string[] };
       OR?: unknown[];
       strengths?: { every: { ingredientId: { in: string[] } } };
     };
@@ -125,18 +127,7 @@ function fixture(
       ),
     },
     medicinePackMrp: { findMany: vi.fn(async () => []) },
-    // DEV-957 phase 2: no units are set aside for an offline counter in these cases.
-    pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
-    pharmacyStockBalance: {
-      findMany: vi.fn(async ({ where }: Args) =>
-        balances.filter(
-          (entry) =>
-            entry.organizationId === where.organizationId &&
-            entry.branchId === where.branchId &&
-            where.inventoryLotId!.in.includes(entry.inventoryLotId)
-        )
-      ),
-    },
+    ...counterSearchBalances(scope, balances),
     pharmacyStockLocation: {
       findMany: vi.fn(async () => [
         { id: 'rack-a', kind: 'RACK_BIN', code: 'A1', name: 'Rack A1' },
@@ -389,8 +380,9 @@ describe('DEV-878 automatic out-of-stock search alternatives', () => {
     expect(result).toEqual({ ingredientRecorded: true, exact: [], other: [], truncated: false });
     for (const call of f.db.pharmacyInventoryLot.findMany.mock.calls)
       expect(call[0].where).toMatchObject(scope);
-    for (const call of f.db.pharmacyStockBalance.findMany.mock.calls)
-      expect(call[0].where).toMatchObject(scope);
+    // No balance query for a candidate excluded before local stock hydration.
+    const excluded = ['other-branch', 'other-tenant', 'unpublished'].includes(kind);
+    expect(f.db.$transaction).toHaveBeenCalledTimes(excluded ? 0 : 1);
   });
 
   it('records the ingredient gap, never treating two empty ingredient lists as equivalent', async () => {

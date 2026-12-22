@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { Prisma } from '@/generated/prisma/client';
 import { annotateAuditBranch } from '../audit-branch';
 import { assertProcurementBranch } from '../pharmacy-procurement-scope';
 import { assertInOrganization } from '../org-refs';
@@ -10,19 +11,15 @@ import {
   type ProcedureMeta,
   type TRPCContext,
 } from '../trpc';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import {
   SupplierLinkError,
   getSupplierActionPage,
   issueSupplierActionLink,
   recordManualSupplierEvidence,
   submitSupplierEvidence,
-  uploadSupplierDocument,
 } from '@/lib/pharmacy/supplier-action-links';
-import {
-  supplierLinkGetInput,
-  supplierLinkSubmitInput,
-  supplierLinkUploadInput,
-} from '@/lib/auth/anonymous-inputs';
+import { supplierLinkGetInput, supplierLinkSubmitInput } from '@/lib/auth/anonymous-inputs';
 
 const id = z.string().trim().min(1).max(200);
 const kind = z.enum([
@@ -52,7 +49,11 @@ async function assertBranch(ctx: TRPCContext, branchId: string) {
 
 function mapError(error: unknown): never {
   if (!(error instanceof SupplierLinkError)) throw error;
-  if (error.reason === 'INVALID_LINK') throw genericLinkError();
+  if (error.reason === 'EXPIRY_NOT_FUTURE')
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expiry must be in the future.' });
+  if (error.reason === 'EXPIRY_TOO_LATE')
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expiry must be within 30 days.' });
+  if (error.reason === 'INVALID_LINK' || error.exhausted) throw genericLinkError();
   throw new TRPCError({
     code:
       error.reason === 'LINK_LIMIT_EXCEEDED'
@@ -74,23 +75,14 @@ export const pharmacySupplierLinksRouter = router({
   }),
   submit: publicProcedure.input(supplierLinkSubmitInput).mutation(async ({ ctx, input }) => {
     try {
-      return await submitSupplierEvidence(ctx.db, input);
+      const result = await submitSupplierEvidence(ctx.db, input);
+      return ctx.session?.user
+        ? result
+        : { id: result.id, kind: result.kind, version: result.version };
     } catch (error) {
       mapError(error);
     }
   }),
-  uploadDocument: publicProcedure
-    .input(supplierLinkUploadInput)
-    .mutation(async ({ ctx, input }) => {
-      try {
-        return await uploadSupplierDocument(ctx.db, {
-          ...input,
-          content: Buffer.from(input.contentBase64, 'base64'),
-        });
-      } catch (error) {
-        mapError(error);
-      }
-    }),
   createRelationship: staff
     .meta(PROCUREMENT)
     .input(z.object({ branchId: id, supplierId: id }).strict())
@@ -104,15 +96,19 @@ export const pharmacySupplierLinksRouter = router({
       });
     }),
   issue: staff
+    .meta(refuseSupportSession)
     .meta(PROCUREMENT)
     .input(
       z
-        .object({ branchId: id, relationshipId: id, purchaseOrderId: id, expiresAt: z.date() })
+        .object({
+          branchId: id,
+          relationshipId: id,
+          purchaseOrderId: id,
+          expiresAt: z.date().optional(),
+        })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.expiresAt <= new Date())
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expiry must be in the future.' });
       await assertBranch(ctx, input.branchId);
       try {
         return await issueSupplierActionLink(ctx.db, {
@@ -121,10 +117,17 @@ export const pharmacySupplierLinksRouter = router({
           actorUserId: ctx.session.user.id,
         });
       } catch (error) {
+        if (error instanceof SupplierLinkError && error.reason === 'ORDER_NOT_OPEN')
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message:
+              'Only approved, sent or receiving orders with items still to arrive can have a supplier link.',
+          });
         mapError(error);
       }
     }),
   revoke: staff
+    .meta(refuseSupportSession)
     .meta(PROCUREMENT)
     .input(z.object({ linkId: id }).strict())
     .mutation(async ({ ctx, input }) => {
@@ -136,14 +139,26 @@ export const pharmacySupplierLinksRouter = router({
       });
       if (!link) throw genericLinkError();
       annotateAuditBranch(ctx, link.branchId);
-      await assertBranch(ctx, link.branchId);
-      return ctx.db.pharmacySupplierActionLink.update({
-        where: {
-          id: link.id,
-          organizationId: ctx.entitlements.organizationId,
-          branchId: link.branchId,
-        },
+      try {
+        await assertBranch(ctx, link.branchId);
+      } catch (error) {
+        // A link at a branch the caller cannot act at looks the same as an absent one.
+        if (error instanceof TRPCError && error.code === 'FORBIDDEN') throw genericLinkError();
+        throw error;
+      }
+      const scope = {
+        id: link.id,
+        organizationId: ctx.entitlements.organizationId,
+        branchId: link.branchId,
+      };
+      // Revoking is final: only the first revoke stamps `revokedAt`; a repeat
+      // returns the link as it already is.
+      await ctx.db.pharmacySupplierActionLink.updateMany({
+        where: { ...scope, revokedAt: null },
         data: { revokedAt: new Date() },
+      });
+      return ctx.db.pharmacySupplierActionLink.findFirstOrThrow({
+        where: scope,
         // DEV-848: never return `tokenHash`; it verifies the supplier's bearer link.
         select: {
           id: true,
@@ -202,15 +217,38 @@ export const pharmacySupplierLinksRouter = router({
         },
       });
       if (!submission) throw new TRPCError({ code: 'NOT_FOUND' });
-      return ctx.db.pharmacySupplierSubmissionApproval.create({
-        data: {
-          organizationId: ctx.entitlements.organizationId,
-          branchId: input.branchId,
-          submissionId: input.submissionId,
-          actorUserId: ctx.session.user.id,
-          approved: input.approved,
-          reason: input.reason,
-        },
+      const organizationId = ctx.entitlements.organizationId;
+      const reason = input.reason ?? null;
+      // One decision per submission. The lock serialises concurrent retries; an
+      // identical repeat returns the recorded decision, a different one is refused.
+      return (
+        ctx.db.$transaction as unknown as <T>(work: (tx: typeof ctx.db) => Promise<T>) => Promise<T>
+      )(async (tx) => {
+        await (tx as unknown as Prisma.TransactionClient).$queryRaw(
+          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-approval:${organizationId}:${input.submissionId}`}, 0))`
+        );
+        const existing = await tx.pharmacySupplierSubmissionApproval.findFirst({
+          where: { organizationId, branchId: input.branchId, submissionId: input.submissionId },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (existing) {
+          if (existing.approved === input.approved && (existing.reason ?? null) === reason)
+            return existing;
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This proposal already has a recorded decision.',
+          });
+        }
+        return tx.pharmacySupplierSubmissionApproval.create({
+          data: {
+            organizationId,
+            branchId: input.branchId,
+            submissionId: input.submissionId,
+            actorUserId: ctx.session.user.id,
+            approved: input.approved,
+            reason: input.reason,
+          },
+        });
       });
     }),
 });

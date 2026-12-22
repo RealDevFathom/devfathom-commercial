@@ -22,8 +22,6 @@ import {
 } from './supplier-returns';
 import type { PurchaseReturnStatus } from './supplier-returns';
 
-const AT = new Date('2026-09-02T09:00:00.000Z');
-
 describe('PUR-06 — the return lifecycle', () => {
   it('allows only the transitions the document actually has', () => {
     const allowed: Array<[PurchaseReturnStatus, PurchaseReturnStatus]> = [
@@ -55,15 +53,15 @@ describe('PUR-06 — the return lifecycle', () => {
     }
   });
 
-  it('treats the supplier return window as closed at its deadline, not after it', () => {
-    // Open one millisecond before the deadline; closed AT the deadline, so a
-    // window that "ends at 09:00" cannot be used at 09:00.
+  it('treats the final calendar day as open and refuses the following day at midnight', () => {
+    const deadline = new Date('2026-09-02');
+    const midnight = new Date('2026-09-03');
     expect(() =>
-      assertReturnWindowOpen({ returnWindowEndsAt: new Date(AT.getTime() + 1), at: AT })
+      assertReturnWindowOpen({ returnWindowEndsAt: deadline, at: new Date(midnight.getTime() - 1) })
     ).not.toThrow();
-    for (const returnWindowEndsAt of [AT, new Date(AT.getTime() - 1)]) {
+    for (const at of [midnight, new Date(midnight.getTime() + 1)]) {
       try {
-        assertReturnWindowOpen({ returnWindowEndsAt, at: AT });
+        assertReturnWindowOpen({ returnWindowEndsAt: deadline, at });
         throw new Error('expected a rejection');
       } catch (error) {
         expect(error).toMatchObject({ reason: 'RETURN_WINDOW_CLOSED' });

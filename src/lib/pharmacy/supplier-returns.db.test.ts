@@ -37,6 +37,7 @@ const suffix = randomBytes(6).toString('hex');
 const ORG_A = `org_wha1176_ret_a_${suffix}`;
 const ORG_B = `org_wha1176_ret_b_${suffix}`;
 const BRANCH_A = 'branch_a';
+const safetyReviewer = { safety: true, inventory: false };
 const CLERK = 'user_store_clerk';
 const CONTROLLER = 'user_finance_controller';
 
@@ -243,7 +244,13 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       const { quarantinePart } = await import('./inventory-operations');
       const { listReturnableLots } = await import('./purchasing-console');
       await inOrg(ORG_A, async (db) => {
-        const lot = await stockLot(db, fixture, 40, 'warehouse-return');
+        // A direct ledger receipt may differ in whitespace and case.
+        const lot = await stockLot(
+          db,
+          { ...fixture, supplierName: fixture.supplierName.toUpperCase().replace(' ', '  ') },
+          40,
+          'warehouse-return'
+        );
         const held = { inventoryLotId: lot.id, stockLocationId: fixture.locationId };
         const choice = async () =>
           (await listReturnableLots(db, scope)).find(
@@ -271,7 +278,12 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
           evidenceRef: 'Supplier QA instructions',
           reason: 'Return recalled stock',
         };
-        await reviewWarehouseQuality(db, scope, { incidentId: incident.id, ...review });
+        await reviewWarehouseQuality(
+          db,
+          scope,
+          { incidentId: incident.id, ...review },
+          safetyReviewer
+        );
         if (approved === 40) {
           // An overlapping decision cannot spend the same physical units twice, including
           // while the first document is submitted and its physical dispatch is pending.
@@ -282,7 +294,12 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
             reason: 'Second excursion',
             sourceKey: (damaged ? 'damage:' : '') + tag('overlap'),
           });
-          await reviewWarehouseQuality(db, scope, { incidentId: overlap.id, ...review });
+          await reviewWarehouseQuality(
+            db,
+            scope,
+            { incidentId: overlap.id, ...review },
+            safetyReviewer
+          );
         }
         const picked = await choice();
         expect(picked).toMatchObject({
@@ -313,11 +330,39 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
           at: NOW,
         });
         expect((await choice())?.approvedHeldReturns ?? []).toEqual([]);
+        const claimId = submitted.lines[0]!.supplierClaimId!;
+        expect(
+          await db.pharmacySupplierClaim.findUniqueOrThrow({ where: { id: claimId } })
+        ).toMatchObject({
+          status: 'SUBMITTED',
+          reservedUnits: approved,
+        });
+        const key = tag('qa-return');
         await deps.returns.dispatchPurchaseReturn(db, scope, {
           purchaseReturnId: draft.id,
           at: NOW,
-          idempotencyKeyPrefix: tag('qa-return'),
+          idempotencyKeyPrefix: key,
         });
+        const outgoing = await db.pharmacyStockMovement.findFirstOrThrow({
+          where: { ...held, idempotencyKey: key + ':0:out' },
+        });
+        expect(outgoing).toMatchObject({ disposition, quantityUnits: -approved });
+        const removals = await db.pharmacyQuarantineHoldEntry.findMany({
+          where: { ...held, origin: 'REMOVED' },
+          select: { movementId: true, quantityUnits: true, actorId: true, authority: true },
+        });
+        expect(removals).toEqual(
+          damaged
+            ? []
+            : [
+                {
+                  movementId: outgoing.id,
+                  quantityUnits: -approved,
+                  actorId: CLERK,
+                  authority: 'SAFETY',
+                },
+              ]
+        );
         expect((await choice())?.approvedHeldReturns ?? []).toEqual([]);
         const linked = await db.pharmacyWarehouseQualityIncident.findMany({
           where: { ...held, supplierReturnLineId: submitted.lines[0]!.id },
@@ -366,12 +411,17 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
           reason: 'Vendor requested return',
           sourceKey: tag('review'),
         });
-        await reviewWarehouseQuality(db, scope, {
-          incidentId: incident.id,
-          decision: 'RETURN',
-          reason: 'Supplier instructions',
-          evidenceRef: tag('warranty'),
-        });
+        await reviewWarehouseQuality(
+          db,
+          scope,
+          {
+            incidentId: incident.id,
+            decision: 'RETURN',
+            reason: 'Supplier instructions',
+            evidenceRef: tag('warranty'),
+          },
+          safetyReviewer
+        );
       }
       expect(
         (await listReturnableLots(db, scope)).filter((row) => row.lot.id === lot.id)
@@ -386,10 +436,10 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       ]);
       return lot.id;
     });
-    for (const [supplierId, stockLocationId, qty] of [
-      [other.supplierId, fixture.locationId, 20],
-      [fixture.supplierId, other.locationId, 10],
-      [fixture.supplierId, fixture.locationId, 10],
+    for (const [supplierId, stockLocationId, qty, reason] of [
+      [other.supplierId, fixture.locationId, 20, 'CROSS_BRANCH_REFERENCE'],
+      [fixture.supplierId, other.locationId, 10, 'ALREADY_CLAIMED'],
+      [fixture.supplierId, fixture.locationId, 10, 'ALREADY_CLAIMED'],
     ] as const) {
       await expect(
         inOrg(ORG_A, async (db) => {
@@ -404,9 +454,120 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
             at: NOW,
           });
         })
-      ).rejects.toMatchObject({ reason: 'ALREADY_CLAIMED' });
+      ).rejects.toMatchObject({ reason });
     }
   });
+
+  it.each(['controlled', 'ambiguous supplier', 'DRAP recall'])(
+    'keeps reviewed units out of the picker and claims when restricted (%s)',
+    async (restriction) => {
+      const fixture = await scenario(ORG_A, 'held-guard');
+      const scope = scopeOf(fixture);
+      const { openWarehouseIncident, reviewWarehouseQuality } = await import('./warehouse-quality');
+      const { quarantinePart } = await import('./inventory-operations');
+      const { listReturnableLots } = await import('./purchasing-console');
+      await inOrg(ORG_A, async (db) => {
+        const lot = await stockLot(db, fixture, 20, 'restricted');
+        const position = { inventoryLotId: lot.id, stockLocationId: fixture.locationId };
+        const moved = await quarantinePart(db, scope, {
+          ...position,
+          units: 20,
+          reason: 'Quality inspection',
+          idempotencyKeyPrefix: tag('hold'),
+          hold: restriction === 'DRAP recall' ? 'RECALL' : undefined,
+        });
+        if (restriction === 'DRAP recall') {
+          const notice = await db.pharmacyRecallNotice.create({
+            data: {
+              organizationId: ORG_A,
+              batchId: lot.manufacturingBatchId,
+              reference: tag('notice'),
+              reason: 'Recall',
+              createdById: CLERK,
+            },
+          });
+          const ingest = await db.pharmacyDrapIngest.create({
+            data: {
+              organizationId: ORG_A,
+              sourceReference: tag('source'),
+              adapter: 'MANUAL',
+              kind: 'RECALL',
+              payloadHash: tag('payload'),
+              matchStatus: 'MATCHED',
+              matchDetails: { batchIds: [lot.manufacturingBatchId] },
+              recallNoticeId: notice.id,
+              reviewStatus: 'CONFIRMED',
+              reviewedById: CLERK,
+              reviewedAt: NOW,
+              ingestedById: CLERK,
+            },
+          });
+          await db.pharmacyRecallQuarantineAction.create({
+            data: {
+              ...position,
+              organizationId: ORG_A,
+              branchId: fixture.branchId,
+              quantityUnits: 20,
+              ingestId: ingest.id,
+              recallNoticeId: notice.id,
+              removedMovementId: moved.removed.id,
+              heldMovementId: moved.held.id,
+            },
+          });
+        } else if (restriction === 'ambiguous supplier') {
+          await db.pharmacySupplier.create({
+            data: { organizationId: ORG_A, name: fixture.supplierName.toUpperCase() },
+          });
+        }
+        const incident = await openWarehouseIncident(db, scope, {
+          ...position,
+          quantityUnits: 20,
+          quarantineUnits: 20,
+          reason: 'Supplier request',
+          sourceKey: tag('review'),
+        });
+        await reviewWarehouseQuality(
+          db,
+          scope,
+          {
+            incidentId: incident.id,
+            decision: 'RETURN',
+            reason: 'Supplier instructions',
+            evidenceRef: tag('warranty'),
+          },
+          safetyReviewer
+        );
+        // A later classification change must invalidate an earlier approval.
+        if (restriction === 'controlled') {
+          await db.medicine.update({
+            where: { id: fixture.medicineId },
+            data: { controlled: true },
+          });
+        }
+        expect((await listReturnableLots(db, scope)).some((row) => row.lot.id === lot.id)).toBe(
+          false
+        );
+        const draft = await deps.returns.createPurchaseReturn(db, scope, {
+          supplierId: fixture.supplierId,
+          kind: 'PURCHASE_RETURN',
+          reference: tag('blocked'),
+          lines: [line(fixture, lot.id, 20, 24_000)],
+        });
+        await expect(
+          deps.returns.submitPurchaseReturn(db, scope, {
+            purchaseReturnId: draft.id,
+            at: NOW,
+          })
+        ).rejects.toMatchObject({ reason: 'ALREADY_CLAIMED' });
+        expect(await db.pharmacySupplierClaim.count({ where: { inventoryLotId: lot.id } })).toBe(0);
+        expect(
+          await db.pharmacyWarehouseQualityIncident.findUniqueOrThrow({
+            where: { id: incident.id },
+          })
+        ).toMatchObject({ supplierReturnLineId: null });
+      });
+    }
+  );
 
   it('a DRAFT return reserves nothing, so the stock is still sellable', async () => {
     const fixture = await scenario(ORG_A, 'draft-inert');
@@ -562,7 +723,7 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       inOrg(ORG_A, (db) =>
         deps.returns.submitPurchaseReturn(db, scopeOf(fixture), {
           purchaseReturnId: created.id,
-          at: new Date(WINDOW_OPEN.getTime() + 1),
+          at: new Date('2026-10-16T00:00:00Z'),
         })
       )
     ).rejects.toMatchObject({ reason: 'RETURN_WINDOW_CLOSED' });

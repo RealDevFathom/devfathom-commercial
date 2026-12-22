@@ -5,11 +5,13 @@ import { DeliveryEvidenceForm } from './delivery-evidence-form';
 
 const mocks = vi.hoisted(() => ({
   command: vi.fn(),
+  required: false,
   invalidate: vi.fn(),
   refundAccess: {} as Record<string, unknown>,
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
     pharmacyOrdering: {
       deliveryCommand: { useMutation: () => ({ mutateAsync: mocks.command, isPending: false }) },
     },
@@ -25,6 +27,7 @@ vi.mock('@/lib/trpc', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.required = false;
   mocks.refundAccess = { data: { authorized: true } };
   mocks.command.mockResolvedValue({
     replayed: false,
@@ -61,6 +64,21 @@ it('DEV-647: sends the manager PIN with a physical return and clears it', async 
     )
   );
   expect(screen.getByLabelText(/Manager or owner PIN/)).toHaveValue('');
+});
+
+it('takes an authenticator code instead of a staff PIN for a completed-sale return', async () => {
+  mocks.required = true;
+  fill('PHYSICAL_RETURN');
+  fireEvent.change(screen.getByLabelText(/Open drawer device ID/), { target: { value: 'dev-1' } });
+  const code = screen.getByLabelText(/Manager or owner authenticator code/);
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  expect(code).toHaveAccessibleDescription(/6-digit code/);
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Record custody evidence' }));
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith(expect.objectContaining({ managerPin: '012345' }))
+  );
+  expect(code).toHaveValue('');
 });
 
 it('DEV-647: asks for no PIN on evidence that cannot refund', async () => {

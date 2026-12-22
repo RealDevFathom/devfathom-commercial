@@ -112,7 +112,15 @@ export default async function ImportedStockPage({
                   : 'No imported medicine names match this search. Clear the search or try another name.'}
               </p>
             ) : (
-              <Table>
+              <Table
+                containerProps={{
+                  role: 'region',
+                  'aria-label': 'Imported medicine references',
+                  tabIndex: 0,
+                  className:
+                    'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                }}
+              >
                 <caption className="sr-only">
                   Imported stock references for reconciliation, with original source counts and row
                   identity.
@@ -149,10 +157,7 @@ export default async function ImportedStockPage({
                         {row.originalPackUnits ?? 'Unknown'}
                       </TableCell>
                       <TableCell className="min-w-48 max-w-80 whitespace-normal break-all text-xs text-text-muted">
-                        <p>Source: {row.sourceId}</p>
-                        <p>Import batch: {row.batchId}</p>
                         <p>Source row: {row.rowNumber}</p>
-                        <p>Row ID: {row.id}</p>
                       </TableCell>
                       <TableCell>
                         <StatusPill status="reference" tone="neutral" label="Import reference" />

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HotelExtrasCatalog } from './extras-catalog';
 type Callbacks = {
@@ -57,7 +57,11 @@ function view(name = 'Laundry', version = '2026-09-01T00:00:00.000Z') {
       },
     ],
     departmentOptions: [{ value: 'MISCELLANEOUS', label: 'Miscellaneous' }],
-    recurrenceOptions: [{ value: 'NONE', label: 'Once', description: 'One charge' }],
+    recurrenceOptions: [
+      { value: 'NONE', label: 'One off', description: 'One charge' },
+      { value: 'PER_NIGHT', label: 'Every night', description: 'One charge per night' },
+      { value: 'PER_STAY', label: 'Once per stay', description: 'One charge per stay' },
+    ],
   } as unknown as Parameters<typeof HotelExtrasCatalog>[0]['initial'];
 }
 const error = (code: string) => ({ message: 'Save failed', data: { code } });
@@ -70,7 +74,54 @@ afterEach(cleanup);
 const mount = () => render(<HotelExtrasCatalog initial={view()} selection={selection} />);
 const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
 const save = () => fireEvent.submit(screen.getByRole('form', { name: 'Edit charge' }));
+async function chooseNightly(frequency: HTMLElement) {
+  frequency.focus();
+  fireEvent.keyDown(frequency, { key: 'ArrowDown' });
+  const option = await screen.findByRole('option', { name: 'Every night' });
+  option.focus();
+  fireEvent.keyDown(option, { key: 'Enter' });
+  // jsdom needs the click that the browser would synthesize on Enter.
+  fireEvent.click(option, { detail: 0 });
+  await waitFor(() => expect(frequency).toHaveAttribute('aria-expanded', 'false'));
+  expect(frequency).toHaveTextContent('Every night');
+}
 describe('Hotel extras draft and access safety', () => {
+  it('describes the selected charge frequency and submits it once', async () => {
+    mount();
+    const frequency = screen.getByRole('combobox', { name: 'How often it is charged' });
+    expect(frequency).toHaveAccessibleDescription('One charge');
+    await chooseNightly(frequency);
+    expect(frequency).toHaveAccessibleDescription('One charge per night');
+    const form = screen.getByRole('form', { name: 'Add a charge' }) as HTMLFormElement;
+    expect(new FormData(form).getAll('recurring')).toEqual(['PER_NIGHT']);
+    fireEvent.submit(form);
+    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ recurring: 'PER_NIGHT' }));
+    await act(async () =>
+      h.callbacks.create.onSuccess({ extra: { name: 'Laundry' }, active: true })
+    );
+    expect(
+      screen.getByRole('combobox', { name: 'How often it is charged' })
+    ).toHaveAccessibleDescription('One charge');
+  });
+  it('keeps the draft frequency hint through refresh and resets it on cancel', async () => {
+    const initial = view();
+    initial.extras[0].recurring = 'PER_STAY';
+    render(<HotelExtrasCatalog initial={initial} selection={selection} />);
+    edit();
+    const frequency = screen.getByRole('combobox', { name: 'How often it is charged' });
+    expect(frequency).toHaveAccessibleDescription('One charge per stay');
+    await chooseNightly(frequency);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh catalog' })));
+    expect(frequency).toHaveAccessibleDescription('One charge per night');
+    save();
+    expect(h.update).toHaveBeenCalledWith(expect.objectContaining({ recurring: 'PER_NIGHT' }));
+    act(() => h.callbacks.update.onError(error('CONFLICT')));
+    expect(frequency).toHaveAccessibleDescription('One charge per night');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(
+      screen.getByRole('combobox', { name: 'How often it is charged' })
+    ).toHaveAccessibleDescription('One charge');
+  });
   it('keeps the edited snapshot across list refreshes', async () => {
     mount();
     edit();

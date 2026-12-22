@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { parseGs1DataMatrix, type Gs1Warning } from './gs1-datamatrix';
 import { normalizeMedicineText } from './medicine';
 import { packConversions, type PackLevelNode } from './pack-conversion';
+import { untrackedEligibility } from './untracked-receipt';
 import { packConversionLabel } from './pack-conversion-label';
 import {
   assertSupplierEligible,
@@ -44,8 +45,9 @@ import {
   eligibleHeldSupplierReturns,
   type HeldReturnAuthorization,
 } from './warehouse-supplier-returns';
-import { creditPosition } from './supplier-returns';
+import { creditPosition, returnWindowDaysLeft } from './supplier-returns';
 import { goodsReceiptMovementKeys } from './goods-receipt-keys';
+export { receivedAgainstOrder } from './received-against-order';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 export type OrganizationScope = { organizationId: string };
@@ -190,7 +192,8 @@ function summarizeSupplier(
   },
   at: Date,
   policy: SupplierCompliancePolicy,
-  supersededIds: ReadonlySet<string>
+  supersededIds: ReadonlySet<string>,
+  timeZone: string | null = null
 ): SupplierSummary {
   // DEV-466: supersession is read across the whole register, as the write gates read it,
   // so a filing superseded from anywhere is marked here too.
@@ -200,6 +203,8 @@ function summarizeSupplier(
   // The same evidence and the same policy `assertSupplierEligible` decides on at every
   // write, so the badge and the refusal stay one decision.
   const evidence = licences.map((licence) => ({
+    issuedAt: licence.issuedAt,
+    timeZone,
     expiresAt: licence.expiresAt,
     verified: licence.verified,
     superseded: licence.superseded,
@@ -246,15 +251,18 @@ export async function listSuppliers(
     include: { licences: true },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
-  const [policy, supersededIds] = await Promise.all([
+  const [policy, organization, supersededIds] = await Promise.all([
     readSupplierCompliancePolicy(db, scope.organizationId),
+    db.organization.findUnique({ where: { id: scope.organizationId }, select: { timezone: true } }),
     supersededLicenceIds(
       db,
       scope.organizationId,
       suppliers.flatMap((supplier) => supplier.licences.map((licence) => licence.id))
     ),
   ]);
-  return suppliers.map((supplier) => summarizeSupplier(supplier, at, policy, supersededIds));
+  return suppliers.map((supplier) =>
+    summarizeSupplier(supplier, at, policy, supersededIds, organization?.timezone ?? null)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +293,8 @@ export type PackOption = {
   canonicalUnitsPerPack: number;
   /** "1 CARTON = 5 STRIPs = 50 units", ready to print beside the quantity field. */
   conversionLabel: string;
+  /** UR1: this pack is below box level inside a larger pack, so it may be received untracked. */
+  untrackedEligible: boolean;
 };
 
 export type MedicineOption = {
@@ -310,6 +320,42 @@ export type PurchasingWorkspace = {
     soloOrganizationWide?: boolean;
   })[];
 };
+
+/**
+ * True while the approval code the server would check is locked out after wrong
+ * attempts. The server reads the lowest-id live code and refuses it until the lock
+ * ends, so such a person cannot approve right now and is left out of the list.
+ */
+function approvalCodeLockedAt(
+  user: {
+    restaurantStaffProfiles?: { credentials: { id: string; lockedUntil: Date | null }[] }[];
+  },
+  at: Date
+): boolean {
+  const first = (user.restaurantStaffProfiles ?? [])
+    .flatMap((profile) => profile.credentials)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return Boolean(first?.lockedUntil && first.lockedUntil.getTime() > at.getTime());
+}
+
+/**
+ * The people the goods-receiving page offers as "Approved by" for one branch: the
+ * same people the server accepts. The workspace list already holds only active
+ * staff with both purchasing rights and a usable approval code, with the branches
+ * each may work at. Here that is narrowed to the chosen branch and the receiver is
+ * left out, unless the receiver is the sole owner the server lets approve alone.
+ */
+export function approversForReceivingBranch(
+  people: PurchasingWorkspace['procurementApprovers'],
+  branchId: string,
+  receiverId: string
+): PurchasingWorkspace['procurementApprovers'] {
+  return people.filter(
+    (person) =>
+      person.branchIds.includes(branchId) &&
+      (person.id !== receiverId || Boolean(person.soloBranchIds?.includes(branchId)))
+  );
+}
 
 /**
  * Everything the four consoles need to render a picker, in one round trip.
@@ -364,6 +410,7 @@ export async function purchasingWorkspace(
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             },
           },
@@ -408,6 +455,23 @@ export async function purchasingWorkspace(
           where: { OR: [{ expiresAt: null }, { expiresAt: { gt: at } }] },
           select: { capability: true, effect: true },
         },
+        // Only read to leave out a locked approval code; never sent to the browser.
+        restaurantStaffProfiles: {
+          where: { status: 'ACTIVE', organizationId: scope.organizationId },
+          select: {
+            credentials: {
+              where: {
+                organizationId: scope.organizationId,
+                type: 'PIN',
+                revokedAt: null,
+                deviceId: null,
+              },
+              orderBy: { id: 'asc' },
+              take: 1,
+              select: { id: true, lockedUntil: true },
+            },
+          },
+        },
       },
     }),
   ]);
@@ -426,7 +490,11 @@ export async function purchasingWorkspace(
       }))
     )
       eligibleApprovers.push(user);
-    if (procurementGrantedForUser(user) && (await actorCanApprovePurchase(db, user.id, at))) {
+    if (
+      !approvalCodeLockedAt(user, at) &&
+      procurementGrantedForUser(user) &&
+      (await actorCanApprovePurchase(db, user.id, at))
+    ) {
       const person = {
         id: user.id,
         name: user.name,
@@ -482,6 +550,11 @@ export async function purchasingWorkspace(
             conversion.chain,
             conversion.canonicalUnitsPerPack
           ),
+          untrackedEligible: untrackedEligibility(
+            presentation.packLevels as PackLevelNode[],
+            conversion.packLevelId,
+            at
+          ).eligible,
         }))
       ),
     })),
@@ -519,21 +592,25 @@ export async function listRequisitions(db: ScopedDb, scope: PurchasingOrderScope
 
 export type RequisitionDetail = Awaited<ReturnType<typeof listRequisitions>>[number];
 
+export function purchaseOrderScopeWhere(scope: PurchasingOrderScope) {
+  return {
+    organizationId: scope.organizationId,
+    ...orderBranchFilter(scope),
+    AND: [
+      {
+        OR: [
+          { requisitionId: null },
+          { requisition: { branchId: null } },
+          { requisition: { branchId: { in: scope.branchIds } } },
+        ],
+      },
+    ],
+  };
+}
+
 export async function listPurchaseOrders(db: ScopedDb, scope: PurchasingOrderScope) {
   return db.pharmacyPurchaseOrder.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      ...orderBranchFilter(scope),
-      AND: [
-        {
-          OR: [
-            { requisitionId: null },
-            { requisition: { branchId: null } },
-            { requisition: { branchId: { in: scope.branchIds } } },
-          ],
-        },
-      ],
-    },
+    where: purchaseOrderScopeWhere(scope),
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
       supplier: { select: { id: true, name: true, authorized: true } },
@@ -557,46 +634,6 @@ export async function listPurchaseOrders(db: ScopedDb, scope: PurchasingOrderSco
 }
 
 export type PurchaseOrderDetail = Awaited<ReturnType<typeof listPurchaseOrders>>[number];
-
-/**
- * PUR-02 — how much of each ordered line has actually arrived on a POSTED
- * receipt. Draft receipts are excluded: a document nobody has posted has not
- * delivered anything, and counting it would let the bench believe a line was
- * closed while the ledger still had no stock.
- */
-export async function receivedAgainstOrder(
-  db: ScopedDb,
-  scope: OrganizationScope,
-  purchaseOrderId: string
-): Promise<Map<string, { receivedUnits: number; acceptedUnits: number; rejectedUnits: number }>> {
-  const lines = await db.pharmacyGoodsReceiptLine.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      goodsReceipt: { organizationId: scope.organizationId, purchaseOrderId, status: 'POSTED' },
-      purchaseOrderLineId: { not: null },
-    },
-    select: {
-      purchaseOrderLineId: true,
-      receivedCanonicalUnits: true,
-      bonusCanonicalUnits: true,
-      acceptedCanonicalUnits: true,
-      rejectedCanonicalUnits: true,
-    },
-  });
-  const totals = new Map<
-    string,
-    { receivedUnits: number; acceptedUnits: number; rejectedUnits: number }
-  >();
-  for (const line of lines) {
-    const key = line.purchaseOrderLineId!;
-    const running = totals.get(key) ?? { receivedUnits: 0, acceptedUnits: 0, rejectedUnits: 0 };
-    running.receivedUnits += line.receivedCanonicalUnits + line.bonusCanonicalUnits;
-    running.acceptedUnits += line.acceptedCanonicalUnits;
-    running.rejectedUnits += line.rejectedCanonicalUnits;
-    totals.set(key, running);
-  }
-  return totals;
-}
 
 // ---------------------------------------------------------------------------
 // PUR-02 receiving / PUR-04 exceptions / PUR-05 direct purchase
@@ -753,8 +790,15 @@ export type ReturnWindowState = 'OPEN' | 'CLOSING' | 'CLOSED';
  * hand the operator a submission that cannot be completed; CLOSING is the
  * seven-day warning that makes the deadline actionable while it still is.
  */
-export function returnWindowState(returnWindowEndsAt: Date, at: Date): ReturnWindowState {
-  const days = daysBetween(at, returnWindowEndsAt);
+export function returnWindowState(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): ReturnWindowState {
+  return windowStateFromDays(returnWindowDaysLeft(returnWindowEndsAt, at, timeZone));
+}
+
+function windowStateFromDays(days: number): ReturnWindowState {
   if (days < 0) return 'CLOSED';
   return days <= 7 ? 'CLOSING' : 'OPEN';
 }
@@ -870,13 +914,23 @@ async function purchaseReturnRows(db: ScopedDb, scope: BranchScope, options: Rea
     },
   });
 
+  if (returns.length === 0) return [];
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+  const returnWindowTimeZone = organization?.timezone ?? 'UTC';
   return returns.map((row) => ({
     ...row,
-    lines: row.lines.map((line) => ({
-      ...line,
-      windowState: returnWindowState(line.returnWindowEndsAt, at),
-      daysToWindowEnd: daysBetween(at, line.returnWindowEndsAt),
-    })),
+    returnWindowTimeZone,
+    lines: row.lines.map((line) => {
+      const daysToWindowEnd = returnWindowDaysLeft(
+        line.returnWindowEndsAt,
+        at,
+        returnWindowTimeZone
+      );
+      return { ...line, windowState: windowStateFromDays(daysToWindowEnd), daysToWindowEnd };
+    }),
     debitNotes: row.debitNotes.map((note) => ({
       ...note,
       position: creditPosition({

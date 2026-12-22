@@ -4,6 +4,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyBranchDayWindows } from './business-day';
 import {
+  anomalyExplanation,
   detectPharmacyAnomalies,
   type AnomalyCandidate,
   type AnomalyFactSet,
@@ -279,6 +280,10 @@ export async function readPharmacyAnomalyFacts(
             FROM "pharmacy_tenders" t
             WHERE t."organizationId"=c."organizationId" AND t."branchId"=c."branchId"
               AND t."businessDate"=c."businessDate" AND t."type"='CASH'
+              AND NOT EXISTS (SELECT FROM finance_journal_lines l
+                JOIN finance_journal_entries e ON e."organizationId"=l."organizationId" AND e.id=l."entryId"
+                WHERE l."organizationId"=t."organizationId" AND l."branchId"=t."branchId" AND l."sourceLineId"=t.id
+                  AND l."accountCode"='CASH' AND l.side='CREDIT' AND e."sourceKind"='PHARMACY_OFFLINE_CASH_RESOLUTION')
           ) cash
           -- The close includes opening floats and paid-in/out movements. Remove
           -- those adjustments to compare both sides on a net cash-tender basis.
@@ -288,7 +293,7 @@ export async function readPharmacyAnomalyFacts(
             JOIN "pharmacy_drawer_movements" m ON m."organizationId"=d."organizationId" AND m."drawerSessionId"=d."id"
             WHERE d."organizationId"=c."organizationId" AND d."branchId"=c."branchId"
               AND d."businessDate"=c."businessDate"
-              AND m."kind" IN ('OPENING_FLOAT', 'PAID_IN', 'PAID_OUT')
+              AND m."kind" IN ('OPENING_FLOAT', 'PAID_IN', 'PAID_OUT', 'REJECTED_OFFLINE_CASH')
           ) drawer
           WHERE c."branchId" IN (${branches}) AND c."isFinal"=true
             AND c."businessDate">=${window.from} AND c."businessDate"<${window.to}
@@ -311,7 +316,7 @@ export async function readPharmacyAnomalyFacts(
       JOIN "pharmacy_manufacturing_batches" mb ON mb."organizationId"=il."organizationId" AND mb."id"=il."manufacturingBatchId"
     ) lot ON lot."organizationId"=line."organizationId" AND lot."branchId"=line."branchId" AND lot."id"=line."inventoryLotId"
     JOIN LATERAL (
-      SELECT ROUND(AVG(previous."unitCostMinor"))::int AS "trailingUnitCostMinor", COUNT(*)::int AS "comparisonReceipts"
+      SELECT ROUND(AVG(previous."unitCostMinor"))::int AS "trailingUnitCostMinor", COUNT(DISTINCT previous_gr."id")::int AS "comparisonReceipts"
       FROM "pharmacy_goods_receipt_lines" previous
       JOIN "pharmacy_goods_receipts" previous_gr ON previous_gr."organizationId"=previous."organizationId" AND previous_gr."branchId"=previous."branchId" AND previous_gr."id"=previous."goodsReceiptId"
       WHERE previous."organizationId"=line."organizationId" AND previous."branchId"=line."branchId"
@@ -625,10 +630,10 @@ export function renderAnomalyDigest(
   const visible = signals.filter((signal) => signal.status !== 'SNOOZED');
   return [
     `Anomaly review signals: ${visible.filter((signal) => signal.status !== 'STALE').length}`,
-    ...visible.map(
-      (signal) =>
-        `- ${signal.kind.replaceAll('_', ' ').toLowerCase()} [${signal.severity.toLowerCase()}${signal.status === 'STALE' ? ', unusable' : ''}]: ${signal.explanation}`
-    ),
+    ...visible.map((signal) => {
+      const explanation = anomalyExplanation(signal.kind, signal.exactNumbers, signal.explanation);
+      return `- ${signal.kind.replaceAll('_', ' ').toLowerCase()} [${signal.severity.toLowerCase()}${signal.status === 'STALE' ? ', unusable' : ''}]: ${explanation}`;
+    }),
   ];
 }
 

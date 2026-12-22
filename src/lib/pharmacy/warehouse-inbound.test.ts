@@ -19,6 +19,7 @@ const input = {
 function fixture() {
   const line = {
     medicineId: 'medicine',
+    untracked: false,
     packLevelId: 'pack',
     batchNumber: 'B-2',
     inventoryLotId: 'lot',
@@ -156,6 +157,30 @@ describe('Warehouse put-away', () => {
     await expect(
       completeWarehousePutAway(client, scope, { ...input, ...change }, at)
     ).rejects.toThrow(reason);
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { untracked: true },
+    { batchNumber: null },
+    { printedExpiry: null },
+    { expiryPrecision: null },
+  ])('refuses missing tracking evidence even with an exact catalog ID %#', async (change) => {
+    const { client, db, task } = fixture();
+    Object.assign(task.line, change);
+    await expect(completeWarehousePutAway(client, scope, input, at)).rejects.toThrow(
+      'LABEL_LOT_MISMATCH'
+    );
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+    expect(db.pharmacyWarehousePutAway.update).not.toHaveBeenCalled();
+  });
+
+  it('requires a licensed receiving site before placing stock', async () => {
+    const { client, db } = fixture();
+    db.branchRegulatoryProfile.findFirst.mockResolvedValueOnce(null);
+    await expect(completeWarehousePutAway(client, scope, input, at)).rejects.toThrow(
+      'RECEIVING_PREMISES_NOT_LICENSED'
+    );
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
 

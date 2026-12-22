@@ -1,8 +1,10 @@
 import 'server-only';
 
+import { mayReachAllBranchesWhere } from '@/lib/pharmacy/branch-admission';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { lockReviewItem, readLineReviewRelease } from './review-release';
 import { counterBranchAssignmentDenial } from './counter-capability';
 import { RX_ON_DUTY_DECLARATION, type RxDeclaredSoloSignOff } from './rx-solo-shift';
 import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
@@ -17,7 +19,7 @@ import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
  * pharmacist still signs it from the pharmacist queue (`decideReview`), as before. The requester
  * may sign it only when all of this holds, checked again inside the write's transaction:
  *   - they may decide a review at the line's branch (`rxReviewSignerDenial`: ACTIVE, not on
- *     leave, `pharmacy:dispense`, an active assignment to it or a session ADMIN);
+ *     leave, `pharmacy:dispense`, branch reach: an assignment to it, the owner or an all-branches holder);
  *   - nobody else could sign it there: no other member `rxReviewSignerDenial` accepts there.
  *     Whether they have a PIN does not matter: a second pharmacist signs the review from the
  *     pharmacist queue without one (`decideReview`), so anyone who could do that is someone else
@@ -58,7 +60,7 @@ export type RxSelfSignScope = { organizationId: string; branchId: string; actorI
  *     permission checks admit ON_LEAVE; this legally weighted signature does not, so a pharmacist
  *     on leave neither signs nor counts as someone else who could sign;
  *   - holds `pharmacy:dispense` (deny wins);
- *   - may act at the branch: an active assignment to it, or a session ADMIN of the organization
+ *   - may act at the branch: branch reach (`branchReach`): an active assignment to it, or the owner or an all-branches holder
  *     (`counterBranchAssignmentDenial`, the counter's branch rule).
  * A suspended staff profile does not change it: that profile carries the PIN, and a review is
  * decided from the pharmacist queue without one.
@@ -141,14 +143,14 @@ export async function otherRxReviewSigners(
   scope: RxSelfSignScope,
   now = new Date()
 ): Promise<{ id: string; name: string | null }[]> {
-  // A narrowing only: everyone the rule accepts is ACTIVE and is an ADMIN or assigned here.
+  // A narrowing only: everyone the rule accepts is ACTIVE and may reach every branch or is assigned here.
   const members = await db.user.findMany({
     where: {
       organizationId: scope.organizationId,
       status: 'ACTIVE',
       id: { not: scope.actorId },
       OR: [
-        { role: 'ADMIN' },
+        mayReachAllBranchesWhere(scope.organizationId),
         {
           pharmacyBranchAssignments: {
             some: {
@@ -182,6 +184,7 @@ const MESSAGES = {
     'Only a pharmacist with the dispensing permission at this branch can sign this line.',
   CONTROLLED:
     'A controlled medicine needs an independent pharmacist’s signature. It cannot be self-signed.',
+  REFUSED: 'A refused prescription review cannot be self-signed.',
   ALREADY_SIGNED: 'This prescription line is already signed.',
   SECOND_PHARMACIST: 'Another pharmacist at this branch must sign a line you rang up.',
   STALE_DECLARATION:
@@ -248,8 +251,7 @@ export async function assertRxSelfSignAllowed(
   now = new Date()
 ): Promise<RxSelfSignContext> {
   const { organizationId, actor, reviewItemId } = input;
-  if (input.lock)
-    await db.$queryRaw`SELECT id FROM pharmacy_pharmacist_review_items WHERE "organizationId"=${organizationId} AND id=${reviewItemId} FOR UPDATE`;
+  if (input.lock) await lockReviewItem(db, organizationId, reviewItemId);
   const item = await db.pharmacyPharmacistReviewItem.findFirst({
     where: { id: reviewItemId, organizationId },
     select: { id: true, saleLineId: true, requestedByUserId: true },
@@ -271,11 +273,10 @@ export async function assertRxSelfSignAllowed(
   )
     throw new RxSelfSignError('NOT_ALLOWED');
   if (line.medicine.controlled) throw new RxSelfSignError('CONTROLLED');
-  const signed = await db.pharmacyPharmacistReviewDecision.findFirst({
-    where: { organizationId, reviewItemId, kind: 'SIGN', signedAt: { not: null } },
-    select: { id: true },
-  });
-  if (signed) throw new RxSelfSignError('ALREADY_SIGNED');
+  // DEV-1071: a refusal of this prescription line on any bill or branch holds this item too.
+  const { refusal, signature } = await readLineReviewRelease(db, { organizationId, reviewItemId });
+  if (refusal) throw new RxSelfSignError('REFUSED');
+  if (signature) throw new RxSelfSignError('ALREADY_SIGNED');
   const others = await otherRxReviewSigners(
     db,
     { organizationId, branchId: line.branchId, actorId: actor.id },

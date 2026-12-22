@@ -231,14 +231,24 @@ export async function supersededLicenceIds(
 export async function strictLicenceEvidence(
   db: ScopedDb,
   organizationId: string,
-  licences: readonly { id: string; expiresAt: Date; verifiedAt: Date | null }[]
+  licences: readonly {
+    id: string;
+    issuedAt?: Date | null;
+    expiresAt: Date;
+    verifiedAt: Date | null;
+  }[]
 ): Promise<SupplierLicenceEvidence[]> {
   const superseded = await supersededLicenceIds(
     db,
     organizationId,
     licences.map((licence) => licence.id)
   );
-  return licenceEvidence(licences, superseded);
+  // The licence's days are judged on the organisation's own wall clock.
+  const organization = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { timezone: true },
+  });
+  return licenceEvidence(licences, superseded, organization?.timezone ?? null);
 }
 
 export type SupplierComplianceSubject = {
@@ -281,7 +291,12 @@ export async function enforceSupplierCompliance(
   supplier: {
     id: string;
     authorized: boolean;
-    licences: readonly { id: string; expiresAt: Date; verifiedAt: Date | null }[];
+    licences: readonly {
+      id: string;
+      issuedAt?: Date | null;
+      expiresAt: Date;
+      verifiedAt: Date | null;
+    }[];
   },
   at: Date,
   subject: SupplierComplianceSubject,
@@ -427,13 +442,20 @@ export type SupplierCompliancePolicyChange = {
   changedAt: Date;
 };
 
+const DEFAULT_SUPPLIER_AUDIT_LIMIT = 50;
+
+function supplierAuditLimit(limit = DEFAULT_SUPPLIER_AUDIT_LIMIT) {
+  const take = Math.trunc(limit);
+  return Number.isNaN(take) ? DEFAULT_SUPPLIER_AUDIT_LIMIT : Math.min(Math.max(take, 1), 200);
+}
+
 /** The supplier-policy audit trail, newest first. The prescription rows are not read. */
 export async function readSupplierCompliancePolicyHistory(
   db: ScopedDb,
   organizationId: string,
-  limit = 50
+  limit?: number
 ): Promise<SupplierCompliancePolicyChange[]> {
-  const take = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  const take = supplierAuditLimit(limit);
   return db.$queryRaw<SupplierCompliancePolicyChange[]>(Prisma.sql`
     SELECT "id", "oldValue", "newValue", "policyVersion", "acknowledgement",
            "actorUserId", "changedAt"
@@ -462,10 +484,16 @@ export type SupplierComplianceSkipRecord = {
 export async function readSupplierComplianceSkips(
   db: ScopedDb,
   organizationId: string,
-  filter: { supplierId?: string; purchaseOrderId?: string; goodsReceiptId?: string },
-  limit = 50
+  filter: {
+    supplierId?: string;
+    purchaseOrderId?: string;
+    goodsReceiptId?: string;
+    /** When set, only evidence of orders or receipts at these branches is read. */
+    branchIds?: readonly string[];
+  },
+  limit?: number
 ): Promise<SupplierComplianceSkipRecord[]> {
-  const take = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  const take = supplierAuditLimit(limit);
   const conditions = [Prisma.sql`"organizationId" = ${organizationId}`];
   if (filter.supplierId) conditions.push(Prisma.sql`"supplierId" = ${filter.supplierId}`);
   if (filter.purchaseOrderId) {
@@ -485,6 +513,25 @@ export async function readSupplierComplianceSkips(
               FROM "pharmacy_goods_receipts" r
              WHERE r."organizationId" = ${organizationId}
                AND r."id" = ${filter.goodsReceiptId})))`);
+  }
+  if (filter.branchIds) {
+    if (filter.branchIds.length === 0) return [];
+    // Evidence names its branch only through its order or receipt; a receipt-creation row
+    // names the receipt by supplier and reference (see above).
+    conditions.push(Prisma.sql`(
+      "purchaseOrderId" IN (
+        SELECT o."id" FROM "pharmacy_purchase_orders" o
+         WHERE o."organizationId" = ${organizationId}
+           AND o."branchId" IN (${Prisma.join([...filter.branchIds])}))
+      OR "goodsReceiptId" IN (
+        SELECT r."id" FROM "pharmacy_goods_receipts" r
+         WHERE r."organizationId" = ${organizationId}
+           AND r."branchId" IN (${Prisma.join([...filter.branchIds])}))
+      OR ("goodsReceiptId" IS NULL AND "operation" = 'GOODS_RECEIPT_CREATE'
+          AND ("supplierId", "reference") IN (
+            SELECT r."supplierId", r."reference" FROM "pharmacy_goods_receipts" r
+             WHERE r."organizationId" = ${organizationId}
+               AND r."branchId" IN (${Prisma.join([...filter.branchIds])}))))`);
   }
   return db.$queryRaw<SupplierComplianceSkipRecord[]>(Prisma.sql`
     SELECT "id", "operation", "supplierId", "purchaseOrderId", "goodsReceiptId", "reference",

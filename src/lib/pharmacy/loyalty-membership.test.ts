@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./consent-writer', () => ({ lockCustomerConsent: vi.fn(async () => undefined) }));
+vi.mock('./consent-writer', async (actual) => ({
+  ...(await actual<typeof import('./consent-writer')>()),
+  lockCustomerConsent: vi.fn(async () => undefined),
+}));
 
 import { lockCustomerConsent } from './consent-writer';
 import { setLoyaltyMembership } from './loyalty-membership';
@@ -14,7 +17,11 @@ function fixture(
     loyaltyActive: true,
     displayName: 'Retail customer',
   },
-  consent: Record<string, unknown> | null = { granted: true, revokedAt: null }
+  consent: Record<string, unknown> | null = {
+    granted: true,
+    revokedAt: null,
+    recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+  }
 ) {
   return {
     $queryRaw: vi.fn(async () => [{ branchId: null }]),
@@ -22,7 +29,7 @@ function fixture(
       findFirst: vi.fn().mockResolvedValue(customer),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    patientConsent: { findFirst: vi.fn().mockResolvedValue(consent) },
+    patientConsent: { findMany: vi.fn().mockResolvedValue(consent ? [consent] : []) },
     pharmacyLoyaltyPointsEntry: {
       aggregate: vi.fn().mockResolvedValue({ _sum: { points: 140 } }),
     },
@@ -57,7 +64,7 @@ describe('DEV-764 loyalty membership', () => {
     });
     // Nothing is written to the points ledger: the balance stays exactly what it was.
     expect(db.pharmacyLoyaltyPointsEntry).not.toHaveProperty('create');
-    expect(db.patientConsent.findFirst).not.toHaveBeenCalled();
+    expect(db.patientConsent.findMany).not.toHaveBeenCalled();
   });
 
   it('re-enrols a deactivated member only with current loyalty consent', async () => {
@@ -67,7 +74,11 @@ describe('DEV-764 loyalty membership', () => {
       loyaltyActive: false,
       displayName: 'Retail customer',
     };
-    const revoked = fixture(inactive, { granted: true, revokedAt: new Date() });
+    const revoked = fixture(inactive, {
+      granted: true,
+      revokedAt: new Date(),
+      recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
     await expect(
       setLoyaltyMembership(revoked as never, scope, {
         customerId: 'customer-a',
@@ -85,7 +96,7 @@ describe('DEV-764 loyalty membership', () => {
         reason: 'Rejoined',
       })
     ).resolves.toMatchObject({ before: false, after: true, changed: true });
-    expect(db.patientConsent.findFirst).toHaveBeenCalledWith(
+    expect(db.patientConsent.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { organizationId: 'org-a', patientId: 'patient-a', purpose: 'LOYALTY' },
       })

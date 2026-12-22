@@ -126,6 +126,7 @@ describe('pharmacyPharmacistCheck.setPolicy', () => {
       userId: 'user-1',
       pin: '2468',
       action: 'pharmacy.pharmacistCheckPolicy',
+      reportSetupRequired: true,
     });
     // The policy row (and its trigger-written audit row) stores the accepted disclaimer.
     expect(f.writes).toHaveLength(1);
@@ -163,6 +164,16 @@ describe('pharmacyPharmacistCheck.setPolicy', () => {
   it('refuses a support session even for the owner', async () => {
     const f = fixture(OWNER, { support: true });
     await expect(f.caller.setPolicy(turnOff)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(f.writes).toHaveLength(0);
+  });
+
+  it('links the unenrolled owner to setup without writing the policy', async () => {
+    const f = fixture(OWNER);
+    vi.mocked(verifyOwnerExportPin).mockResolvedValueOnce('SETUP_REQUIRED');
+    await expect(f.caller.setPolicy(turnOff)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Set up your approval code first',
+    });
     expect(f.writes).toHaveLength(0);
   });
 

@@ -28,6 +28,7 @@ import {
   type AssistantContext,
   type ToolSet,
 } from '@/lib/ai/context';
+import type { AssistantReplyLocale } from './reply-locale';
 import { buildPeopleTools } from '@/lib/ai/tools/people';
 import { buildResignationsTools } from '@/lib/ai/tools/resignations';
 import { buildProjectsTools } from '@/lib/ai/tools/projects';
@@ -41,6 +42,11 @@ import { buildInsightsTools } from '@/lib/ai/tools/insights';
 import { buildPharmacyReportTools } from '@/lib/ai/tools/pharmacy-reports';
 import { buildRestaurantReportTools } from '@/lib/ai/tools/restaurant-reports';
 import { withActionLedger, type ActionLedgerContext } from '@/lib/ai/action-ledger';
+import {
+  SUPPORT_REFUSED_ASSISTANT_TOOLS,
+  SUPPORT_SESSION_REFUSED_MESSAGE,
+} from '@/lib/tenancy/support-session-rule';
+import { recordSupportSessionRefusal } from '@/server/support-session-refusal';
 
 export type { AssistantContext } from '@/lib/ai/context';
 
@@ -91,8 +97,6 @@ const CORE_TOOLS = new Set([
 
 const UNSUPPORTED_TOOL_INTENT =
   /\b(?:company )?(?:logo|branding|theme)\b|\bexport\b.{0,80}\b(?:database|csv|download)\b/i;
-const SELF_LEAVE_REQUEST =
-  /\b(?:i (?:want|need|would like|plan) to )?(?:take|book|request|submit|put in for)\b.{0,40}\b(?:leave|time off|vacation|pto)\b/i;
 const FINANCE_INTENT =
   /invoic|revenue|profit|expense|transaction|p&l|pnl|budget|\bpaid\b|owe|financ|money|billing|\bbill\b|payment|cash|margin/i;
 const PHARMACY_REPORT_INTENT =
@@ -105,10 +109,10 @@ const PHARMACY_WORK_PACK_INTENT =
 const PHARMACY_CASH_CLOSE_INTENT =
   /\b(?:cash[ -]?close|day[ -]?close|daily[ -]?close|close[ -]?variance|cash[ -]?variance|drawers?|z[ -]?reports?|voids?|voided|refunds?)\b/i;
 
-export function assistantToolChoice(hint: string, tools?: ToolSet) {
-  return SELF_LEAVE_REQUEST.test(hint) && (!tools || Object.hasOwn(tools, 'requestLeave'))
-    ? ({ type: 'tool', toolName: 'requestLeave' } as const)
-    : ('auto' as const);
+// Leave-related questions may be informational. Offer requestLeave only to
+// entitled users and keep its approval step, without forcing an action.
+export function assistantToolChoice() {
+  return 'auto' as const;
 }
 
 // Keyword → domain(s) whose FULL toolset (incl. writes) to load. Generous on
@@ -160,6 +164,23 @@ function selectDomains(hint: string): Set<Domain> {
   return picked;
 }
 
+function withReplyLocale(tool: ToolSet[string], locale?: AssistantReplyLocale): ToolSet[string] {
+  // The SDK forbids overriding descriptions on provider-defined tools.
+  if (!locale || tool.type === 'provider') return tool;
+  const suffix =
+    locale === 'ur'
+      ? ' Summarize results in Urdu script.'
+      : ' Summarize results in Latin script (English or Roman Urdu).';
+  const { description } = tool;
+  return {
+    ...tool,
+    description:
+      typeof description === 'function'
+        ? (options) => description(options) + suffix
+        : (description ?? '') + suffix,
+  };
+}
+
 /**
  * Build the toolset for one request. `opts.hint` is the recent user text used to
  * route which domains to load; omit it (or pass empty) to get the full set.
@@ -168,7 +189,12 @@ function selectDomains(hint: string): Set<Domain> {
  */
 export function buildAssistantTools(
   ctx: AssistantContext,
-  opts: { hint?: string; ledger?: ActionLedgerContext } = {}
+  opts: {
+    hint?: string;
+    locale?: AssistantReplyLocale;
+    ledger?: ActionLedgerContext;
+    req?: Request;
+  } = {}
 ): ToolSet {
   const hint = (opts.hint ?? '').trim();
   if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
@@ -196,7 +222,7 @@ export function buildAssistantTools(
   const perDomain: Record<Domain, ToolSet> = {
     insights: insightsEnabled ? buildInsightsTools(h) : {},
     people: granted('hr') ? buildPeopleTools(h) : {},
-    resignations: granted('hr') ? buildResignationsTools(h) : {},
+    resignations: granted('hr') ? buildResignationsTools(h, opts.req) : {},
     projects: agency && granted('projects') ? buildProjectsTools(h) : {},
     // Tasks belong to projects in the existing catalog, not a shared task module.
     tasks: agency && granted('projects') ? buildTasksTools(h) : {},
@@ -228,6 +254,42 @@ export function buildAssistantTools(
   // WHA-1544 future hook: bind the accepted replenishment-report service here
   // under pharmacyReports only after its contract is accepted; no handler yet.
 
+  // DEV-1053: the central support-session rule. A tool that reaches a member, role or
+  // password change answers a support session with the refusal, records it, and runs
+  // nothing: no approval card, no ledger row, whatever the client's history claims.
+  if (ctx.supportSession === true) {
+    for (const set of Object.values(perDomain)) {
+      for (const name of Object.keys(set)) {
+        if (!SUPPORT_REFUSED_ASSISTANT_TOOLS.has(name)) continue;
+        set[name] = {
+          ...set[name],
+          needsApproval: false,
+          execute: async () => {
+            await recordSupportSessionRefusal({
+              actor: {
+                organizationId: ctx.organizationId,
+                user: { id: ctx.userId, name: ctx.name, email: ctx.email, role: ctx.role },
+                session: {
+                  user: {
+                    id: ctx.userId,
+                    isSupportSession: true,
+                    supportSessionId: ctx.supportOperator?.supportSessionId ?? undefined,
+                    platformUserId: ctx.supportOperator?.platformUserId ?? undefined,
+                  },
+                },
+              },
+              source: 'SYSTEM',
+              category: 'TEAM',
+              action: `assistant.${name}`,
+              metadata: { via: 'assistant' },
+            });
+            return { error: SUPPORT_SESSION_REFUSED_MESSAGE };
+          },
+        } as ToolSet[string];
+      }
+    }
+  }
+
   const selectAll = hint.length === 0;
   const domains = selectAll ? null : selectDomains(hint);
 
@@ -235,7 +297,9 @@ export function buildAssistantTools(
   for (const [domain, set] of Object.entries(perDomain) as [Domain, ToolSet][]) {
     const wholeDomain = selectAll || domains!.has(domain);
     for (const [name, t] of Object.entries(set)) {
-      if (wholeDomain || CORE_TOOLS.has(name)) tools[name] = t;
+      if (wholeDomain || CORE_TOOLS.has(name)) {
+        tools[name] = withReplyLocale(t, opts.locale);
+      }
     }
   }
 

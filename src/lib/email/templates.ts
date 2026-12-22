@@ -976,7 +976,7 @@ export function resignationSubmitted(p: {
   employeeName: string;
   reason: string;
   proposedLastDayLabel: string;
-  reviewUrl: string;
+  reviewUrl?: string;
 }): EmailContent {
   return {
     subject: `Resignation submitted · ${p.employeeName}`,
@@ -984,28 +984,25 @@ export function resignationSubmitted(p: {
       preheader: `${p.employeeName} submitted a resignation — proposed last day ${p.proposedLastDayLabel}.`,
       body: [
         eyebrow('Resignation', palette.warning),
-        heading(`${esc(p.employeeName)} has resigned`),
-        paragraph(
-          `<strong>${esc(p.employeeName)}</strong> submitted a resignation and it's awaiting your review.`,
-          { html: true }
-        ),
+        heading(`${esc(p.employeeName)} submitted a resignation`),
+        paragraph('The decision is pending.'),
         detailCard([
           { label: 'Employee', value: p.employeeName },
           { label: 'Proposed last day', value: p.proposedLastDayLabel },
         ]),
         quote(p.reason),
-        button('Review resignation', p.reviewUrl),
+        p.reviewUrl ? button('Review resignation', p.reviewUrl) : '',
       ].join(''),
     }),
     text: text([
       `Resignation submitted — ${p.employeeName}`,
       ``,
-      `${p.employeeName} submitted a resignation and it's awaiting review.`,
+      'The decision is pending.',
       `Proposed last day: ${p.proposedLastDayLabel}`,
       ``,
       `Reason: ${p.reason}`,
       ``,
-      `Review: ${p.reviewUrl}`,
+      p.reviewUrl && `Review: ${p.reviewUrl}`,
     ]),
   };
 }

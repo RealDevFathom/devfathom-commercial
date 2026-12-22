@@ -92,7 +92,12 @@ describe('POS settlement batches', () => {
 describe('#710 POS settlement statement matching', () => {
   const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner' };
   function matching(amountMinor = 1000) {
-    const line = { id: 'line', amountMinor, statementRef: 'statement', matches: [{ amountMinor: 200 }] };
+    const line = {
+      id: 'line',
+      amountMinor,
+      statementRef: 'statement',
+      matches: [{ amountMinor: 200 }],
+    };
     const batch = { id: 'batch', expectedMinor: 1000, bankMatches: [{ amountMinor: 200 }] };
     const db = {
       $queryRaw: vi.fn(),
@@ -104,21 +109,58 @@ describe('#710 POS settlement statement matching', () => {
   }
   it('counts active allocations, caps both sides and marks the batch settled without posting money', async () => {
     const { db, scoped } = matching();
-    await reconcileSettlementBankLine(scoped, scope, { statementLineId: 'line', settlementBatchId: 'batch', amountMinor: 800 });
-    expect(db.pharmacyBankReconciliation.create).toHaveBeenCalledWith({ data: { organizationId: 'org-a', statementLineId: 'line', settlementBatchId: 'batch', amountMinor: 800, matchedByUserId: 'owner' } });
-    expect(db.pharmacyBankStatementLine.update).toHaveBeenCalledWith({ where: { id: 'line' }, data: { status: 'MATCHED' } });
-    expect(db.pharmacySettlementBatch.update).toHaveBeenCalledWith({ where: { id: 'batch' }, data: expect.objectContaining({ settledMinor: 1000, settledAt: expect.any(Date) }) });
-    expect(db.pharmacySettlementBatch.findFirst).toHaveBeenCalledWith({ where: { organizationId: 'org-a', branchId: 'branch-a', id: 'batch' }, include: { bankMatches: { where: { reversedAt: null } } } });
+    await reconcileSettlementBankLine(scoped, scope, {
+      statementLineId: 'line',
+      settlementBatchId: 'batch',
+      amountMinor: 800,
+    });
+    expect(db.pharmacyBankReconciliation.create).toHaveBeenCalledWith({
+      data: {
+        organizationId: 'org-a',
+        statementLineId: 'line',
+        settlementBatchId: 'batch',
+        amountMinor: 800,
+        matchedByUserId: 'owner',
+      },
+    });
+    expect(db.pharmacyBankStatementLine.update).toHaveBeenCalledWith({
+      where: { id: 'line' },
+      data: { status: 'MATCHED' },
+    });
+    expect(db.pharmacySettlementBatch.update).toHaveBeenCalledWith({
+      where: { id: 'batch' },
+      data: expect.objectContaining({ settledMinor: 1000, settledAt: expect.any(Date) }),
+    });
+    expect(db.pharmacySettlementBatch.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-a', branchId: 'branch-a', id: 'batch' },
+      include: { bankMatches: { where: { reversedAt: null } } },
+    });
   });
-  it.each([[1000, 801], [500, 301], [-1000, 100]])('rejects over-allocation or a debit statement (%s, %s)', async (lineAmount, amountMinor) => {
+  it.each([
+    [1000, 801],
+    [500, 301],
+    [-1000, 100],
+  ])('rejects over-allocation or a debit statement (%s, %s)', async (lineAmount, amountMinor) => {
     const { db, scoped } = matching(lineAmount);
-    await expect(reconcileSettlementBankLine(scoped, scope, { statementLineId: 'line', settlementBatchId: 'batch', amountMinor })).rejects.toMatchObject({ reason: 'RECONCILIATION_MISMATCH' });
+    await expect(
+      reconcileSettlementBankLine(scoped, scope, {
+        statementLineId: 'line',
+        settlementBatchId: 'batch',
+        amountMinor,
+      })
+    ).rejects.toMatchObject({ reason: 'RECONCILIATION_MISMATCH' });
     expect(db.pharmacyBankReconciliation.create).not.toHaveBeenCalled();
   });
   it('refuses a missing or inaccessible branch target', async () => {
     const { db, scoped } = matching();
     db.pharmacySettlementBatch.findFirst.mockResolvedValue(null);
-    await expect(reconcileSettlementBankLine(scoped, scope, { statementLineId: 'line', settlementBatchId: 'batch', amountMinor: 100 })).rejects.toMatchObject({ reason: 'NOT_FOUND' });
+    await expect(
+      reconcileSettlementBankLine(scoped, scope, {
+        statementLineId: 'line',
+        settlementBatchId: 'batch',
+        amountMinor: 100,
+      })
+    ).rejects.toMatchObject({ reason: 'NOT_FOUND' });
     expect(db.pharmacyBankReconciliation.create).not.toHaveBeenCalled();
   });
 });
@@ -179,6 +221,7 @@ describe('common org+branch ledger lock (CEO-JVCORE-20261025)', () => {
           return null;
         }),
       },
+      pharmacyProviderRefundAttempt: { count: vi.fn().mockResolvedValue(0) },
     };
     return { db, calls };
   }

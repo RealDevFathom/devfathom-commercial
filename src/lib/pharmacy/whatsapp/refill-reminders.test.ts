@@ -44,6 +44,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       count: async () => store.logs.length,
       createManyAndReturn: async ({ data }: { data: Array<Omit<LogRow, 'id'>> }) => {
         const row = data[0]!;
@@ -207,6 +213,21 @@ describe('processDueWhatsAppRefillReminders', () => {
     expect(result).toMatchObject({ scanned: 1, sent: 0, skippedNoConsent: 1 });
     expect(provider.calls).toEqual([]);
     expect(store.logs).toEqual([]);
+  });
+
+  it('counts a reminder another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.captures = [capture('capture-1')];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppRefillReminders({ now: NOW, config, provider });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
 
   it('reads the send window in UTC for a stored zone Intl refuses, instead of failing the run', async () => {

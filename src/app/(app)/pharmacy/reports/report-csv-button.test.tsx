@@ -10,11 +10,15 @@ describe('report CSV export', () => {
         { label: 'Sales', figure: '£1,200.00' },
         { label: 'Odd "one"', figure: '=SUM(A1)' },
       ],
-      { From: '2026-11-01' },
+      { From: '2026-11-01' }
     );
     expect(csv).toBe(
-      '"From","2026-11-01"\r\n"Metric","Value"\r\n"Sales","£1,200.00"\r\n"Odd ""one""","\'=SUM(A1)"\r\n',
+      '"From","2026-11-01"\r\n"Metric","Value"\r\n"Sales","£1,200.00"\r\n"Odd ""one""","\'=SUM(A1)"\r\n'
     );
+  });
+
+  it('neutralises a formula after invisible formatting in a selected filter', () => {
+    expect(buildReportCsv([], { Supplier: '\u200b -1+1' })).toContain('"Supplier","\'\u200b -1+1"');
   });
 
   it('downloads the file when clicked', () => {

@@ -164,7 +164,7 @@ describe('supplier-credit Reports preparation', () => {
       )
     ).toHaveValue('branch-1');
     expect(screen.getByLabelText('From')).toHaveValue(filters.from);
-    expect(screen.getByLabelText('To')).toHaveValue(filters.to);
+    expect(screen.getByLabelText('To (included)')).toHaveValue(filters.to);
     expect(screen.getByRole('button', { name: 'Prepare draft' }).closest('form')).toHaveAttribute(
       'method',
       'get'
@@ -377,7 +377,7 @@ describe('supplier-credit Reports preparation', () => {
     expect(
       screen.getAllByText('Incomplete coverage: more source records are available.')
     ).toHaveLength(2);
-    expect(screen.getAllByText(/Observed: 2026-09-12T07:00:00.000Z/)).toHaveLength(2);
+    expect(screen.getAllByText(/Observed: 12 Sept 2026, 07:00\./)).toHaveLength(2);
     const next = new URL(
       screen.getByRole('link', { name: 'Next returns page' }).getAttribute('href')!,
       'https://example.test'
@@ -467,6 +467,7 @@ describe('supplier-credit Reports preparation', () => {
           findFirst: assignmentRead,
           findMany: vi.fn().mockResolvedValue([{ branchId: scope.branchId }]),
         },
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
         pharmacyPurchaseReturn: { findMany: returnsRead },
         pharmacySupplierCredit: { findMany: creditsRead },
       },

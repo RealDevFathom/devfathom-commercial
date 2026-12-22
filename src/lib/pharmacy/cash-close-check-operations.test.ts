@@ -321,7 +321,7 @@ describe('readPharmacyCashCloseCheck (#728)', () => {
     expect(check.narrative).toContain('1 voids (USD 10.01)');
   });
 
-  it('DEV-977B: counts only the value a bill-line change took off, never the whole old line', async () => {
+  it('line changes and removals are not voided sales: only the whole-bill void counts', async () => {
     const { db, scoped } = fixture();
     const oldLine = { quantity: 10, unitPriceMinor: 1_000, grossMinor: 10_000, discountMinor: 0 };
     db.pharmacySaleEvent.findMany.mockResolvedValue([
@@ -358,8 +358,28 @@ describe('readPharmacyCashCloseCheck (#728)', () => {
     expect(db.pharmacySaleEvent.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ select: expect.objectContaining({ payload: true }) })
     );
-    expect(check.totals.voidCount).toBe(3);
-    expect(check.totals.voidValueMinor).toBe(1_000 + 10_000 + 10_000);
+    expect(check.totals.voidCount).toBe(1);
+    expect(check.totals.voidValueMinor).toBe(10_000);
+  });
+
+  it('a day with only line edits raises no void finding', async () => {
+    const { db, scoped } = fixture();
+    const oldLine = { quantity: 10, unitPriceMinor: 1_000, grossMinor: 10_000, discountMinor: 0 };
+    db.pharmacyRefund.findMany.mockResolvedValue([]);
+    db.pharmacySaleEvent.findMany.mockResolvedValue(
+      Array.from({ length: 12 }, (_, index) => ({
+        id: `event_${index}`,
+        saleId: `record_${index}`,
+        actorId: 'user_1',
+        occurredAt: new Date('2026-10-30T05:00:00Z'),
+        payload: { cause: index % 2 ? 'LINE_REMOVED' : 'LINE_CHANGED', voidedMinor: 1_000 },
+        sale: { lines: [oldLine] },
+      }))
+    );
+    const check = await readPharmacyCashCloseCheck(scoped, scope, businessDate);
+    expect(check.totals.voidCount).toBe(0);
+    expect(check.findings.some((finding) => finding.kind === 'VOID_VOLUME')).toBe(false);
+    expect(check.findings.some((finding) => finding.kind === 'ACTOR_CONCENTRATION')).toBe(false);
   });
 
   it('skips the return lookup when nothing was refunded', async () => {

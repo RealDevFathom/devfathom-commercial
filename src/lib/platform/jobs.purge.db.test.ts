@@ -30,12 +30,8 @@
  * DATABASE_URL). Without it the suite reports itself skipped rather than passing
  * vacuously.
  *
- * DELIBERATELY DOES NOT CALL `assertRlsEnforcingRole` (#39): nothing asserted
- * here is DECIDED BY row-level security. The purge worker runs through
- * `withPlatformDb`, which sets `app.is_platform_admin` on purpose, every
- * organization id is unique per run, and every assertion filters by
- * organizationId — so a wider-visibility role cannot reach the asserted rows and
- * the suite is valid on a superuser TEST_DATABASE_URL too.
+ * The shop cleanup depends on forced tenant-only RLS. A privileged role
+ * would make the generic platform delete look sufficient.
  */
 import { createHmac, randomBytes } from 'node:crypto';
 
@@ -43,6 +39,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PrismaClient } from '@/generated/prisma/client';
+import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
@@ -198,12 +195,20 @@ const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
 describeIfDatabase('tenant purge, against PostgreSQL', () => {
   beforeAll(async () => {
-    ({ withPlatformDb, withTenantDb } = await import('@/lib/tenancy/scoped-db'));
+    const scoped = await import('@/lib/tenancy/scoped-db');
+    ({ withPlatformDb, withTenantDb } = scoped);
+    await assertRlsEnforcingRole(withPlatformDb);
     ({ processPlatformJobs } = await import('./jobs'));
 
     await withPlatformDb(async (db) => {
-      await seedTenant(db, PURGED_ORG, 'PURGING');
+      await seedTenant(db, PURGED_ORG, 'TERMINATED');
       await seedTenant(db, LIVE_ORG, 'ACTIVE');
+      for (const organizationId of [PURGED_ORG, LIVE_ORG]) {
+        await scoped.withOrganizationDefaults(db, organizationId, (tenant) =>
+          tenant.pharmacyShop.create({ data: { organizationId } })
+        );
+      }
+      await db.organization.update({ where: { id: PURGED_ORG }, data: { status: 'PURGING' } });
       const patient = await db.pharmacyPatient.create({
         data: { organizationId: PURGED_ORG, displayName: 'Private patient name' },
       });
@@ -279,6 +284,12 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
         JOB_ID
       );
     });
+    for (const org of [PURGED_ORG, LIVE_ORG]) {
+      await withTenantDb(org, async (db) => {
+        const { prepareWahaSession } = await import('@/lib/pharmacy/whatsapp/waha-session');
+        await prepareWahaSession(db, org, randomBytes(32).toString('hex'));
+      });
+    }
   }, 60_000);
 
   it('purges a pharmacy tenant that has confirmed an onboarding step', async () => {
@@ -338,6 +349,24 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       customers: none,
       patients: none,
     });
+
+    for (const [org, count] of [
+      [PURGED_ORG, 0],
+      [LIVE_ORG, 1],
+    ] as const) {
+      const [actual] = await withTenantDb(
+        org,
+        (db) =>
+          db.$queryRaw<
+            { count: number }[]
+          >`SELECT count(*)::int AS count FROM pharmacy_waha_sessions WHERE "organizationId"=${org}`
+      );
+      expect(actual.count).toBe(count);
+      const shops = await withTenantDb(org, (db) =>
+        db.pharmacyShop.count({ where: { organizationId: org } })
+      );
+      expect(shops).toBe(count);
+    }
 
     const organizationFingerprint = createHmac(
       'sha256',

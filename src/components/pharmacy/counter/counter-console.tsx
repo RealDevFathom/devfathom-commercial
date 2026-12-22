@@ -1,15 +1,15 @@
 'use client';
 
+import { normalizeMedicineText } from '@/lib/pharmacy/medicine';
 import { browserUuid } from '@/lib/browser-uuid';
-import {
-  enrolledCounterDeviceId,
-  subscribeCounterEnrolment,
-} from '@/lib/pharmacy/counter-device-store';
-import { CounterCatalogueCache } from '@/lib/pharmacy/counter-catalogue-cache';
+import { CounterCatalogueCache, withoutLotQuote } from '@/lib/pharmacy/counter-catalogue-cache';
+import { counterDeviceId, useCounterDeviceId } from './use-counter-device-id';
 
 import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,12 +30,14 @@ import {
   Star,
   UserRound,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { signIn, useSession } from 'next-auth/react';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { isModuleGranted } from '@/lib/module-catalog';
 import {
+  clearAcceptedLegacyCard,
   clearTenderAttempt,
   freshTenderKey,
   persistTenderAttempt,
@@ -53,6 +55,7 @@ import {
   type CounterLineChange,
   type CounterLotOverrideValue,
 } from './counter-cart';
+import { CounterBranchUnitSetting } from './counter-branch-unit-setting';
 import { CounterChangeDue } from './counter-change-due';
 import { CounterKeymapLegend } from './counter-keymap-legend';
 import { CounterActionBar, CounterFrame, CounterFrameContent } from './counter-frame';
@@ -69,7 +72,13 @@ import {
   type CounterApprovalCopy,
 } from './counter-approval-copy';
 import { useApprovalSecretKind } from '@/components/pharmacy/own-approval-copy';
-import type { CounterApprovalPin } from '@/lib/pharmacy/counter-line-approval';
+import {
+  CounterSessionContext,
+  matchingProfiles,
+  submitDialogApproval,
+  type ApprovalEntry,
+  type ApprovalMatches,
+} from './counter-approval-entry';
 import { CounterVoidDialog } from './counter-void-dialog';
 import type { SaleVoidReason } from '@/lib/pharmacy/sale-void-reasons';
 import { readActiveBill, rememberActiveBill, type ActiveBillScope } from './active-bill-storage';
@@ -81,6 +90,8 @@ import {
 } from './counter-receipt-view';
 import { CounterCardTerminalPanel } from './counter-card-terminal-panel';
 import { CounterKhataPaymentPanel } from './counter-khata-payment-panel';
+import { CounterPackCheck } from './counter-pack-check';
+import { CounterDemandSheet } from './counter-demand-sheet';
 import { CounterReturnPanel } from './counter-return-panel';
 import { CounterControlledAuthorization, CounterRxPanel } from './counter-rx-panel';
 import { CounterRxSelfSign } from './counter-rx-self-sign';
@@ -101,10 +112,11 @@ import {
   type CounterTenderType,
   type CounterTenderResult,
   type CounterTenderBillState,
+  type KhataCustomer,
   type KhataSignupInput,
 } from './counter-tender-panel';
 import type { CounterTenderDiscardInput } from './counter-tender-discard';
-import { CounterUnitToggle } from './counter-unit-toggle';
+import { counterShortage, CounterUnitToggle } from './counter-unit-toggle';
 import { CounterUpsellSuggestions } from './counter-upsell-suggestions';
 import { useBrowserOnline } from './use-browser-online';
 import { useHorizontalOverflow } from './use-horizontal-overflow';
@@ -135,6 +147,7 @@ import {
 } from './counter-sheet';
 import type { CounterCart, CounterCartLine, CounterSearchRow } from '@/lib/pharmacy/counter';
 import { counterLabelScanDecision } from '@/lib/pharmacy/counter-label-scan';
+import { parseShelfLabelCode } from '@/lib/pharmacy/shelf-label-code';
 import {
   counterMedicineDisplayName,
   counterMedicineGenericName,
@@ -155,8 +168,9 @@ import {
 } from '@/lib/pharmacy/counter-keymap';
 import {
   COUNTER_DISCOUNT_APPROVAL_REQUIRED,
+  isCounterApprovalMessage,
+  COUNTER_FEFO_APPROVAL_REQUIRED,
   COUNTER_DISCOUNT_NOTICES,
-  COUNTER_ERROR_MESSAGES,
   counterBillMovedOn,
   counterErrorMessage,
   counterDrawerErrorMessage,
@@ -181,10 +195,9 @@ import { CounterSignOut } from './counter-sign-out';
 import { refreshCounterQueries } from '@/lib/pharmacy/counter-query-refresh';
 import {
   counterUnitNoun,
+  preferredSaleUnitOption,
   plural,
   looseSaleUnitOption,
-  onHandInSaleUnitLabel,
-  preferredSaleUnitOption,
   previewSaleLine,
   type SaleUnitKind,
   type SaleUnitOption,
@@ -219,6 +232,7 @@ import {
   type PharmacyDayClock,
 } from '@/lib/pharmacy/business-day';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
 
 type Notice = {
@@ -226,7 +240,6 @@ type Notice = {
   message: string;
   /** DEV-910: stays on screen until the cashier dismisses it. */
   persistent?: boolean;
-  inventoryBranchId?: string;
   printReceiptSaleId?: string;
   /** DEV-860: a sale refused for a setup gap carries its fix link or whom to ask. */
   setup?: CounterSetupAdvice;
@@ -240,54 +253,21 @@ type ReceiptIntent = {
   printReservation?: CounterBrowserPrintReservation;
 };
 
-/**
- * A stable per-browser identifier for the drawer session and the counter label.
- *
- * The counter is a workspace page rather than an enrolled terminal, so there is
- * no device record to borrow. Receipt numbers come from one sequence per branch
- * (DEV-637), so this id never decides a number; it must still survive a reload so
- * the drawer session and the counter printed on the receipt stay the same.
- *
- * Read on demand rather than held in state: `localStorage` does not exist
- * during the server render, and mirroring it into React state would only add a
- * cascading render to reach the same value.
- */
-function counterDeviceId(scope?: { organizationId: string; branchId: string }): string {
-  // DEV-957: once this computer is enrolled as a counter of this branch, its
-  // drawer, receipt runway and offline document all use the enrolled device id.
-  // An unenrolled browser (or another branch) keeps the per-browser id below.
-  const enrolled = scope ? enrolledCounterDeviceId(scope) : null;
-  if (enrolled) return enrolled;
-  const key = 'devfathom.pharmacy.counter.device';
-  const existing = window.localStorage.getItem(key);
-  if (existing) return existing;
-  const created = `counter-${browserUuid()}`;
-  window.localStorage.setItem(key, created);
-  return created;
+type RetainedReceipt = { branchId: string; receipt: CounterReceipt };
+
+function sameReceipt(
+  saved: RetainedReceipt | null | undefined,
+  branchId: string,
+  receipt: Pick<CounterReceipt, 'saleId' | 'receiptNumber'>
+): saved is RetainedReceipt {
+  return (
+    saved?.branchId === branchId &&
+    saved.receipt.saleId === receipt.saleId &&
+    saved.receipt.receiptNumber === receipt.receiptNumber
+  );
 }
 
 const subscribeToNothing = () => () => {};
-/** `null` when storage is unavailable: the tender path reports that case itself. */
-function readCounterDeviceId(scope?: { organizationId: string; branchId: string }): string | null {
-  try {
-    return counterDeviceId(scope);
-  } catch {
-    return null;
-  }
-}
-/**
- * The device id as render-time state: `null` on the server render (there is no
- * storage), the stable browser id on the client. Lets the drawer status query
- * key on the device without a setState-in-effect round trip.
- */
-function useCounterDeviceId(scope: { organizationId: string; branchId: string }): string | null {
-  const { organizationId, branchId } = scope;
-  const read = useCallback(
-    () => readCounterDeviceId({ organizationId, branchId }),
-    [organizationId, branchId]
-  );
-  return useSyncExternalStore(subscribeCounterEnrolment, read, () => null);
-}
 const hydratedOnClient = () => true;
 const notHydratedOnServer = () => false;
 /** `false` on the server render and during hydration, `true` once on the client. */
@@ -301,6 +281,27 @@ function useHydrated(): boolean {
  * day the day close opens on, whatever zone this device is set to. A missing or refused
  * zone reads as UTC, as the close does.
  */
+/** QA 07.03: ledger kinds in shop words; anything new falls back to plain sentence case. */
+const LEDGER_KIND_LABEL: Record<string, string> = {
+  CHARGE: 'Khata sale',
+  PAYMENT: 'Khata payment',
+  DISHONOURED_CHEQUE: 'Cheque bounced',
+  EARN: 'Points earned',
+  KHATA_EARN: 'Points earned on khata',
+  EARN_REVERSAL: 'Points taken back',
+  REDEEM: 'Points used',
+  REFUND: 'Points returned',
+  ADJUSTMENT: 'Points corrected',
+  EXPIRY: 'Points expired',
+  REDEMPTION_RELEASE: 'Points returned',
+};
+function ledgerKindLabel(kind: string): string {
+  const known = LEDGER_KIND_LABEL[kind];
+  if (known) return known;
+  const words = kind.replace(/_/g, ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function businessDate(clock: PharmacyDayClock): Date {
   return pharmacyBusinessDate(clock);
 }
@@ -311,6 +312,11 @@ function businessDate(clock: PharmacyDayClock): Date {
  * console's client-side dependencies.
  */
 const messageFrom = counterErrorMessage;
+
+function customerLinkFields({ patientId, displayName, phone }: KhataCustomer) {
+  const phoneLast4 = phone?.replace(/\D/g, '').slice(-4);
+  return { patientId, displayName, ...(phoneLast4?.length === 4 ? { phoneLast4 } : {}) };
+}
 
 function hasValidBill(
   cart: CounterCart | null | undefined,
@@ -325,6 +331,42 @@ function hasValidBill(
     cart.totals.tenderedMinor >= 0 &&
     cart.totals.tenderedMinor <= cart.totals.netMinor
   );
+}
+
+function counterAddOption(row: CounterSearchRow, kind: SaleUnitKind, explicit = false) {
+  const sellable = row.saleUnits.filter((option) => !option.notSellableReason);
+  const requested =
+    kind === 'UNIT'
+      ? looseSaleUnitOption(sellable)
+      : sellable.find((option) => option.kind === kind);
+  if (counterUnitNoun(row.dosageForm) === 'unit')
+    return explicit && requested ? requested : preferredSaleUnitOption(sellable, row.dosageForm);
+  return (
+    requested ??
+    sellable.reduce<SaleUnitOption | null>(
+      (smallest, option) =>
+        !smallest || option.canonicalUnitsPerSaleUnit < smallest.canonicalUnitsPerSaleUnit
+          ? option
+          : smallest,
+      null
+    )
+  );
+}
+
+function billContents(cart: CounterCart) {
+  return JSON.stringify([
+    cart.status,
+    cart.totals,
+    cart.lines.map((line) => [
+      line.saleLineId,
+      line.quantity,
+      line.saleUnit,
+      line.canonicalUnits,
+      line.unitPriceMinor,
+      line.discountMinor,
+      line.lineTotalMinor,
+    ]),
+  ]);
 }
 
 /**
@@ -464,12 +506,16 @@ const LINE_CHANGE_NEEDS_CONNECTION =
 /** DEV-977B (Counter v2, B6): a search running this long shows its slow state. */
 export const COUNTER_SLOW_SEARCH_MS = 1500;
 
+function looksLikeGs1(text: string) {
+  return text.startsWith(']d2') || text.startsWith('(01)');
+}
+
 /**
  * A barcode (six or more digits) or a GS1 payload: input a scanner sends as one
  * burst ending in Enter. It is resolved on Enter, never searched per keystroke.
  */
 export function looksLikeScannedCode(text: string): boolean {
-  return /^\d{6,}$/.test(text) || text.startsWith(']d2') || text.startsWith('(01)');
+  return /^\d{6,}$/.test(text) || looksLikeGs1(text);
 }
 
 /**
@@ -487,7 +533,11 @@ export function looksLikeScanPrefix(text: string): boolean {
 const UNKNOWN_TENDER_MESSAGE =
   'Payment outcome is unknown. The original attempt is saved in this browser. Check payment outcome before taking more money. Refreshing the bill will not retry the payment.';
 
-type ConsoleProps = { initialSaleId?: string | null; initialBranchId?: string };
+type ConsoleProps = {
+  initialSaleId?: string | null;
+  initialBranchId?: string;
+  initialKhataAccountId?: string;
+};
 
 /** DEV-977: a key named beside the control it drives (Counter v2 keycap). */
 const KEYCAP_CLASS =
@@ -506,11 +556,103 @@ function counterSelectionPreview(
       printedMrpMinor: row.printedMrpMinor,
       unitsPerPack: row.unitsPerPack,
       roundingIncrementMinor: row.roundingIncrementMinor,
-      availableUnits: row.onHandUnits,
+      availableUnits: saleUnitAvailableUnits(row, option),
     });
   } catch {
     return null;
   }
+}
+
+function saleUnitCount(
+  row: Pick<CounterSearchRow, 'saleableUnits'>,
+  option: Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit'>
+) {
+  return row.saleableUnits.find(
+    (unit) =>
+      unit.kind === option.kind &&
+      unit.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit
+  );
+}
+
+type StagedCounterRow = CounterSearchRow & { releasedSticker?: true };
+
+// The server matches the sticker's pack and presentation against ordinary FEFO. A missing
+// count cannot fall back to branch stock, which may include incompatible packs.
+function releaseShelfLabel(
+  row: CounterSearchRow,
+  selected: SaleUnitKind | null
+): StagedCounterRow | null {
+  const stock = row.medicineOnHandUnits;
+  if (stock === undefined || !Number.isSafeInteger(stock) || stock < 0) return null;
+
+  const saleableUnits: CounterSearchRow['saleableUnits'] = [];
+  const saleUnits = row.saleUnits.map((option) => {
+    const [count, duplicate] = row.saleableUnits.filter((unit) => unit.kind === option.kind);
+    const wholeUnits = count?.unpinnedWholeUnits;
+    const size = option.canonicalUnitsPerSaleUnit;
+    if (
+      !option.notSellableReason &&
+      row.saleUnits.filter((unit) => unit.kind === option.kind).length === 1 &&
+      count &&
+      !duplicate &&
+      count.levelLabel === option.levelLabel &&
+      count.canonicalUnitsPerSaleUnit === size &&
+      Number.isSafeInteger(size) &&
+      size > 0 &&
+      wholeUnits !== undefined &&
+      Number.isSafeInteger(wholeUnits) &&
+      wholeUnits >= 0 &&
+      wholeUnits * size <= stock
+    ) {
+      saleableUnits.push({ ...count, wholeUnits, pricedLotWholeUnits: 0 });
+      return option;
+    }
+    return { ...option, notSellableReason: 'Search by medicine name to check this size.' };
+  });
+  if (!saleUnits.some((unit) => unit.kind === selected && !unit.notSellableReason)) return null;
+
+  // The preview still needs the pack inputs for arithmetic. No rate from this sticker
+  // covers the new selection, even when a single batch has enough stock.
+  return {
+    ...row,
+    releasedSticker: true,
+    labelLot: null,
+    onHandUnits: stock,
+    saleableUnits,
+    saleUnits,
+    batchNumber: null,
+    nearestSafeExpiry: null,
+    storage: { coldChain: row.storage.coldChain, locationCode: null, locationKind: null },
+  };
+}
+
+// The row quotes the first batch or the pinned sticker, never an arbitrary override.
+function pricedLotCovers(
+  row: CounterSearchRow,
+  option: SaleUnitOption,
+  quantity: number,
+  overrideLotId?: string | null
+) {
+  if (overrideLotId && overrideLotId !== row.labelLot?.inventoryLotId) return false;
+  const unit = saleUnitCount(row, option);
+  const covered = unit?.pricedLotWholeUnits ?? 0;
+  return Number.isSafeInteger(covered) && covered >= quantity && covered <= (unit?.wholeUnits ?? 0);
+}
+
+const PERCENTAGE_NEEDS_PRICE =
+  'The price depends on the batches used. Remove the percentage discount or choose a fixed amount.';
+
+/**
+ * T3e review 3: the units the server will sell of this unit, counted from the lots it may
+ * take them from (`wholeUnits`, `saleLineLotFits`), so a mis-sized lot's stock is never
+ * shown as loose units. A unit the row does not count falls back to its on-hand units.
+ */
+export function saleUnitAvailableUnits(
+  row: Pick<CounterSearchRow, 'onHandUnits' | 'saleableUnits'>,
+  option: Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit'>
+): number {
+  const counted = saleUnitCount(row, option);
+  return counted ? counted.wholeUnits * counted.canonicalUnitsPerSaleUnit : row.onHandUnits;
 }
 
 /**
@@ -689,6 +831,24 @@ function isRetryablePrintAuditError(error: unknown): boolean {
   );
 }
 
+// Never scroll the whole counter. Only top-level results are stops for the arrow keys,
+// even if a nested alternative repeats the highlighted medicine.
+function revealHighlightedResult(list: HTMLDivElement) {
+  const row = list.querySelector(
+    '[data-counter-result-rows] > ul > li > div > button[aria-pressed="true"]'
+  );
+  const heading = list.querySelector('[data-counter-results-heading]');
+  if (!row || !heading) return;
+  const top = heading.getBoundingClientRect().bottom;
+  const bottom = list.getBoundingClientRect().top + list.clientTop + list.clientHeight;
+  const bounds = row.getBoundingClientRect();
+  if (bounds.top < top || bounds.height > bottom - top) {
+    list.scrollTop += Math.floor(bounds.top - top);
+  } else if (bounds.bottom > bottom) {
+    list.scrollTop += Math.ceil(bounds.bottom - bottom);
+  }
+}
+
 /**
  * PH-POS counter — POS-01, POS-02, POS-08 and POS-09 in one keyboard-first
  * surface.
@@ -701,6 +861,7 @@ function isRetryablePrintAuditError(error: unknown): boolean {
 function ScopedPharmacyCounterConsole({
   initialSaleId = null,
   initialBranchId = '',
+  initialKhataAccountId,
   organizationId,
   accountId,
   evidenceAuthorized = false,
@@ -735,25 +896,35 @@ function ScopedPharmacyCounterConsole({
   const [cardScanResets, setCardScanResets] = useState(0);
   // DEV-575: complete scans entered while a line is saving, added in order afterwards.
   const [scanQueue, setScanQueue] = useState<{ code: string; branchId: string }[]>([]);
+  const [packScanBranch, setPackScanBranch] = useState<string | null>(null);
   const [drainingScan, setDrainingScan] = useState(false);
   const [scanSettles, setScanSettles] = useState(0);
   const drainedScan = useRef<string | null>(null);
   const lastAddOutcome = useRef<'added' | 'pending'>('added');
   const lineAttempts = useRef(new Map<string, string>());
   const scannerInFlight = useRef<{ text: string; branchId: string; revision: number } | null>(null);
-  const packApprovalResolver = useRef<((approval: CounterApprovalPin | null) => void) | null>(null);
+  const packApprovalResolver = useRef<((approval: ApprovalEntry | null) => void) | null>(null);
   // DEV-929: the same dialog approves a manual discount; `discount` describes it.
   const [packApproval, setPackApproval] = useState<{
     medicineName: string;
     discount?: string;
+    pharmacist?: boolean;
+    matches?: ApprovalMatches;
   } | null>(null);
-  const finishPackApproval = useCallback((approval: CounterApprovalPin | null) => {
+  const finishPackApproval = useCallback((approval: ApprovalEntry | null) => {
     const resolve = packApprovalResolver.current;
     packApprovalResolver.current = null;
     setPackApproval(null);
     resolve?.(approval);
   }, []);
-  const [activeRow, setActiveRow] = useState<CounterSearchRow | null>(null);
+  const [activeRow, setActiveRow] = useState<StagedCounterRow | null>(null);
+  const retireQuote = useCallback((medicineId: string) => {
+    setActiveRow((row) => {
+      if (row?.medicineId !== medicineId) return row;
+      // Both sticker and released counts belong to the original stock snapshot.
+      return row.labelLot || row.releasedSticker ? null : withoutLotQuote(row);
+    });
+  }, []);
   const [saleUnit, setSaleUnit] = useState<SaleUnitKind | null>(null);
   const [quantityText, setQuantityText] = useState('1');
   const [lotOverride, setLotOverride] = useState<CounterLotOverrideValue | null>(null);
@@ -784,6 +955,7 @@ function ScopedPharmacyCounterConsole({
       : null;
   const controlledAuthorisable = controlledBlock === null;
   // DEV-961, DEV-977 phase 3: the Authorise sheet's wording follows the approvals setting.
+  const approvalMode = useContext(ApprovalSecretKindContext);
   const approvalCopy = useCounterApprovalCopy();
   // DEV-35: the same ABAC read the rail uses decides whether the Rx substitute
   // hand-off links to the substitution workspace (dispense or Pharmacy Safety).
@@ -809,6 +981,13 @@ function ScopedPharmacyCounterConsole({
     dispensingLicensed &&
     railAccess.data?.userId === accountId &&
     (railAccess.data?.capabilities ?? []).includes('pharmacy:dispense');
+  // DEV-958: closing a shift needs `pharmacy:shift-close`. Read from the same access query, so
+  // the Close shift button says why it is off before anyone fills in a count. Until the read
+  // answers (or if it fails) the button stays on and the server decides.
+  const canCloseShift =
+    railAccess.data?.userId === accountId
+      ? railAccess.data.capabilities.includes('pharmacy:shift-close')
+      : true;
   const [patientId, setPatientId] = useState<string | null>(null);
   const [patientAddressDraft, setPatientAddressDraft] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState<string | null>(null);
@@ -832,10 +1011,7 @@ function ScopedPharmacyCounterConsole({
   // Keep the receipt the cashier is reviewing independent from query lifecycle
   // changes. A background invalidation must not replace an issued receipt with
   // a loading/error state while its drawer is open.
-  const [lastReceipt, setLastReceipt] = useState<{
-    branchId: string;
-    receipt: CounterReceipt;
-  } | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<RetainedReceipt | null>(null);
   const receiptIntent = useRef<ReceiptIntent | null>(null);
   const printInFlight = useRef(false);
   const [printPending, setPrintPending] = useState(false);
@@ -848,30 +1024,38 @@ function ScopedPharmacyCounterConsole({
   } | null>(null);
   const autoPrintRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const floatingNotice = notice?.tone === 'success' || notice?.tone === 'info';
+  // Passive confirmations can overlap the next Add target. Dismiss and setup links stay clickable.
+  const passiveNotice = floatingNotice && !notice.persistent && !notice.setup;
   useEffect(() => {
-    if (!notice || notice.persistent) return;
-    if (notice.tone !== 'success' && notice.tone !== 'info') return;
+    if (!floatingNotice || notice.persistent) return;
     const timer = window.setTimeout(() => setNotice(null), 5000);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [floatingNotice, notice]);
   const [pending, setPending] = useState<string | null>(null);
   // DEV-508: Void and Shift+F4 open a reason-and-confirm dialog; nothing is voided until confirmed.
   const [voidOpen, setVoidOpen] = useState(false);
   const online = useBrowserOnline();
+  const promptedTerms = useRef(new Map<string, Set<string>>());
   // DEV-81: the short line whose optional outcome chips are showing.
   const [lostSaleCapture, setLostSaleCapture] = useState<{
     branchId: string;
-    demandId: string;
+    demandId?: string;
+    unmatched?: boolean;
     requested: string;
   } | null>(null);
   const [tenderOutcome, setTenderOutcome] = useState<CounterTenderResult | null>(null);
   const [tenderReadRequired, setTenderReadRequired] = useState(false);
+  const autoRead = useRef<string | null>(null);
+  const [balanceFailure, setBalanceFailure] = useState<string | null>(null);
+  const [balanceAnnouncement, setBalanceAnnouncement] = useState('');
   const [refreshingTenderBill, setRefreshingTenderBill] = useState(false);
   const tenderInFlight = useRef(false);
   const [recoveryBranch, setRecoveryBranch] = useState('');
   const [storageError, setStorageError] = useState(false);
   const [attempt, setAttempt] = useState<TenderAttempt | null>(null);
   const attemptRef = useRef<TenderAttempt | null>(null);
+  const acceptedLegacyCard = useRef<TenderAttempt | null>(null);
   const [restoredAttempt, setRestoredAttempt] = useState<TenderAttempt | null>(null);
   const [checkingOutcome, setCheckingOutcome] = useState(false);
   const outcomeInFlight = useRef(false);
@@ -880,6 +1064,8 @@ function ScopedPharmacyCounterConsole({
   const discardedTenderKeys = useRef(new Set<string>());
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const resultScrollRef = useRef<HTMLDivElement>(null);
+  const phonePaymentRef = useRef<HTMLDivElement>(null);
   const quantityRef = useRef<HTMLInputElement>(null);
   const focusQuantityOnStage = useRef(false);
   // The default quantity of 1 is a proposal until the cashier has looked at it (DEV-633).
@@ -900,11 +1086,22 @@ function ScopedPharmacyCounterConsole({
   // DEV-977B (Counter v2, A6): the result the arrows are on. Moving through results no longer
   // stages a line; Enter adds the highlighted one in one step.
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  // DEV-977B: "Adds as" (F3 pack, F4 strip, F5 unit), chosen before or while searching. Null
-  // adds each medicine in its usual unit.
-  const [addUnit, setAddUnit] = useState<SaleUnitKind | null>(null);
+  const dismissResults = () => {
+    scannerRevision.current += 1;
+    setLostSaleCapture(null);
+    setResultsDismissed(true);
+    setHighlightId(null);
+    searchRef.current?.focus({ preventScroll: true });
+  };
+  // Pin the starting unit on an open bill, but only an explicit cashier choice
+  // can override the usual presentation of a non-countable medicine.
+  const [billUnit, setBillUnit] = useState<{ kind: SaleUnitKind; explicit: boolean } | null>(null);
   // DEV-977B: the sale units of medicines added from search, so their bill line can switch unit.
-  const knownSaleUnits = useRef(new Map<string, readonly SaleUnitOption[]>());
+  const knownSaleUnits = useRef<{
+    scope: string;
+    byPack: Map<string, readonly SaleUnitOption[]>;
+    byLine: Map<string, readonly SaleUnitOption[]>;
+  } | null>(null);
   // DEV-977B: retry keys for a line change or removal whose answer was lost.
   const lineChangeKeys = useRef(new Map<string, string>());
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
@@ -934,6 +1131,63 @@ function ScopedPharmacyCounterConsole({
   const [loyaltyOpen, setLoyaltyOpen] = useState(false);
   // DEV-977 phase 3: the Counter status strip is a tab stop only while it scrolls sideways.
   const [statusStripRef, statusStripScrolls] = useHorizontalOverflow<HTMLDivElement>();
+
+  const currentSaleId = useRef(saleId);
+  useEffect(() => {
+    currentSaleId.current = saleId;
+  }, [saleId]);
+  const [discountSheetOpen, setDiscountSheetOpen] = useState(false);
+  const [scanInputKey, setScanInputKey] = useState(0);
+  const clearBillPatient = useCallback(() => {
+    setPatientId(null);
+    setPatientQuery('');
+    setSubmittedPatientQuery('');
+    setPatientAddressDraft(null);
+    setControlledAuth(EMPTY_CONTROLLED_AUTH);
+  }, []);
+
+  // Opening a sale for the staged item keeps its draft. Leaving a bill must
+  // also retire lookups that could otherwise stage or add a line afterwards.
+  const discardBillDraft = useCallback(
+    (changingBranch = false) => {
+      scannerRevision.current += 1;
+      scannerInFlight.current = null;
+      drainedScan.current = null;
+      lastAddOutcome.current = 'added';
+      setScanQueue([]);
+      setDrainingScan(false);
+      setPackScanBranch(null);
+      // An ordinary name search follows the branch. Drop even a partial scan:
+      // the field normally preserves buffered digits through a post-add reset.
+      const text = searchRef.current?.value.trim() ?? '';
+      if (!changingBranch || !text || looksLikeScanPrefix(text) || looksLikeLoyaltyCardCode(text)) {
+        setQuery('');
+        setSubmittedSearch({ text: '', query: '', branchId: '' });
+        if (text) setScanInputKey((key) => key + 1);
+      }
+      setHighlightId(null);
+      setResultsDismissed(false);
+      setLostSaleCapture(null);
+      focusQuantityOnStage.current = false;
+      quantityReviewed.current = false;
+      setActiveRow(null);
+      setQuantityText('1');
+      setSaleUnit(null);
+      setBillUnit(null);
+      setLotOverride(null);
+      setPendingPack(null);
+      if (packApprovalResolver.current) finishPackApproval(null);
+      setHeldVoucher(null);
+      setHeldDiscount(null);
+      setDiscountSheetOpen(false);
+      setCardCodeText('');
+      returnToControlled.current = false;
+      setControlledOpen(false);
+      setControlledError(null);
+      clearBillPatient();
+    },
+    [clearBillPatient, finishPackApproval]
+  );
 
   // ── Data ──────────────────────────────────────────────────────────────────
 
@@ -969,6 +1223,7 @@ function ScopedPharmacyCounterConsole({
   // DEV-957: an enrolled counter of this branch keeps its last verified price
   // list for offline price check; an unenrolled browser stays online-only.
   const offlineMode = useCounterOffline({ organizationId, branchId, online });
+  const connectionOnline = online && !offlineMode.serverUnreachable;
   const heldVoucher = voucherHold?.branchId === branchId ? voucherHold : null;
   const heldDiscount = discountHold?.branchId === branchId ? discountHold : null;
   const branchAuthorized =
@@ -1036,14 +1291,26 @@ function ScopedPharmacyCounterConsole({
     () => utils.client.pharmacySales.discountApprovers.query({ branchId }),
     [branchId, utils]
   );
-  // DEV-956: the whole-bill discount is approved in the same dialog as an item discount.
-  const requestBillDiscountApproval = useCallback(
-    (discount: string) =>
-      new Promise<CounterApprovalPin | null>((resolve) => {
+  const loadFefoApprovers = useCallback(
+    () => utils.client.pharmacySales.fefoOverrideApprovers.query({ branchId }),
+    [branchId, utils]
+  );
+  const requestLineApproval = useCallback(
+    (
+      details: { medicineName: string; discount?: string; pharmacist?: boolean },
+      matches?: ApprovalMatches
+    ) =>
+      new Promise<ApprovalEntry | null>((resolve) => {
+        packApprovalResolver.current?.(null);
         packApprovalResolver.current = resolve;
-        setPackApproval({ medicineName: 'Whole bill', discount });
+        setPackApproval({ ...details, matches });
       }),
     []
+  );
+  const requestBillDiscountApproval = useCallback(
+    (discount: string, matches?: ApprovalMatches) =>
+      requestLineApproval({ medicineName: 'Whole bill', discount }, matches),
+    [requestLineApproval]
   );
 
   const discardReceiptIntent = useCallback(() => {
@@ -1098,8 +1365,13 @@ function ScopedPharmacyCounterConsole({
         attemptRef.current = saved.attempt;
         setAttempt(saved.attempt);
         setRestoredAttempt(saved.attempt);
+        if (
+          saved.attempt.input.branchId !== branchId ||
+          saved.attempt.input.saleId !== currentSaleId.current
+        )
+          discardBillDraft();
+        else setHeldVoucher(null);
         setSelectedBranchId(saved.attempt.input.branchId);
-        setHeldVoucher(null);
         setSaleId(saved.attempt.input.saleId);
         setTenderOutcome({ status: 'unknown', message: UNKNOWN_TENDER_MESSAGE });
         setTenderReadRequired(true);
@@ -1111,7 +1383,15 @@ function ScopedPharmacyCounterConsole({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [branchAuthorized, branchId, branches, initialBranchId, recoveryScope, selectedBranchId]);
+  }, [
+    branchAuthorized,
+    branchId,
+    branches,
+    discardBillDraft,
+    initialBranchId,
+    recoveryScope,
+    selectedBranchId,
+  ]);
 
   const keymapQuery = trpc.pharmacySales.counterKeymap.useQuery(undefined, { staleTime: 300_000 });
   const keymap =
@@ -1184,16 +1464,25 @@ function ScopedPharmacyCounterConsole({
 
   const cartQuery = trpc.pharmacySales.counterCart.useQuery(
     { branchId, saleId: saleId ?? '' },
-    { enabled: Boolean(branchId && saleId), staleTime: 30_000 }
+    { enabled: Boolean(branchId && saleId), staleTime: 30_000, retry: false }
   );
   // DEV-623: every unpaid bill in the branch, so none is stranded with its stock.
   const openBillsQuery = trpc.pharmacySales.openBills.useQuery(
     { branchId },
-    { enabled: branchAuthorized, staleTime: 15_000 }
+    {
+      enabled: branchAuthorized,
+      staleTime: 15_000,
+      // Read the list separately so the drawer status response need not wait for every bill.
+      trpc: { context: { independentSection: true } },
+    }
   );
-  const refetchOpenBills = openBillsQuery.refetch;
+  const refetchOpenBills = useCallback(async () => {
+    // A refetch can reuse the first, still pending list from before the bill changed.
+    await utils.pharmacySales.openBills.cancel({ branchId });
+    await utils.pharmacySales.openBills.invalidate({ branchId });
+  }, [branchId, utils]);
 
-  // POS-07: one OPEN drawer per counter device. The header offers "Open drawer"
+  // POS-07: one OPEN drawer per counter device. The header offers "Open cash drawer"
   // only once the server has said this device has none; while one is open it
   // shows the drawer instead, so a second open is never offered.
   const deviceId = useCounterDeviceId({ organizationId, branchId });
@@ -1240,6 +1529,62 @@ function ScopedPharmacyCounterConsole({
   // built rather than only when payment is refused. The server still refuses it.
   const dayClosed =
     branchAuthorized && !tradingDayQuery.isError && tradingDayQuery.data?.dayClosed === true;
+  const tillStep = dayClosed
+    ? 'Business day closed'
+    : drawerRequired
+      ? 'Cash drawer'
+      : shiftRequired
+        ? 'Cash shift'
+        : null;
+
+  const captureForBranch = lostSaleCapture?.branchId === branchId ? lostSaleCapture : null;
+  const resultsShown =
+    !tillStep && !resultsDismissed && (searchState !== 'idle' || !!captureForBranch);
+  // The search toolbar and fixed phone payment bar can both change height. Keep the
+  // results inside the visible part of the counter, including with the keyboard open.
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    const footer = phonePaymentRef.current;
+    const counter = list?.closest('[data-counter-console]');
+    if (!resultsShown || !list || !counter) return;
+    const viewport = window.visualViewport;
+    const fit = () => {
+      if (!counter.clientHeight) return;
+      const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+      const bar = footer?.getBoundingClientRect();
+      const bottom = Math.min(
+        visibleBottom,
+        counter.getBoundingClientRect().top + counter.clientTop + counter.clientHeight,
+        bar?.height ? bar.top : visibleBottom
+      );
+      const available = Math.floor(bottom - list.getBoundingClientRect().top);
+      list.style.setProperty('--counter-results-space', `${Math.max(0, available)}px`);
+      revealHighlightedResult(list);
+    };
+    fit();
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    resize?.observe(counter);
+    if (list.parentElement) resize?.observe(list.parentElement);
+    if (footer) resize?.observe(footer);
+    counter.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
+    viewport?.addEventListener('resize', fit);
+    viewport?.addEventListener('scroll', fit);
+    return () => {
+      resize?.disconnect();
+      counter.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
+      viewport?.removeEventListener('resize', fit);
+      viewport?.removeEventListener('scroll', fit);
+      list.style.removeProperty('--counter-results-space');
+    };
+  }, [resultsShown]);
+
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    if (resultsShown && searchState === 'ready' && list) revealHighlightedResult(list);
+  }, [resultsShown, searchState, highlightId, activeRow?.medicineId, searchQuery.data?.rows]);
+
   // DEV-860: the ready-to-sell check lists missing setup before the first scan. The
   // server answers with reason codes and whether this account may fix them.
   const saleReadiness = trpc.pharmacySales.saleReadiness.useQuery(
@@ -1254,6 +1599,8 @@ function ScopedPharmacyCounterConsole({
   const refetchSaleReadiness = saleReadiness.refetch;
   // DEV-905: a refusal for a workspace waiting on approval says so, like the panel does.
   const organizationApproval = saleReadiness.data?.approval ?? null;
+  // The same readiness answer says whether a missing profile waits on DevFathom's rule check.
+  const ruleSetProvisional = saleReadiness.data?.ruleSetProvisional === true;
   const setupNotice = useCallback(
     (error: unknown): { setup?: CounterSetupAdvice } => {
       const reason = counterSetupReason(error);
@@ -1264,10 +1611,11 @@ function ScopedPharmacyCounterConsole({
           canFixSetup,
           branchId,
           approval: organizationApproval,
+          ruleSetProvisional,
         }),
       };
     },
-    [organizationApproval, branchId, canFixSetup]
+    [organizationApproval, ruleSetProvisional, branchId, canFixSetup]
   );
   // DEV-911: the owner switched the pharmacist check at each sale off. Only an explicit OFF
   // from the server counts; unknown (loading, failed, offline before a read) means on. The
@@ -1325,6 +1673,7 @@ function ScopedPharmacyCounterConsole({
   // ── Mutations ─────────────────────────────────────────────────────────────
 
   const createSale = trpc.pharmacySales.create.useMutation();
+  const openBillKey = useRef<string | null>(null);
   const addLine = trpc.pharmacySales.addLine.useMutation();
   const changeLine = trpc.pharmacySales.changeLine.useMutation();
   const removeLine = trpc.pharmacySales.removeLine.useMutation();
@@ -1382,26 +1731,54 @@ function ScopedPharmacyCounterConsole({
   }, [utils]);
 
   const setActiveSale = useCallback(
-    (nextSaleId: string | null) => {
+    (nextSaleId: string | null, mode: 'switch' | 'branch' | 'open' | 'rollover' = 'switch') => {
+      // Reopening this bill only refreshes it. Both the first open and the
+      // automatic rollover of a closed bill belong to the add already in progress.
+      if (mode === 'switch' && nextSaleId && nextSaleId === currentSaleId.current) return;
+      if (mode === 'switch' || mode === 'branch') discardBillDraft(mode === 'branch');
       discardReceiptIntent();
       setReceiptSettlement(null);
       setSettledChange(null);
       setReceiptOpen(false);
+      if (mode === 'open' || mode === 'rollover') setLostSaleCapture(null);
+      const draftKey = JSON.stringify([branchId, null]);
+      if (mode === 'open' && nextSaleId && promptedTerms.current.has(draftKey))
+        promptedTerms.current.set(
+          JSON.stringify([branchId, nextSaleId]),
+          promptedTerms.current.get(draftKey)!
+        );
+      promptedTerms.current.delete(draftKey);
       setSaleId(nextSaleId);
+      autoRead.current = null;
+      setBalanceFailure(null);
+      setBalanceAnnouncement('');
+      if (mode === 'rollover') setBillUnit(null);
       setCustomerId(null);
       setRedeemPoints(0);
       setTenderOutcome(null);
       setTenderReadRequired(false);
       setRestoredAttempt(null);
     },
-    [discardReceiptIntent]
+    [branchId, discardBillDraft, discardReceiptIntent]
   );
 
   // ── Derived state ─────────────────────────────────────────────────────────
 
   const cart = cartQuery.data ?? null;
+  const configuredBranch = branches.find((branch) => branch.id === branchId);
+  const branchDefault = configuredBranch?.counterDefaultSaleUnit ?? 'UNIT';
+  // Once the branch is known, pin its starting choice for the lifetime of this bill.
+  if (saleId && configuredBranch && billUnit === null)
+    setBillUnit({ kind: branchDefault, explicit: false });
+  const currentUnit = billClosed(cart, saleId) ? null : billUnit;
+  const addUnit = currentUnit?.kind ?? branchDefault;
+  const addUnitFor = useCallback(
+    (row: CounterSearchRow) => counterAddOption(row, addUnit, currentUnit?.explicit),
+    [addUnit, currentUnit?.explicit]
+  );
   const patient = patientPanelQuery.data ?? null;
   const patientAddress = patient ? patientAddressDraft : '';
+  const showBatch = activeRow?.recommendedLotId && !activeRow.releasedSticker;
   const locationName = activeRow?.storage.locationName?.trim() || activeRow?.storage.locationKind;
   const locationCode = activeRow?.storage.locationCode;
   const locationLabel =
@@ -1410,7 +1787,10 @@ function ScopedPharmacyCounterConsole({
       : `${locationName ?? 'Location'} ${locationCode}`;
 
   const selectedOption = useMemo(
-    () => activeRow?.saleUnits.find((option) => option.kind === saleUnit) ?? null,
+    () =>
+      activeRow?.saleUnits.find(
+        (option) => option.kind === saleUnit && !option.notSellableReason
+      ) ?? null,
     [activeRow, saleUnit]
   );
   // Keep the editable draft separate from the integer used by previews and writes.
@@ -1424,6 +1804,17 @@ function ScopedPharmacyCounterConsole({
     () => (quantity === null ? null : counterSelectionPreview(activeRow, selectedOption, quantity)),
     [activeRow, quantity, selectedOption]
   );
+
+  const priceFor = (option: SaleUnitOption) => {
+    if (
+      !connectionOnline ||
+      !activeRow ||
+      !pricedLotCovers(activeRow, option, quantity ?? 1, lotOverride?.inventoryLotId)
+    )
+      return null;
+    return counterSelectionPreview(activeRow, option, 1)?.unitPriceMinor ?? null;
+  };
+  const quoteKnown = preview && priceFor(preview.option) !== null;
 
   const requestedCanonicalUnits =
     quantity === null
@@ -1453,7 +1844,6 @@ function ScopedPharmacyCounterConsole({
           medicineId: activeRow.medicineId,
           presentationId: activeRow.presentationId,
           quantityCanonicalUnits: requestedCanonicalUnits,
-          ...(preview ? { referencePriceMinor: preview.unitPriceMinor } : {}),
         }
       : null;
   const substitutesQuery = trpc.pharmacySales.substituteProposals.useQuery(
@@ -1474,6 +1864,7 @@ function ScopedPharmacyCounterConsole({
    * really was signed.
    */
   const alerts = useMemo(() => {
+    const at = new Date();
     const lines: CounterAlertLine[] = (cart?.lines ?? []).map((line) => {
       // DEV-629: a non-controlled line is covered only by the prescription the server attached
       // to it, because that is what settlement checks; a controlled line keeps its register gate.
@@ -1499,6 +1890,7 @@ function ScopedPharmacyCounterConsole({
           activeIngredients: line.activeIngredients ?? [],
         },
         blocked: [],
+        packCheckBlocked: line.packCheckBlocked,
         emergencySupply: line.emergencySupply ?? false,
         prescription: prescriptionLine
           ? {
@@ -1515,42 +1907,98 @@ function ScopedPharmacyCounterConsole({
             }
           : null,
         requestedCanonicalUnits: line.canonicalUnits,
-        nearestSafeExpiry: line.allocations[0]?.expiresAt
-          ? new Date(line.allocations[0].expiresAt)
-          : null,
+        // The cart returns allocations in ID order, so the first lot may expire later.
+        nearestSafeExpiry: line.allocations.reduce<Date | null>((soonest, { expiresAt }) => {
+          if (!expiresAt) return soonest;
+          const expiry = new Date(expiresAt);
+          return expiry > at && (!soonest || expiry < soonest) ? expiry : soonest;
+        }, null),
         discountMinor: line.discountMinor,
       };
     });
-    return counterAlertsFor(lines, { at: new Date(), timeZone: workspaceZone, pharmacistCheckOff });
+    return counterAlertsFor(lines, { at, timeZone: workspaceZone, pharmacistCheckOff });
   }, [cart, patient, workspaceZone, pharmacistCheckOff]);
 
-  const blocked = hasBlockingAlert(alerts);
+  const packBlocked = cart?.lines.some((line) => line.packCheckBlocked) === true;
+  const blocked = hasBlockingAlert(alerts) || packBlocked;
+  const blockCount = alerts.filter((alert) => alert.severity === 'SAFETY_BLOCK').length;
+  const blockSummary = `${blockCount} ${plural('safety block', blockCount)}`;
   const safetyLabel = blocked
-    ? `${alerts.filter((alert) => alert.severity === 'SAFETY_BLOCK').length} safety block · payment locked`
-    : `No safety blocks · ${alerts.length} notes to pass on`;
-  const loyaltyLabel = customerQuery.data
-    ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
-    : 'Loyalty and khata · not linked';
+    ? `${blockSummary} · payment locked`
+    : `No safety blocks · ${alerts.length} ${alerts.length === 1 ? 'note' : 'notes'} to pass on`;
   const currentBill = hasValidBill(cart, saleId);
+  const demandSaleId = currentBill && cart.status === 'OPEN' ? cart.saleId : undefined;
   const currentBillClosed = billClosed(cart, saleId);
+  const confirmedClosed = currentBillClosed && cartQuery.isSuccess && !cartQuery.isPlaceholderData;
   useEffect(() => {
-    if (currentBillClosed && saleId && closedBillPatient.current?.saleId !== saleId)
-      closedBillPatient.current = { saleId, patientId, editedAuth: new Set() };
-  }, [currentBillClosed, patientId, saleId]);
+    // Retire the old draft once. Later edits on the receipt are for the next
+    // customer. An add discovering closure handles its own DEV-712 retry below.
+    if (
+      !confirmedClosed ||
+      !saleId ||
+      pending === 'addToCart' ||
+      closedBillPatient.current?.saleId === saleId
+    )
+      return;
+    closedBillPatient.current = { saleId, patientId, editedAuth: new Set() };
+    discardBillDraft();
+  }, [confirmedClosed, discardBillDraft, patientId, pending, saleId]);
   const balanceMinor = currentBill ? cart.totals.netMinor - cart.totals.tenderedMinor : null;
   const paidMinor = currentBill ? cart.totals.tenderedMinor : 0;
   const unknownTender = tenderOutcome?.status === 'unknown';
   const recoveryReady = branchAuthorized && recoveryBranch === branchId && !storageError;
+  const billScope = JSON.stringify([branchId, saleId]);
+  const billUnitHints = useCallback(() => {
+    const hints = knownSaleUnits.current;
+    return hints?.scope === billScope ? hints : null;
+  }, [billScope]);
+  useEffect(() => {
+    if (knownSaleUnits.current?.scope !== billScope) knownSaleUnits.current = null;
+  }, [billScope]);
+  const failedBalanceRead = balanceFailure === billScope;
+  const [lastPayable, setLastPayable] = useState<{ scope: string; contents: string } | null>(null);
+  const previousBill = lastPayable?.scope === billScope ? lastPayable.contents : null;
+  const sameVerifiedBill = Boolean(
+    currentBill && previousBill && previousBill === billContents(cart)
+  );
+  // A resumed bill can confirm the link without returning the customer's identity.
+  const billHasCustomer =
+    Boolean(customerQuery.data) ||
+    (branchAuthorized &&
+      currentBill &&
+      cart.status === 'OPEN' &&
+      cartQuery.isSuccess &&
+      !cartQuery.isPlaceholderData &&
+      (!cartQuery.isStale || sameVerifiedBill) &&
+      cart.hasLinkedCustomer === true);
+  const loyaltyLabel = customerQuery.data
+    ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
+    : billHasCustomer
+      ? 'Loyalty and khata · linked'
+      : 'Loyalty and khata · not linked';
+  const changedInSheet =
+    paymentOpen &&
+    !tenderOutcome &&
+    !pending &&
+    currentBill &&
+    previousBill !== null &&
+    !sameVerifiedBill;
   const billState: CounterTenderBillState =
     !saleId || !branchId
       ? 'idle'
       : storageError
         ? 'error'
-        : !recoveryReady || cartQuery.isFetching || cartQuery.isLoading || refreshingTenderBill
+        : !recoveryReady ||
+            (cartQuery.isFetching && !sameVerifiedBill) ||
+            cartQuery.isLoading ||
+            refreshingTenderBill
           ? 'loading'
-          : cartQuery.isError || unknownTender
+          : cartQuery.isError || unknownTender || failedBalanceRead
             ? 'error'
-            : tenderReadRequired || cartQuery.isStale || cartQuery.isPlaceholderData
+            : tenderReadRequired ||
+                (cartQuery.isStale && !sameVerifiedBill) ||
+                cartQuery.isPlaceholderData ||
+                changedInSheet
               ? 'stale'
               : !cartQuery.isSuccess || !currentBill || cart.lines.length === 0
                 ? 'unavailable'
@@ -1562,8 +2010,17 @@ function ScopedPharmacyCounterConsole({
                   : cart.status === 'OPEN' && balanceMinor !== null && balanceMinor > 0
                     ? 'ready'
                     : 'unavailable';
+
+  // Only a ready bill can establish a new baseline for background balance checks.
+  if (billState === 'ready' && currentBill && !sameVerifiedBill) {
+    if (paymentOpen && !tenderOutcome && previousBill !== null)
+      setBalanceAnnouncement(
+        `This bill changed. New balance: Rs ${formatMinor(cart.totals.netMinor - cart.totals.tenderedMinor)}`
+      );
+    setLastPayable({ scope: billScope, contents: billContents(cart) });
+  }
   // #1254: opening the drawer moves no money for this bill, so the bill re-read a
-  // refused payment demands must not lock "Open drawer", the usual fix for that refusal.
+  // refused payment demands must not lock "Open cash drawer", the usual fix for that refusal.
   const drawerBusy =
     pending !== null ||
     unknownTender ||
@@ -1581,16 +2038,19 @@ function ScopedPharmacyCounterConsole({
     attempt !== null ||
     checkingOutcome;
   const queuedScans = scanQueue.filter((scan) => scan.branchId === branchId).length;
-  // DEV-575: a line save (or a queued scan) keeps the scan field live, so the next
-  // scanner burst is buffered instead of being typed into a disabled field.
+  // Keep the DEV-575 queue live across both the GS1 check and its catalogue lookup.
+  // A plain lookup can still be replaced, and other pending actions still lock the field.
   const bufferScans =
     !sessionBusy &&
     branchAuthorized &&
-    (pending === 'addToCart' || drainingScan || queuedScans > 0);
+    (pending === 'addToCart' ||
+      pending === 'authenticatePack' ||
+      (!busy && packScanBranch === branchId) ||
+      drainingScan ||
+      queuedScans > 0);
   const lineCount = cart?.lines.length ?? 0;
   // DEV-977 phase 3 (Counter v2 A4): the discount sheet's supervisor block names who can
   // approve, read only while the sheet is open. The approval dialog keeps its own read.
-  const [discountSheetOpen, setDiscountSheetOpen] = useState(false);
   const sheetApproversQuery = trpc.pharmacySales.discountApprovers.useQuery(
     { branchId },
     { enabled: discountSheetOpen && Boolean(branchId) && branchAuthorized, retry: false }
@@ -1603,7 +2063,8 @@ function ScopedPharmacyCounterConsole({
   // DEV-977 phase 3 (Counter v2 A4): the discount sheet's "Whole bill" choice uses the same
   // whole-bill procedure and approval dialog as the bill's own form (DEV-956).
   const sheetBillDiscount = useCounterBillDiscount({
-    branchId,
+    // This hook also runs before the counter can verify a selected or enrolled branch.
+    branchId: branchAuthorized ? branchId : '',
     saleId: cart?.saleId ?? '',
     lines: cart?.lines ?? [],
     requestApproval: requestBillDiscountApproval,
@@ -1639,33 +2100,30 @@ function ScopedPharmacyCounterConsole({
     activeRow?.restriction.controlled ||
     (currentBill && cart?.lines.some((line) => line.controlled))
   );
-  const controlledFields:
-    ComponentProps<typeof CounterControlledAuthorization>['controlled'] | null =
-    controlledInPlay && controlledAuthorisable
-      ? {
-          ...controlledAuth,
-          pharmacists: pharmacistsQuery.data ?? [],
-          loading: pharmacistsQuery.isLoading,
-          error: pharmacistsQuery.isError,
-          patientAddress,
-          onChange: (field, value) => {
-            // A field being corrected is a new attempt: the last refusal no longer applies.
-            setControlledError(null);
-            if (field === 'patientAddress') {
-              if (typeof value === 'string') setPatientAddressDraft(value === '' ? null : value);
-              return;
-            }
-            closedBillPatient.current?.editedAuth.add(field);
-            setControlledAuth((current) => {
-              if (field === 'emergency' || field === 'rxSerialWritten') {
-                return { ...current, [field]: value === true };
-              }
-              if (typeof value !== 'string') return current;
-              return { ...current, [field]: value };
-            });
-          },
+  const showControlledFields = controlledInPlay && controlledAuthorisable;
+  const controlledFields: ComponentProps<typeof CounterControlledAuthorization>['controlled'] = {
+    ...controlledAuth,
+    pharmacists: pharmacistsQuery.data ?? [],
+    loading: pharmacistsQuery.isLoading,
+    error: pharmacistsQuery.isError,
+    patientAddress,
+    onChange: (field, value) => {
+      // A field being corrected is a new attempt: the last refusal no longer applies.
+      setControlledError(null);
+      if (field === 'patientAddress') {
+        if (typeof value === 'string') setPatientAddressDraft(value === '' ? null : value);
+        return;
+      }
+      closedBillPatient.current?.editedAuth.add(field);
+      setControlledAuth((current) => {
+        if (field === 'emergency' || field === 'rxSerialWritten') {
+          return { ...current, [field]: value === true };
         }
-      : null;
+        if (typeof value !== 'string') return current;
+        return { ...current, [field]: value };
+      });
+    },
+  };
   const controlledMissing = controlledAuthMissing(
     patient,
     patientAddress,
@@ -1736,10 +2194,6 @@ function ScopedPharmacyCounterConsole({
   const activeBillKey = JSON.stringify([organizationId, accountId, branchId]);
   // The scope whose remembered bill has been checked; nothing is written before.
   const activeBillChecked = useRef<string | null>(null);
-  const currentSaleId = useRef(saleId);
-  useEffect(() => {
-    currentSaleId.current = saleId;
-  }, [saleId]);
   useEffect(() => {
     if (!activeBillScope) return;
     if (activeBillChecked.current !== activeBillKey) {
@@ -1778,6 +2232,27 @@ function ScopedPharmacyCounterConsole({
     rememberActiveBill(activeBillScope, saleId);
   }, [activeBillKey, activeBillScope, recoveryReady, saleId, setActiveSale, utils]);
 
+  // Only direct the cashier to Pack check when the action is available.
+  const packCheckDisabled =
+    busy || !connectionOnline || cart?.status !== 'OPEN' || cart.totals.tenderedMinor > 0;
+  const packRemedy = packCheckDisabled
+    ? 'Set the pack aside and tell the pharmacist.'
+    : 'Open More, then Pack check to scan a matching pack.';
+  const displayedAlerts = useMemo(
+    () =>
+      packBlocked && packCheckDisabled
+        ? alerts.map((alert) =>
+            alert.code === 'PACK_MISMATCH' ? { ...alert, remedy: packRemedy } : alert
+          )
+        : alerts,
+    [alerts, packBlocked, packCheckDisabled, packRemedy]
+  );
+  const packBlockReason =
+    packBlocked &&
+    alerts.some((alert) => alert.severity === 'SAFETY_BLOCK' && alert.code !== 'PACK_MISMATCH')
+      ? `${packRemedy} Also check the prescription panel for other safety blocks.`
+      : packRemedy;
+
   // DEV-41: both Pay buttons say why they are disabled, in cashier words.
   const payDisabledReason = !canSettlePayments
     ? settlementAccess.isError
@@ -1789,27 +2264,33 @@ function ScopedPharmacyCounterConsole({
       ? 'Check the payment outcome before taking more money.'
       : storageError
         ? 'Browser recovery is unavailable. Review payment status before continuing.'
-        : tenderReadRequired
-          ? 'Refresh this bill to verify payment before taking more money.'
-          : blocked
-            ? 'Resolve the safety block in the prescription panel before taking payment.'
-            : billState === 'idle'
-              ? 'Add an item to start a sale before taking payment.'
-              : billState === 'loading'
-                ? 'Checking the bill. Please wait before taking payment.'
-                : billState === 'error' || billState === 'stale'
-                  ? 'Refresh the bill to check the balance before taking payment.'
-                  : billState === 'settled'
-                    ? 'This bill is already paid. Start a new sale.'
-                    : billState === 'unavailable'
-                      ? cart?.status === 'HELD'
-                        ? 'Resume this bill before taking payment.'
-                        : currentBill && lineCount === 0
-                          ? 'Add an item to this bill before taking payment.'
-                          : 'Refresh the bill or start a new sale before taking payment.'
-                      : busy
-                        ? 'Wait for the current counter action to finish before taking payment.'
-                        : null;
+        : failedBalanceRead
+          ? 'Could not check the bill balance. Refresh the bill to try again.'
+          : tenderReadRequired
+            ? 'Refresh this bill to verify payment before taking more money.'
+            : packBlocked
+              ? packBlockReason
+              : blocked
+                ? 'Resolve the safety block in the prescription panel before taking payment.'
+                : billState === 'idle'
+                  ? 'Add an item to start a sale before taking payment.'
+                  : billState === 'loading'
+                    ? currentBill
+                      ? 'Checking the bill balance…'
+                      : 'Checking the bill. Please wait before taking payment.'
+                    : billState === 'error' || billState === 'stale'
+                      ? 'Refresh the bill to check the balance before taking payment.'
+                      : billState === 'settled'
+                        ? 'This bill is already paid. Start a new sale.'
+                        : billState === 'unavailable'
+                          ? cart?.status === 'HELD'
+                            ? 'Resume this bill before taking payment.'
+                            : currentBill && lineCount === 0
+                              ? 'Add an item to this bill before taking payment.'
+                              : 'Refresh the bill or start a new sale before taking payment.'
+                          : busy
+                            ? 'Wait for the current counter action to finish before taking payment.'
+                            : null;
   const settledReceipt =
     billState === 'settled' &&
     !receiptQuery.isError &&
@@ -1869,6 +2350,100 @@ function ScopedPharmacyCounterConsole({
     ? ((presentedReceipt?.saleId === saleId ? presentedReceipt : null) ?? settledReceipt)
     : null;
   const displayReceipt = presentedReceipt ?? currentReceipt;
+  // The photo POST can finish after this drawer closed or another bill opened.
+  // The same receipt reopened from Last receipt is a new viewing session.
+  const visibleSaleId = receiptOpen ? displayReceipt?.saleId : null;
+  const visibleNumber = receiptOpen ? displayReceipt?.receiptNumber : null;
+  const photoScope = useMemo(
+    () =>
+      branchAuthorized && visibleSaleId && visibleNumber
+        ? { branchId, saleId: visibleSaleId, receiptNumber: visibleNumber, activeSaleId: saleId }
+        : null,
+    [branchAuthorized, branchId, saleId, visibleNumber, visibleSaleId]
+  );
+  const liveReceipt = useRef<{ scope: typeof photoScope; saved: RetainedReceipt | null } | null>(
+    null
+  );
+  const photoRead = useRef(0);
+  useLayoutEffect(() => {
+    liveReceipt.current = { scope: photoScope, saved: lastReceipt };
+    return () => {
+      liveReceipt.current = null;
+    };
+  }, [photoScope, lastReceipt]);
+
+  async function refreshPaymentPhoto(tenderId: string) {
+    if (
+      !photoScope ||
+      liveReceipt.current?.scope !== photoScope ||
+      !displayReceipt?.tenders.some((row) => row.tenderId === tenderId && row.paymentDetails)
+    )
+      return;
+    const read = ++photoRead.current;
+    let fresh: CounterReceipt;
+    try {
+      if (photoScope.saleId === photoScope.activeSaleId) {
+        const result = await receiptQuery.refetch({ throwOnError: true });
+        if (!result.isSuccess || result.isFetching || result.isPlaceholderData) return;
+        fresh = result.data;
+      } else {
+        // Refetching the active query here would read a different customer's bill.
+        fresh = await utils.client.pharmacySales.counterReceipt.query({
+          branchId,
+          saleId: photoScope.saleId,
+        });
+      }
+    } catch (error) {
+      // Denial still revokes the matching snapshot if the drawer has since closed.
+      const code = (error as { data?: { code?: string } } | null)?.data?.code;
+      if (
+        sameReceipt(liveReceipt.current?.saved, branchId, photoScope) &&
+        (code === 'FORBIDDEN' || code === 'UNAUTHORIZED' || code === 'NOT_FOUND')
+      ) {
+        setLastReceipt(null);
+        setReceiptReprint(false);
+      }
+      return;
+    }
+    if (
+      liveReceipt.current?.scope !== photoScope ||
+      photoRead.current !== read ||
+      fresh.saleId !== photoScope.saleId ||
+      fresh.receiptNumber !== photoScope.receiptNumber ||
+      !fresh.tenders.some((row) => row.tenderId === tenderId && row.paymentDetails)
+    )
+      return;
+    // A read includes all split tenders. Keep the issued amounts and identity,
+    // updating only the server labels and their two localized print projections.
+    setLastReceipt((saved) => {
+      if (!sameReceipt(saved, branchId, fresh)) return saved;
+      const receipt = saved.receipt;
+      if (
+        receipt.tenders.length !== fresh.tenders.length ||
+        receipt.tenders.some((row, index) => {
+          const next = fresh.tenders[index];
+          return (
+            row.tenderId !== next.tenderId ||
+            row.type !== next.type ||
+            row.amountMinor !== next.amountMinor
+          );
+        })
+      )
+        return saved;
+      const tenders = receipt.tenders.map((row, index) => {
+        const details = fresh.tenders[index].paymentDetails;
+        return row.paymentDetails && details ? { ...row, paymentDetails: details } : row;
+      });
+      const printFacts =
+        receipt.printFacts && fresh.printFacts
+          ? {
+              en: { ...receipt.printFacts.en, payments: fresh.printFacts.en.payments },
+              ur: { ...receipt.printFacts.ur, payments: fresh.printFacts.ur.payments },
+            }
+          : receipt.printFacts;
+      return { branchId, receipt: { ...receipt, tenders, printFacts } };
+    });
+  }
   const receiptPrintNotice =
     receiptOpen &&
     notice?.printReceiptSaleId &&
@@ -1876,6 +2451,7 @@ function ScopedPharmacyCounterConsole({
       ? notice
       : null;
 
+  const presentedReceiptSaleId = presentedReceipt?.saleId;
   const refreshTenderBill = useCallback(
     async (resolution = tenderOutcome?.status) => {
       if (
@@ -1886,6 +2462,10 @@ function ScopedPharmacyCounterConsole({
         (outcomeInFlight.current && resolution !== 'accepted')
       )
         return false;
+      const original =
+        hasValidBill(cartQuery.data, saleId) && !cartQuery.isPlaceholderData
+          ? billContents(cartQuery.data)
+          : null;
       setRefreshingTenderBill(true);
       let confirmed: CounterReceiptSettlement | null = null;
       try {
@@ -1899,6 +2479,7 @@ function ScopedPharmacyCounterConsole({
             attemptRef.current = saved.attempt;
             setAttempt(saved.attempt);
             setRestoredAttempt(saved.attempt);
+            if (saved.attempt.input.saleId !== saleId) discardBillDraft();
             setSaleId(saved.attempt.input.saleId);
             setTenderOutcome({ status: 'unknown', message: UNKNOWN_TENDER_MESSAGE });
             setTenderReadRequired(true);
@@ -1910,7 +2491,13 @@ function ScopedPharmacyCounterConsole({
         // invalidate() alone can resolve after a failed read. Inspect an explicit
         // refetch before permitting another money movement.
         const read = await cartQuery.refetch({ throwOnError: true });
-        if (!read.isSuccess || !hasValidBill(read.data, saleId)) {
+        if (currentSaleId.current !== saleId) return false;
+        if (
+          !read.isSuccess ||
+          read.isPlaceholderData ||
+          read.isStale ||
+          !hasValidBill(read.data, saleId)
+        ) {
           setTenderReadRequired(true);
           return false;
         }
@@ -1927,7 +2514,7 @@ function ScopedPharmacyCounterConsole({
             throw new Error('Receipt unavailable');
           // Validate an issued print model before retaining it beyond this query.
           buildCounterBrowserReceipt(receipt.data, receiptLocale, receiptFormat);
-          if (presentedReceipt?.saleId !== receipt.data.saleId) setReceiptReprint(false);
+          if (presentedReceiptSaleId !== receipt.data.saleId) setReceiptReprint(false);
           setLastReceipt({ branchId, receipt: receipt.data });
           const intent = receiptIntent.current;
           if (
@@ -1952,7 +2539,12 @@ function ScopedPharmacyCounterConsole({
         }
         if (attemptRef.current && (resolution === 'accepted' || resolution === 'rejected')) {
           try {
-            clearTenderAttempt(attemptRef.current);
+            if (attemptRef.current.legacyProof) {
+              if (resolution !== 'accepted' || acceptedLegacyCard.current !== attemptRef.current)
+                return false;
+              await clearAcceptedLegacyCard(attemptRef.current);
+              acceptedLegacyCard.current = null;
+            } else clearTenderAttempt(attemptRef.current);
             attemptRef.current = null;
             setAttempt(null);
             setStorageError(false);
@@ -1962,6 +2554,19 @@ function ScopedPharmacyCounterConsole({
             return false;
           }
         }
+        if (currentSaleId.current !== saleId) return false;
+        const contents = billContents(read.data);
+        if (read.data.status === 'OPEN') setLastPayable({ scope: billScope, contents });
+        setBalanceFailure(null);
+        if (
+          !resolution &&
+          ((original && original !== contents) ||
+            (previousBill !== null && previousBill !== contents))
+        ) {
+          setBalanceAnnouncement(
+            `This bill changed. New balance: Rs ${formatMinor(read.data.totals.netMinor - read.data.totals.tenderedMinor)}`
+          );
+        }
         setTenderReadRequired(false);
         if (confirmed) {
           setReceiptSettlement(confirmed);
@@ -1970,7 +2575,7 @@ function ScopedPharmacyCounterConsole({
         }
         return true;
       } catch {
-        setTenderReadRequired(true);
+        if (currentSaleId.current === saleId) setTenderReadRequired(true);
         return false;
       } finally {
         if (!confirmed || attemptRef.current) {
@@ -1987,13 +2592,16 @@ function ScopedPharmacyCounterConsole({
       }
     },
     [
+      billScope,
       branchAuthorized,
       branchId,
       cartQuery,
+      discardBillDraft,
       receiptFormat,
       receiptLocale,
       receiptQuery,
-      presentedReceipt?.saleId,
+      presentedReceiptSaleId,
+      previousBill,
       recoveryScope,
       refreshingTenderBill,
       saleId,
@@ -2001,6 +2609,93 @@ function ScopedPharmacyCounterConsole({
       utils,
     ]
   );
+
+  // React Query marks a read stale after 30 seconds but does not fetch on age alone.
+  // Keep the verified draft editable. Submission still checks the bill independently.
+  const checkingAgedBill =
+    paymentOpen &&
+    canSettlePayments &&
+    billState === 'ready' &&
+    sameVerifiedBill &&
+    cartQuery.isStale &&
+    !cartQuery.isFetching &&
+    !busy;
+  useEffect(() => {
+    if (!checkingAgedBill || !saleId) return;
+    const input = { branchId, saleId };
+    let live = true;
+    // A submit, a bill switch or a newer cache write supersedes this background read.
+    const stillCurrent = () =>
+      live &&
+      !tenderInFlight.current &&
+      !attemptRef.current &&
+      currentSaleId.current === saleId &&
+      utils.pharmacySales.counterCart.getData(input) === cart;
+    void utils.client.pharmacySales.counterCart
+      .query(input)
+      .then((verified) => {
+        if (!stillCurrent()) return;
+        if (!hasValidBill(verified, saleId)) {
+          setBalanceFailure(billScope);
+          return;
+        }
+        const contents = billContents(verified);
+        if (contents !== previousBill) {
+          setBalanceAnnouncement(
+            `This bill changed. New balance: Rs ${formatMinor(verified.totals.netMinor - verified.totals.tenderedMinor)}`
+          );
+          setLastPayable({ scope: billScope, contents });
+        }
+        utils.pharmacySales.counterCart.setData(input, verified);
+      })
+      .catch(() => {
+        if (stillCurrent()) setBalanceFailure(billScope);
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    billScope,
+    branchId,
+    cart,
+    cartQuery.dataUpdatedAt,
+    checkingAgedBill,
+    previousBill,
+    saleId,
+    utils,
+  ]);
+
+  // Verify a changed or initially stale snapshot once. Age alone never locks a verified bill.
+  // Payment attempts retain their own outcome recovery path.
+  useEffect(() => {
+    if (billState === 'ready' || billState === 'settled') autoRead.current = null;
+    if (
+      billState !== 'stale' ||
+      !canSettlePayments ||
+      pending ||
+      tenderReadRequired ||
+      attempt ||
+      unknownTender ||
+      failedBalanceRead ||
+      autoRead.current === billScope
+    )
+      return;
+    autoRead.current = billScope;
+    void refreshTenderBill().then((ok) => {
+      if (!ok && currentSaleId.current === saleId) setBalanceFailure(billScope);
+    });
+  }, [
+    attempt,
+    billScope,
+    billState,
+    canSettlePayments,
+    failedBalanceRead,
+    pending,
+    refreshTenderBill,
+    saleId,
+    unknownTender,
+    tenderReadRequired,
+  ]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -2022,32 +2717,54 @@ function ScopedPharmacyCounterConsole({
 
   // Leave the settled bill and everything tied to its patient behind.
   const clearBill = useCallback(() => {
-    setActiveSale(null);
-    setPatientId(null);
-    setPatientQuery('');
-    setSubmittedPatientQuery('');
-    setPatientAddressDraft(null);
-    setControlledAuth(EMPTY_CONTROLLED_AUTH);
-  }, [setActiveSale]);
+    setActiveSale(null, 'rollover');
+    clearBillPatient();
+  }, [clearBillPatient, setActiveSale]);
 
   const startNextBill = useCallback(() => {
     if (busy || attemptRef.current) return;
-    clearBill();
-    setActiveRow(null);
+    setActiveSale(null);
     focusSearch();
-  }, [busy, clearBill, focusSearch]);
+  }, [busy, focusSearch, setActiveSale]);
 
   const openChecks = useCallback(() => setChecksOpen(true), []);
-  // DEV-977: the More menu closes on Escape (focus returns to its button) and on a press
-  // outside it, as the workspace menus do. Its panels stay mounted while it is closed.
+  // DEV-977: the More menu closes on Escape (focus returns to its button), on focus leaving it
+  // and on a press outside it, as the workspace menus do. Its panels stay mounted while it is closed.
   useEffect(() => {
     if (!actionsOpen) return;
+    // The panel comes before More in the page, so a keyboard user opening More would otherwise
+    // Tab straight out of it: move focus to the panel's first control.
+    actionsPanelRef.current
+      ?.querySelector<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])'
+      )
+      ?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const focus = document.activeElement;
-      if (!actionsPanelRef.current?.contains(focus) && focus !== actionsButtonRef.current) return;
+      // A dialog opened from the menu takes its own Escape.
+      if (document.activeElement?.closest('[role="dialog"]')) return;
       setActionsOpen(false);
       actionsButtonRef.current?.focus();
+    };
+    // Tabbing away closes the menu and leaves focus where it went.
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      // Base UI wraps Tab through a guard beside the dialog before focus moves back inside.
+      if (
+        target instanceof Element &&
+        target.isConnected &&
+        target.hasAttribute('data-base-ui-focus-guard') &&
+        (target.previousElementSibling?.matches('[role="dialog"][data-open]') ||
+          target.nextElementSibling?.matches('[role="dialog"][data-open]'))
+      )
+        return;
+      if (
+        target &&
+        !actionsPanelRef.current?.contains(target) &&
+        !actionsButtonRef.current?.contains(target) &&
+        !(target instanceof Element && target.closest('[role="dialog"]'))
+      )
+        setActionsOpen(false);
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -2061,9 +2778,11 @@ function ScopedPharmacyCounterConsole({
         setActionsOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
     document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('pointerdown', onPointerDown);
     };
   }, [actionsOpen]);
@@ -2090,8 +2809,7 @@ function ScopedPharmacyCounterConsole({
         return;
       }
       const revision = ++scannerRevision.current;
-      const looksLikeGs1 = trimmed.startsWith(']d2') || trimmed.startsWith('(01)');
-      if (!looksLikeGs1) {
+      if (!looksLikeGs1(trimmed)) {
         setSubmittedSearch({ text: trimmed, query: trimmed, branchId });
         return { query: trimmed, revision, blocked: false, serializedPack: null };
       }
@@ -2099,7 +2817,13 @@ function ScopedPharmacyCounterConsole({
       try {
         const verdict = await authenticatePack.mutateAsync({ branchId, payload: trimmed });
         if (revision !== scannerRevision.current) return;
-        setSubmittedSearch({ text: trimmed, query: verdict.parsed?.gtin ?? trimmed, branchId });
+        // A generic result would let a click or Shift+Enter drop the serial or recall verdict.
+        const blocked = verdict.status === 'BLOCKED_RECALL';
+        setSubmittedSearch(
+          blocked || verdict.parsed?.serial
+            ? { text: '', query: '', branchId: '' }
+            : { text: trimmed, query: verdict.parsed?.gtin ?? trimmed, branchId }
+        );
         setNotice({
           tone:
             verdict.status === 'VERIFIED'
@@ -2112,7 +2836,7 @@ function ScopedPharmacyCounterConsole({
         return {
           query: verdict.parsed?.gtin ?? trimmed,
           revision,
-          blocked: verdict.status === 'BLOCKED_RECALL',
+          blocked,
           // DEV-92: a serialized pack is sold as itself, so the server can pin its lot.
           serializedPack: verdict.parsed?.serial
             ? { payload: trimmed, serial: verdict.parsed.serial }
@@ -2128,29 +2852,32 @@ function ScopedPharmacyCounterConsole({
     [authenticatePack, branchAuthorized, branchId, busy, query]
   );
 
-  const stageRow = useCallback((row: CounterSearchRow, focusQuantity = true) => {
-    const label = counterLabelScanDecision(row);
-    if (label.kind === 'BLOCKED') {
-      setActiveRow(null);
-      setQuantityText('');
-      setSaleUnit(null);
-      setLotOverride(null);
-      setNotice({ tone: 'danger', message: label.message });
-      return;
-    }
-    // DEV-977 phase 3: staging another medicine replaces a pack waiting for authorisation.
-    setPendingPack(null);
-    focusQuantityOnStage.current = focusQuantity;
-    quantityReviewed.current = false;
-    setHighlightId(null);
-    if (focusQuantity) setResultsDismissed(true);
-    setActiveRow(row);
-    setQuantityText('1');
-    setSaleUnit(preferredSaleUnitOption(row.saleUnits, row.dosageForm)?.kind ?? null);
-    setLotOverride(
-      label.kind === 'OVERRIDE' ? { inventoryLotId: label.inventoryLotId, reason: '' } : null
-    );
-  }, []);
+  const stageRow = useCallback(
+    (row: CounterSearchRow, focusQuantity = true, unit?: SaleUnitKind) => {
+      const label = counterLabelScanDecision(row);
+      if (label.kind === 'BLOCKED') {
+        setActiveRow(null);
+        setQuantityText('');
+        setSaleUnit(null);
+        setLotOverride(null);
+        setNotice({ tone: 'danger', message: label.message });
+        return;
+      }
+      // DEV-977 phase 3: staging another medicine replaces a pack waiting for authorisation.
+      setPendingPack(null);
+      focusQuantityOnStage.current = focusQuantity;
+      quantityReviewed.current = false;
+      setHighlightId(null);
+      if (focusQuantity) setResultsDismissed(true);
+      setActiveRow(row);
+      setQuantityText('1');
+      setSaleUnit(unit ?? preferredSaleUnitOption(row.saleUnits, row.dosageForm)?.kind ?? null);
+      setLotOverride(
+        label.kind === 'OVERRIDE' ? { inventoryLotId: label.inventoryLotId, reason: '' } : null
+      );
+    },
+    []
+  );
 
   const changeQuantity = useCallback((text: string) => {
     quantityReviewed.current = true;
@@ -2162,12 +2889,28 @@ function ScopedPharmacyCounterConsole({
     focusQuantityOnStage.current = false;
   }, [activeRow]);
 
+  const offerMissingItem = useCallback(
+    (requested: string) => {
+      if (!branchAuthorized || currentSaleId.current !== saleId) return;
+      const term = normalizeMedicineText(requested);
+      const terms = promptedTerms.current.get(billScope) ?? new Set<string>();
+      if (!term || terms.has(term)) return;
+      terms.add(term);
+      promptedTerms.current.set(billScope, terms);
+      setResultsDismissed(false);
+      setLostSaleCapture({ branchId, requested, unmatched: true });
+    },
+    [billScope, branchAuthorized, branchId, saleId]
+  );
+
   // DEV-705, DEV-977B: Enter that beats the search debounce runs the search now and highlights
   // its first result; nothing is added until the cashier presses Enter on what they see.
   const searchAndHighlight = useCallback(
     async (text: string) => {
+      // A later dismissal must survive the completion of this search.
+      setResultsDismissed(false);
       const search = await runSearch(text);
-      if (!search || search.blocked) return;
+      if (!search || search.blocked || search.revision !== scannerRevision.current) return;
       try {
         const result = await utils.pharmacySales.counterSearch.fetch(
           { branchId, query: search.query },
@@ -2175,24 +2918,35 @@ function ScopedPharmacyCounterConsole({
         );
         // A changed query, branch or scanner invalidates the in-flight selection.
         if (search.revision !== scannerRevision.current) return;
-        if (result.rows[0]) {
-          setResultsDismissed(false);
-          setHighlightId(result.rows[0].medicineId);
-        }
+        if (result.rows[0]) setHighlightId(result.rows[0].medicineId);
+        else offerMissingItem(text.trim());
       } catch (error) {
         if (search.revision === scannerRevision.current)
           setNotice({ tone: counterErrorTone(error), message: messageFrom(error) });
       }
     },
-    [branchId, runSearch, utils]
+    [branchId, offerMissingItem, runSearch, utils]
   );
 
   const openSale = useCallback(async () => {
     if (dayClosedRef.current) throw new Error('DAY_CLOSED');
     if (drawerRequiredRef.current) throw new Error('DRAWER_NOT_OPEN');
+    // X11b: one key per opening attempt; a double submit or retry reuses it until it succeeds.
+    const clientRequestKey = (openBillKey.current ??= crypto.randomUUID());
     const created = await createSale
-      .mutateAsync({ branchId, quotation: false, deviceId: currentCounterDeviceId() })
+      .mutateAsync({
+        branchId,
+        quotation: false,
+        deviceId: currentCounterDeviceId(),
+        clientRequestKey,
+      })
+      .then((bill) => {
+        openBillKey.current = null;
+        return bill;
+      })
       .catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'IDEMPOTENCY_CONFLICT')
+          openBillKey.current = null;
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
         // The drawer was closed elsewhere: re-read it so the opening step returns.
@@ -2200,7 +2954,7 @@ function ScopedPharmacyCounterConsole({
           void utils.pharmacySales.drawerStatus.invalidate();
         throw error;
       });
-    setActiveSale(created.id);
+    setActiveSale(created.id, 'open');
     void refetchOpenBills();
     return created.id;
   }, [branchId, createSale, currentCounterDeviceId, refetchOpenBills, setActiveSale, utils]);
@@ -2221,11 +2975,12 @@ function ScopedPharmacyCounterConsole({
       const row = scannedRow ?? activeRow;
       // One serialized pack is one sealed pack, whatever unit the counter last staged.
       const option = scannedPack
-        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK') ?? null)
+        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK' && !unit.notSellableReason) ??
+          null)
         : unitOption && scannedRow
           ? unitOption
           : scannedRow
-            ? (scannedRow.saleUnits[0] ?? null)
+            ? addUnitFor(scannedRow)
             : selectedOption;
       const units = scannedRow ? 1 : quantity;
       if (units === null) {
@@ -2242,9 +2997,11 @@ function ScopedPharmacyCounterConsole({
       const batchOverride = scannedRow ? null : lotOverride;
       if (!row || !option || !selectionPreview || busy) return;
       if (!selectionPreview.sufficient) {
+        const branchUnits = row.medicineOnHandUnits ?? row.onHandUnits;
+        const missing = Math.max(0, selectionPreview.canonicalUnits - branchUnits);
         setNotice({
           tone: 'warning',
-          message: `Only ${onHandInSaleUnitLabel(selectionPreview)} on hand. Reduce the quantity or record the shortage.`,
+          message: counterShortage(selectionPreview, missing, row.dosageForm).message,
         });
         return;
       }
@@ -2259,6 +3016,13 @@ function ScopedPharmacyCounterConsole({
       // DEV-929: a manual discount, worked out on this line's price. The server re-checks the
       // owner's maximum, the cost floor and minimum margin, and who may give it.
       const manualDiscount = heldDiscount;
+      if (
+        manualDiscount?.kind === 'PERCENT' &&
+        (!connectionOnline || scannedPack || !pricedLotCovers(row, option, units, overrideLotId))
+      ) {
+        setNotice({ tone: 'warning', message: PERCENTAGE_NEEDS_PRICE });
+        return;
+      }
       const discountMinor = manualDiscount
         ? counterDiscountMinor(manualDiscount, selectionPreview.grossMinor)
         : 0;
@@ -2271,6 +3035,7 @@ function ScopedPharmacyCounterConsole({
       }
       // DEV-930: where focus was when the add began, so it is only restored from there.
       const focusAtAdd = document.activeElement;
+      let priceChanged = false;
       setPending('addToCart');
       lastAddOutcome.current = 'pending';
       setNotice(null);
@@ -2287,7 +3052,7 @@ function ScopedPharmacyCounterConsole({
         const closed = closedBillPatient.current;
         if (closed?.saleId === saleId && closed.patientId !== patientId) {
           billAuth = freshControlledAuth(controlledAuth, closed.editedAuth);
-          setActiveSale(null);
+          setActiveSale(null, 'rollover');
           setControlledAuth(billAuth);
         } else {
           clearBill();
@@ -2322,8 +3087,7 @@ function ScopedPharmacyCounterConsole({
           // it, so the authorization panel this notice points to is shown and the line is added
           // once it is complete.
           if (scannedRow && !scannedPack) {
-            stageRow(scannedRow, false);
-            setSaleUnit(option.kind);
+            stageRow(scannedRow, false, option.kind);
           }
           // DEV-977 phase 3: a serialised pack is not staged (that would drop its own lot): it
           // waits, as scanned, in the authorisation sheet, and is sent with its payload once the
@@ -2352,14 +3116,16 @@ function ScopedPharmacyCounterConsole({
           : undefined;
         const refSerial = Number(billAuth.refSerial);
         const voucher = heldVoucher;
-        let discountApproval: CounterApprovalPin | undefined;
+        let discountApproval: ApprovalEntry | undefined;
+        let fefoApproval: ApprovalEntry | undefined;
         const attemptKeys: string[] = [];
-        const postLine = (lineSaleId: string, approval?: CounterApprovalPin) => {
+        let postedOption = option;
+        const postLine = (lineSaleId: string, approval?: ApprovalEntry) => {
           const selection = JSON.stringify([
             lineSaleId,
             row.medicineId,
-            option.packLevelId,
-            option.kind,
+            postedOption.packLevelId,
+            postedOption.kind,
             units,
             overrideLotId,
             row.labelLot?.inventoryLotId,
@@ -2410,14 +3176,17 @@ function ScopedPharmacyCounterConsole({
               ? {
                   discountKind: 'DISCOUNT' as const,
                   discountMinor,
+                  ...(manualDiscount?.kind === 'PERCENT'
+                    ? { expectedGrossMinor: selectionPreview.grossMinor }
+                    : {}),
                   ...(discountApproval ? { discountApproval } : {}),
                 }
               : {}),
             presentationId: row.presentationId,
-            packLevelId: option.packLevelId,
-            saleUnit: option.kind,
+            packLevelId: postedOption.packLevelId,
+            saleUnit: postedOption.kind,
             quantity: units,
-            canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+            canonicalUnitsPerSaleUnit: postedOption.canonicalUnitsPerSaleUnit,
             ...(row.labelLot ? { shelfLabelLotId: row.labelLot.inventoryLotId } : {}),
             // Retries keep the key until a confirmed add; the next completed
             // scanner gesture must allocate another item, even for the same code.
@@ -2432,6 +3201,7 @@ function ScopedPharmacyCounterConsole({
                   override: {
                     inventoryLotId: overrideLotId,
                     reason: batchOverride.reason.trim(),
+                    ...(fefoApproval ? { approval: fefoApproval } : {}),
                   },
                 }
               : {}),
@@ -2449,14 +3219,14 @@ function ScopedPharmacyCounterConsole({
             )
               throw error;
             if (!scanIsCurrent()) return null;
-            const approval = await new Promise<CounterApprovalPin | null>((resolve) => {
-              packApprovalResolver.current = resolve;
-              setPackApproval({ medicineName: row.displayName });
-            });
-            if (!approval || !scanIsCurrent()) return null;
-            // Approval belongs to this exact bill and physical pack only.
-            packApprovalUsed = true;
-            return postLine(lineSaleId, approval);
+            return submitDialogApproval(
+              (matches) => requestLineApproval({ medicineName: row.displayName }, matches),
+              async (approval) => {
+                if (!scanIsCurrent()) return null;
+                packApprovalUsed = true;
+                return postLine(lineSaleId, approval);
+              }
+            );
           }
         };
         // DEV-929: without the right to discount on their own, the cashier is asked for a
@@ -2469,31 +3239,35 @@ function ScopedPharmacyCounterConsole({
               !manualDiscount ||
               discountApproval ||
               !(error instanceof Error) ||
-              error.message !== COUNTER_DISCOUNT_APPROVAL_REQUIRED
+              !isCounterApprovalMessage(error.message, COUNTER_DISCOUNT_APPROVAL_REQUIRED)
             )
               throw error;
             if (!scanIsCurrent()) return null;
-            const approval = await new Promise<CounterApprovalPin | null>((resolve) => {
-              packApprovalResolver.current = resolve;
-              setPackApproval({
-                medicineName: row.displayName,
-                discount: `Rs ${formatMinor(discountMinor)}`,
-              });
-            });
-            if (!approval || !scanIsCurrent()) return null;
-            discountApproval = approval;
             try {
-              return await postScannedLine(lineSaleId);
+              return await submitDialogApproval(
+                (matches) =>
+                  requestLineApproval(
+                    {
+                      medicineName: row.displayName,
+                      discount: `Rs ${formatMinor(discountMinor)}`,
+                    },
+                    matches
+                  ),
+                async (approval) => {
+                  if (!scanIsCurrent()) return null;
+                  discountApproval = approval;
+                  return postScannedLine(lineSaleId);
+                }
+              );
             } catch (retryError) {
               if (
                 !(retryError instanceof Error) ||
-                retryError.message !== COUNTER_DISCOUNT_APPROVAL_REQUIRED
+                !isCounterApprovalMessage(retryError.message, COUNTER_DISCOUNT_APPROVAL_REQUIRED)
               )
                 throw retryError;
               setNotice({
                 tone: 'warning',
-                message:
-                  'That PIN did not approve the discount, so the item was not added. A manager or owner must enter their own PIN.',
+                message: `That ${approvalCopy.secretName} did not approve the discount, so the item was not added. A manager or owner must enter their own ${approvalCopy.secretName}.`,
               });
               return null;
             }
@@ -2504,30 +3278,79 @@ function ScopedPharmacyCounterConsole({
         try {
           added = await postApprovedLine(activeSaleId);
         } catch (error) {
-          // DEV-712: the server says this bill already moved on — paid on another
-          // screen, or this copy was stale. Re-read it and, once it is confirmed
-          // paid or voided, carry the scan onto a new bill. A held bill keeps its
-          // ID so it can still be resumed. A controlled line is never re-sent:
-          // its authorization belonged to the old bill's patient. DEV-629: nor is a line
-          // carrying that patient's prescription reference.
           if (
-            !counterBillMovedOn(error) ||
-            freshBill ||
-            controlled ||
-            packApprovalUsed ||
-            discountApproval ||
-            prescriptionLine ||
-            attemptRef.current
-          )
-            throw error;
-          const read = await cartQuery.refetch();
-          if (!read.isSuccess || !billClosed(read.data, activeSaleId)) throw error;
-          if (!scanIsCurrent()) return;
-          clearBill();
-          startedNextBill = true;
-          activeSaleId = await openSale();
-          if (!scanIsCurrent()) return;
-          added = await postApprovedLine(activeSaleId);
+            overrideLotId &&
+            error instanceof Error &&
+            isCounterApprovalMessage(error.message, COUNTER_FEFO_APPROVAL_REQUIRED) &&
+            scanIsCurrent()
+          ) {
+            added = await submitDialogApproval(
+              (matches) =>
+                requestLineApproval({ medicineName: row.displayName, pharmacist: true }, matches),
+              async (approval) => {
+                if (!scanIsCurrent()) return null;
+                fefoApproval = approval;
+                return postApprovedLine(activeSaleId);
+              }
+            );
+          } else {
+            // DEV-712: the server says this bill already moved on — paid on another
+            // screen, or this copy was stale. Re-read it and, once it is confirmed
+            // paid or voided, carry the scan onto a new bill. A held bill keeps its
+            // ID so it can still be resumed. A controlled line is never re-sent:
+            // its authorization belonged to the old bill's patient. DEV-629: nor is a line
+            // carrying that patient's prescription reference.
+            if (
+              !counterBillMovedOn(error) ||
+              freshBill ||
+              controlled ||
+              packApprovalUsed ||
+              discountApproval ||
+              prescriptionLine ||
+              attemptRef.current
+            )
+              throw error;
+            const read = await cartQuery.refetch();
+            if (!read.isSuccess || !billClosed(read.data, activeSaleId)) throw error;
+            if (!scanIsCurrent()) return;
+            // Only the current one-step add can follow a stale bill. A staged
+            // quantity, exact batch, queued scan or approval belonged to that bill.
+            const retryNow =
+              scannedRow &&
+              !scannedPack &&
+              !row.labelLot &&
+              !drainedScan.current &&
+              !manualDiscount &&
+              !voucher;
+            setActiveSale(null);
+            if (!retryNow) {
+              setNotice({
+                tone: 'warning',
+                message:
+                  'The previous bill closed. Choose or scan the item again for the new bill.',
+              });
+              return;
+            }
+            const nextOption = counterAddOption(row, branchDefault);
+            if (nextOption && nextOption.kind !== postedOption.kind) {
+              if (!counterSelectionPreview(row, nextOption, units)?.sufficient) {
+                stageRow(row, false, nextOption.kind);
+                setQuantityText(String(units));
+                setNotice({
+                  tone: 'warning',
+                  message:
+                    'The previous bill closed. Review the stock and price for this item on the new bill.',
+                });
+                return;
+              }
+              postedOption = nextOption;
+            }
+            startedNextBill = true;
+            const retryRevision = scannerRevision.current;
+            activeSaleId = await openSale();
+            if (retryRevision !== scannerRevision.current) return;
+            added = await postApprovedLine(activeSaleId);
+          }
         }
         if (!added) return;
         if ('blocked' in added) {
@@ -2539,9 +3362,23 @@ function ScopedPharmacyCounterConsole({
         for (const selection of attemptKeys) lineAttempts.current.delete(selection);
         completedAdds.current += 1;
         lastAddOutcome.current = 'added';
-        for (const unit of row.saleUnits)
-          knownSaleUnits.current.set(unit.packLevelId, row.saleUnits);
-        catalogueCache.sold(row.medicineId, units * option.canonicalUnitsPerSaleUnit);
+        // Use the actual bill, including when this add opened it. Sticker options can be a
+        // subset even after release. They must never replace ordinary same-pack options.
+        const scope = JSON.stringify([branchId, activeSaleId]);
+        if (knownSaleUnits.current?.scope !== scope)
+          knownSaleUnits.current = { scope, byPack: new Map(), byLine: new Map() };
+        const hints = knownSaleUnits.current;
+        if (row.labelLot || (!scannedRow && activeRow?.releasedSticker)) {
+          if (added.line?.id)
+            hints.byLine.set(
+              added.line.id,
+              row.saleUnits.filter((unit) => !unit.notSellableReason)
+            );
+        } else {
+          for (const unit of row.saleUnits) hints.byPack.set(unit.packLevelId, row.saleUnits);
+        }
+        catalogueCache.sold(row.medicineId, units * postedOption.canonicalUnitsPerSaleUnit);
+        retireQuote(row.medicineId);
         await refreshCart();
         await utils.pharmacyPrescriptions.counterPatientPanel.invalidate();
         await utils.pharmacySafety.controlledRegister.invalidate();
@@ -2567,7 +3404,7 @@ function ScopedPharmacyCounterConsole({
             : null;
         setNotice({
           tone: discountNotice || billDiscountNotice ? 'warning' : 'success',
-          message: `${startedNextBill ? 'New bill started. ' : ''}${units} × ${row.displayName}${unitOption ? ` (${unitOption.levelLabel.toLowerCase()})` : ''} added${overrideLotId ? ' with a recorded batch override' : ''}${voucher ? ` with voucher ${voucher.code}` : ''}${discountMinor > 0 ? ` with a discount of Rs ${formatMinor(discountMinor)}` : ''}.${discountNotice ? ` ${discountNotice}` : ''}${billDiscountNotice ? ` ${billDiscountNotice}` : ''}`,
+          message: `${startedNextBill ? 'New bill started. ' : ''}${units} × ${row.displayName}${unitOption ? ` (${postedOption.levelLabel.toLowerCase()})` : ''} added${overrideLotId ? ' with a recorded batch override' : ''}${voucher ? ` with voucher ${voucher.code}` : ''}${discountMinor > 0 ? ` with a discount of Rs ${formatMinor(discountMinor)}` : ''}.${discountNotice ? ` ${discountNotice}` : ''}${billDiscountNotice ? ` ${billDiscountNotice}` : ''}`,
         });
         setAddVersion(completedAdds.current);
         setQuery('');
@@ -2589,14 +3426,16 @@ function ScopedPharmacyCounterConsole({
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
         catalogueCache.clear();
-        const message = counterSaleErrorMessage(error);
+        priceChanged = error instanceof Error && error.message === 'LINE_PRICE_CHANGED';
+        if (priceChanged) {
+          retireQuote(row.medicineId);
+          void utils.pharmacySales.counterSearch.invalidate();
+        }
+        const message = counterSaleErrorMessage(error, approvalMode);
         if (row.restriction.controlled) setControlledError(message);
         setNotice({
           tone: counterErrorTone(error),
           message,
-          ...(message === COUNTER_ERROR_MESSAGES.INVALID_ARRANGEMENT
-            ? { inventoryBranchId: branchId }
-            : {}),
           ...setupNotice(error),
         });
         if (counterSetupReason(error)) void refetchSaleReadiness();
@@ -2605,18 +3444,21 @@ function ScopedPharmacyCounterConsole({
         packApprovalResolver.current = null;
         setControlledAuth((value) => ({ ...value, pin: '' }));
         if (heldVoucher) setHeldVoucher(null);
-        if (manualDiscount) setHeldDiscount(null);
+        if (manualDiscount && !priceChanged) setHeldDiscount(null);
         setPending(null);
       }
     },
     [
       activeRow,
+      addUnitFor,
       addLine,
+      branchDefault,
       heldVoucher,
       heldDiscount,
       catalogueCache,
       cartQuery,
       clearBill,
+      connectionOnline,
       controlledAuth,
       patient,
       patientAddress,
@@ -2627,13 +3469,16 @@ function ScopedPharmacyCounterConsole({
       lotOverride,
       controlledBlock,
       approvalCopy,
+      approvalMode,
       openSale,
       patientId,
       preview,
       quantity,
       quantityText,
       refetchSaleReadiness,
+      requestLineApproval,
       refreshCart,
+      retireQuote,
       saleId,
       selectedOption,
       setActiveSale,
@@ -2663,6 +3508,7 @@ function ScopedPharmacyCounterConsole({
       )
         return;
       scannerInFlight.current = scan;
+      if (looksLikeGs1(scan.text)) setPackScanBranch(branchId);
       lastAddOutcome.current = 'pending';
       let revision: number | undefined;
       try {
@@ -2670,19 +3516,39 @@ function ScopedPharmacyCounterConsole({
         // runSearch claims its revision synchronously, before its first await.
         scan.revision = scannerRevision.current;
         const search = await searching;
-        if (!search || search.blocked) return;
+        if (!search || search.blocked || search.revision !== scannerRevision.current) return;
         revision = search.revision;
-        const cached = search.serializedPack
-          ? undefined
-          : catalogueCache.get(branchId, search.query);
+        // A previous sale can exhaust the quoted batch while the barcode still has stock.
+        const needsPrice = heldDiscount?.kind === 'PERCENT';
+        if (search.serializedPack && needsPrice) {
+          setPendingPack(null);
+          setNotice({
+            tone: 'warning',
+            message:
+              'This pack has its own batch price. Remove the percentage discount or choose a fixed amount, then scan the pack again.',
+          });
+          return;
+        }
+        const cached =
+          search.serializedPack || needsPrice
+            ? undefined
+            : catalogueCache.get(branchId, search.query);
         const result = cached
           ? { rows: [cached], truncated: false }
           : await utils.pharmacySales.counterSearch.fetch(
               { branchId, query: search.query },
-              { staleTime: 10_000 }
+              { staleTime: needsPrice || parseShelfLabelCode(search.query) !== null ? 0 : 10_000 }
             );
-        if (revision !== scannerRevision.current || result.rows.length !== 1 || barcodeBusy.current)
+        if (revision !== scannerRevision.current || barcodeBusy.current) return;
+        if (search.serializedPack && result.rows.length !== 1) {
+          setNotice({
+            tone: 'warning',
+            message: 'Could not match this pack to one item. Check its barcode and scan again.',
+          });
           return;
+        }
+        if (result.rows.length === 0) offerMissingItem(scan.text);
+        if (result.rows.length !== 1) return;
         const row = result.rows[0]!;
         if (!cached && !search.serializedPack) catalogueCache.put(branchId, search.query, row);
         const serialized = search.serializedPack;
@@ -2695,14 +3561,12 @@ function ScopedPharmacyCounterConsole({
         }
         // Use this lookup's restrictions/availability even when the medicine ID
         // matches the previous selection. A server refusal can refresh its rules.
-        const scanPreview = counterSelectionPreview(row, row.saleUnits[0] ?? null, 1);
+        const scanOption = addUnitFor(row);
+        const scanPreview = counterSelectionPreview(row, scanOption, 1);
         // DEV-977B (Counter v2): a scan adds in one step. Only an exception (a non-FEFO shelf
         // sticker, or not enough stock) opens the line form, so the cashier can act on it.
         if (label.kind === 'OVERRIDE' || (!serialized && !scanPreview?.sufficient)) {
-          stageRow(row, false);
-          setSaleUnit(row.saleUnits[0]?.kind ?? null);
-          // Barcode entry keeps its one-item default; manual selection starts empty.
-          setQuantityText('1');
+          stageRow(row, false, scanOption?.kind);
         }
         if (label.kind === 'OVERRIDE') {
           // A non-FEFO sticker waits for the existing reason and pharmacist approval.
@@ -2723,25 +3587,27 @@ function ScopedPharmacyCounterConsole({
             ...setupNotice(error),
           });
       } finally {
-        if (scannerInFlight.current === scan) scannerInFlight.current = null;
+        if (scannerInFlight.current === scan) {
+          scannerInFlight.current = null;
+          setPackScanBranch(null);
+        }
         setScanSettles((count) => count + 1);
       }
     },
-    [addToCart, branchId, busy, catalogueCache, query, runSearch, setupNotice, stageRow, utils]
-  );
-
-  /** DEV-977B: the unit a result is added in: "Adds as" when it sells that way, else its usual. */
-  const addUnitFor = useCallback(
-    (row: CounterSearchRow): SaleUnitOption | null => {
-      const preferred =
-        addUnit === 'UNIT'
-          ? looseSaleUnitOption(row.saleUnits)
-          : addUnit
-            ? (row.saleUnits.find((option) => option.kind === addUnit) ?? null)
-            : null;
-      return preferred ?? preferredSaleUnitOption(row.saleUnits, row.dosageForm) ?? null;
-    },
-    [addUnit]
+    [
+      addToCart,
+      addUnitFor,
+      branchId,
+      busy,
+      catalogueCache,
+      heldDiscount,
+      offerMissingItem,
+      query,
+      runSearch,
+      setupNotice,
+      stageRow,
+      utils,
+    ]
   );
 
   /**
@@ -2763,8 +3629,7 @@ function ScopedPharmacyCounterConsole({
         !option ||
         !rowPreview?.sufficient
       ) {
-        stageRow(row);
-        if (option) setSaleUnit(option.kind);
+        stageRow(row, true, option?.kind);
         if (label.kind === 'OVERRIDE') setNotice({ tone: 'warning', message: label.message });
         return;
       }
@@ -2778,9 +3643,7 @@ function ScopedPharmacyCounterConsole({
   const stageWithOptions = useCallback(
     (row: CounterSearchRow) => {
       setHighlightId(null);
-      stageRow(row);
-      const option = addUnitFor(row);
-      if (option) setSaleUnit(option.kind);
+      stageRow(row, true, addUnitFor(row)?.kind);
     },
     [addUnitFor, stageRow]
   );
@@ -2788,26 +3651,31 @@ function ScopedPharmacyCounterConsole({
   const lineUnitOptions = useCallback(
     (line: CounterCartLine): readonly SaleUnitOption[] => {
       if (!line.packLevelId) return [];
-      // Only the units of the line's own presentation (the one its pack level belongs to).
+      const hints = billUnitHints();
       return (
-        knownSaleUnits.current.get(line.packLevelId) ??
+        hints?.byLine.get(line.saleLineId) ??
+        hints?.byPack.get(line.packLevelId) ??
         searchQuery.data?.rows.find(
           (row) =>
+            !row.labelLot &&
             row.medicineId === line.medicineId &&
             row.saleUnits.some((unit) => unit.packLevelId === line.packLevelId)
         )?.saleUnits ??
         []
       );
     },
-    [searchQuery.data]
+    [billUnitHints, searchQuery.data]
   );
 
-  const lineChangeMessage = useCallback((error: unknown) => {
-    // A line change stays with the bill's cashier, as a void does.
-    if (error instanceof Error && error.message === 'NOT_BILL_OWNER')
-      return 'Another cashier opened this bill. Only that cashier or a manager or owner can change its lines.';
-    return counterSaleErrorMessage(error);
-  }, []);
+  const lineChangeMessage = useCallback(
+    (error: unknown) => {
+      // A line change stays with the bill's cashier, as a void does.
+      if (error instanceof Error && error.message === 'NOT_BILL_OWNER')
+        return 'Another cashier opened this bill. Only that cashier or a manager or owner can change its lines.';
+      return counterSaleErrorMessage(error, approvalMode);
+    },
+    [approvalMode]
+  );
 
   /** DEV-977B: changes the quantity or unit of a bill line, on the server, with its rules. */
   const changeBillLine = useCallback(
@@ -2845,7 +3713,15 @@ function ScopedPharmacyCounterConsole({
           ...counterDevice(),
         });
         lineChangeKeys.current.delete(selection);
+        // A successful quantity or unit change replaces the line under a new ID.
+        const byLine = billUnitHints()?.byLine;
+        const units = byLine?.get(line.saleLineId);
+        if (byLine && units && changed.replacedSaleLineId === line.saleLineId) {
+          byLine.delete(line.saleLineId);
+          byLine.set(changed.line.id, units);
+        }
         catalogueCache.clear();
+        retireQuote(line.medicineId);
         await refreshCart();
         await utils.pharmacySales.counterSearch.invalidate();
         const discountNotice =
@@ -2871,6 +3747,7 @@ function ScopedPharmacyCounterConsole({
       }
     },
     [
+      billUnitHints,
       branchId,
       busy,
       catalogueCache,
@@ -2878,6 +3755,7 @@ function ScopedPharmacyCounterConsole({
       counterDevice,
       lineChangeMessage,
       refreshCart,
+      retireQuote,
       saleId,
       utils,
     ]
@@ -2908,7 +3786,9 @@ function ScopedPharmacyCounterConsole({
           ...counterDevice(),
         });
         lineChangeKeys.current.delete(selection);
+        billUnitHints()?.byLine.delete(line.saleLineId);
         catalogueCache.clear();
+        retireQuote(line.medicineId);
         await refreshCart();
         await utils.pharmacySales.counterSearch.invalidate();
         const billDiscountNotice =
@@ -2929,6 +3809,7 @@ function ScopedPharmacyCounterConsole({
       }
     },
     [
+      billUnitHints,
       branchId,
       busy,
       catalogueCache,
@@ -2936,6 +3817,7 @@ function ScopedPharmacyCounterConsole({
       focusSearch,
       lineChangeMessage,
       refreshCart,
+      retireQuote,
       removeLine,
       saleId,
       utils,
@@ -2943,7 +3825,10 @@ function ScopedPharmacyCounterConsole({
   );
 
   const queueScan = useCallback(
-    (code: string) => setScanQueue((queue) => [...queue, { code, branchId }]),
+    (code: string) => {
+      setLostSaleCapture(null);
+      setScanQueue((queue) => [...queue, { code, branchId }]);
+    },
     [branchId]
   );
 
@@ -2998,12 +3883,16 @@ function ScopedPharmacyCounterConsole({
       setPending(action);
       setNotice(null);
       try {
-        await transition.mutateAsync({
+        const result = await transition.mutateAsync({
           branchId,
           saleId: target,
           action,
           ...(action === 'void' ? { voidReason } : {}),
         });
+        if (result && typeof result === 'object' && 'blocked' in result) {
+          setNotice({ tone: 'warning', message: String(result.blocked) });
+          return;
+        }
         if (action === 'hold') {
           setHeldSaleId(target);
           setActiveSale(null);
@@ -3049,8 +3938,17 @@ function ScopedPharmacyCounterConsole({
       setPending('resume');
       setNotice(null);
       try {
-        if (bill.status === 'HELD')
-          await transition.mutateAsync({ branchId, saleId: bill.saleId, action: 'resume' });
+        if (bill.status === 'HELD') {
+          const result = await transition.mutateAsync({
+            branchId,
+            saleId: bill.saleId,
+            action: 'resume',
+          });
+          if (result && typeof result === 'object' && 'blocked' in result) {
+            setNotice({ tone: 'warning', message: String(result.blocked) });
+            return false;
+          }
+        }
         setActiveSale(bill.saleId);
         if (heldSaleId === bill.saleId) setHeldSaleId(null);
         await refreshCart();
@@ -3110,34 +4008,90 @@ function ScopedPharmacyCounterConsole({
     [branchId, busy, heldSaleId, refetchOpenBills, refreshCart, saleId, setActiveSale, transition]
   );
 
-  const loadKhataAccounts = useCallback(async () => {
-    if (!saleId) return [];
-    return utils.client.pharmacySales.khataAccounts.query({ branchId, saleId });
-  }, [branchId, saleId, utils]);
+  const loadKhataAccounts = useCallback(
+    async (query?: string) => {
+      if (!saleId) return [];
+      // A batched customerSnapshot can temporarily clear the transaction's branch for
+      // loyalty points. Read the branch-bound Khata accounts in their own request.
+      return utils.client.pharmacySales.khataAccounts.query(
+        { branchId, saleId, ...(query ? { query } : {}) },
+        { context: { independentSection: true } }
+      );
+    },
+    [branchId, saleId, utils]
+  );
   const loadKhataApprovers = useCallback(
     () => utils.client.pharmacySales.khataOverLimitApprovers.query({ branchId }),
     [branchId, utils]
   );
-  // A signup started on one bill must not link its customer to another branch or bill.
+  // A link or signup started on one bill must not follow the cashier to another branch or bill.
   const counterScopeRef = useRef('');
   useEffect(() => {
     counterScopeRef.current = `${branchId}:${saleId ?? ''}`;
   }, [branchId, saleId]);
+  // Local customerId is reset on resume. Only the scoped bill can identify a walk-in.
+  const unlinkedBill =
+    currentBill && cart.status === 'OPEN' && cart.hasLinkedCustomer === false && !customerId;
+  const searchKhataCustomers = useCallback(
+    async (query: string) =>
+      (await utils.client.pharmacyPrescriptions.counterPatients.query({ query })).patients,
+    [utils]
+  );
+  async function linkKhataCustomer(customer: KhataCustomer) {
+    if (!saleId || !unlinkedBill || busy || paidMinor || !connectionOnline)
+      throw new Error('Check the bill before linking a customer.');
+    const startedIn = `${branchId}:${saleId}`;
+    setPending('customer');
+    try {
+      const linked = await linkCustomer.mutateAsync({
+        branchId,
+        saleId,
+        ...customerLinkFields(customer),
+        onlyIfUnlinked: true,
+      });
+      if (counterScopeRef.current === startedIn) {
+        setCustomerId(linked.id);
+        setRedeemPoints(0);
+        setNotice({ tone: 'success', message: 'Loyalty customer linked to this bill.' });
+      }
+      return linked.id;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ['SALE_ALREADY_LINKED', 'LOYALTY_CONSENT_REQUIRED'].includes(error.message)
+      )
+        throw error;
+      throw new Error(counterSaleErrorMessage(error));
+    } finally {
+      setPending(null);
+      // Re-read pricing and link status, including a link made at another till.
+      if (counterScopeRef.current === startedIn) void refreshCart();
+    }
+  }
   const signUpKhata = useCallback(
     async (input: KhataSignupInput) => {
       if (!saleId) throw new Error('Open a bill');
       const startedIn = `${branchId}:${saleId}`;
       let result;
       try {
-        result = await khataSignup.mutateAsync({ branchId, saleId, ...input });
+        result = await khataSignup.mutateAsync({
+          branchId,
+          saleId,
+          ...input,
+          ...(unlinkedBill ? { onlyIfUnlinked: true as const } : {}),
+        });
       } catch (error) {
+        if (error instanceof Error && error.message === 'SALE_ALREADY_LINKED') {
+          if (counterScopeRef.current === startedIn) void refreshCart();
+          throw error;
+        }
         throw new Error(messageFrom(error));
       }
       if (counterScopeRef.current !== startedIn) return;
       setCustomerId(result.customerId);
       setNotice({ tone: 'success', message: 'Khata account opened and linked to this bill.' });
     },
-    [branchId, khataSignup, saleId]
+    [branchId, khataSignup, saleId, unlinkedBill, refreshCart]
   );
   const khataSignupPatient = useMemo(
     () => (patient ? { patientId: patient.patientId, displayName: patient.displayName } : null),
@@ -3191,7 +4145,7 @@ function ScopedPharmacyCounterConsole({
         pre.textContent = [
           'Family Khata statement',
           statement.account.displayName,
-          `As of ${statement.generatedAt.toISOString()}`,
+          `As of ${formatWorkspaceDateTime(statement.generatedAt, workspaceZone)}`,
           `Balance PKR ${(statement.account.balanceMinor / 100).toFixed(2)}`,
           `Limit PKR ${(statement.account.creditLimitMinor / 100).toFixed(2)}`,
           statement.truncated
@@ -3199,7 +4153,7 @@ function ScopedPharmacyCounterConsole({
             : 'All ledger entries shown.',
           ...statement.entries.map(
             (row) =>
-              `${row.occurredAt.toISOString()}  ${row.kind}  PKR ${(row.amountMinor / 100).toFixed(2)}`
+              `${formatWorkspaceDateTime(row.occurredAt, workspaceZone)}  ${ledgerKindLabel(row.kind)}  PKR ${(row.amountMinor / 100).toFixed(2)}`
           ),
         ].join('\n');
         doc.body.replaceChildren(pre);
@@ -3212,7 +4166,7 @@ function ScopedPharmacyCounterConsole({
         throw error;
       }
     },
-    [branchId, saleId, utils]
+    [branchId, saleId, utils, workspaceZone]
   );
 
   const takePayment = useCallback(
@@ -3224,7 +4178,7 @@ function ScopedPharmacyCounterConsole({
         familyAccountId?: string;
         ownerOverride?: boolean;
         overrideReason?: string;
-        overLimitApproval?: { staffProfileId: string; pin: string };
+        overLimitApproval?: ApprovalEntry;
         prepaidPin?: string;
         providerRef?: string;
         payerName?: string;
@@ -3250,11 +4204,13 @@ function ScopedPharmacyCounterConsole({
       }
       tenderInFlight.current = true;
       setPending('tender');
+      // The cashier has reviewed this balance. A new mismatch will announce its own amount.
+      setBalanceAnnouncement('');
       setTenderOutcome(null);
-      setTenderReadRequired(true);
       discardReceiptIntent();
       setReceiptSettlement(null);
       let dispatched = false;
+      let printReservation: CounterBrowserPrintReservation | undefined;
       let sentKey: string | null = null;
       let outcome: CounterTenderResult;
       try {
@@ -3263,6 +4219,40 @@ function ScopedPharmacyCounterConsole({
           setStorageError(true);
           throw new Error(TENDER_STORAGE_MESSAGE);
         }
+        // Reserve the print window during the gesture, but do not persist or dispatch a
+        // payment until an uncached read confirms the exact bill the cashier reviewed.
+        printReservation = autoPrint ? reserveCounterBrowserPrint() : undefined;
+        let verified;
+        try {
+          verified = await utils.client.pharmacySales.counterCart.query({ branchId, saleId });
+          if (currentSaleId.current !== saleId || !hasValidBill(verified, saleId))
+            throw new Error('Bill unavailable');
+        } catch {
+          printReservation?.cancel();
+          setBalanceFailure(billScope);
+          setTenderReadRequired(true);
+          tenderInFlight.current = false;
+          setPending(null);
+          return {
+            status: 'rejected',
+            message: 'Could not check the bill balance. Refresh the bill to try again.',
+          };
+        }
+        if (!cart || billContents(verified) !== billContents(cart)) {
+          printReservation?.cancel();
+          setLastPayable({ scope: billScope, contents: billContents(verified) });
+          utils.pharmacySales.counterCart.setData({ branchId, saleId }, verified);
+          const message = `This bill changed. New balance: Rs ${formatMinor(verified.totals.netMinor - verified.totals.tenderedMinor)}`;
+          setBalanceAnnouncement(message);
+          tenderInFlight.current = false;
+          setPending(null);
+          return { status: 'rejected', message, billChanged: true };
+        }
+        if (readTenderAttempt(recoveryScope).status !== 'empty') {
+          printReservation?.cancel();
+          throw new Error(TENDER_STORAGE_MESSAGE);
+        }
+        setTenderReadRequired(true);
         const payload: TenderAttempt['input'] = {
           branchId,
           saleId,
@@ -3306,7 +4296,12 @@ function ScopedPharmacyCounterConsole({
           ...(input.buyerName !== undefined ? { buyerName: input.buyerName } : {}),
         };
         sentKey = payload.idempotencyKey;
-        const original: TenderAttempt = { version: 1, scope: recoveryScope, input: payload, draft };
+        const original: TenderAttempt = {
+          version: payload.type === 'CARD' ? 2 : 1,
+          scope: recoveryScope,
+          input: payload,
+          draft,
+        };
         // Persistence and read-back must succeed before any money write starts.
         persistTenderAttempt(original);
         attemptRef.current = original;
@@ -3316,8 +4311,7 @@ function ScopedPharmacyCounterConsole({
           branchId,
           receiptNumber: null,
           autoPrint,
-          // Still inside the native payment gesture: no await precedes this.
-          printReservation: autoPrint ? reserveCounterBrowserPrint() : undefined,
+          printReservation,
         };
         receiptIntent.current = intent;
         dispatched = true;
@@ -3341,7 +4335,10 @@ function ScopedPharmacyCounterConsole({
         }
       } catch (error) {
         discardReceiptIntent();
-        if (!dispatched) setStorageError(true);
+        if (!dispatched) {
+          printReservation?.cancel();
+          setStorageError(true);
+        }
         // DEV-631: the day was closed under this bill: re-read it so the counter says so.
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
@@ -3357,6 +4354,7 @@ function ScopedPharmacyCounterConsole({
             ? {
                 status: 'rejected',
                 message: `Payment was not accepted. ${counterPaymentErrorMessage(error)}`,
+                approvalMatches: matchingProfiles(error),
               }
             : { status: 'unknown', message: UNKNOWN_TENDER_MESSAGE };
       }
@@ -3383,6 +4381,8 @@ function ScopedPharmacyCounterConsole({
     },
     [
       autoPrint,
+      cart,
+      billScope,
       billState,
       blocked,
       branchId,
@@ -3417,7 +4417,11 @@ function ScopedPharmacyCounterConsole({
     try {
       // Use the actual typed read procedure, bypassing query-cache replay. The
       // original device, full Date, optional cash and key are never regenerated.
-      const result = await utils.client.pharmacySales.tenderOutcome.query(original.input);
+      const proof = original.legacyProof && (await original.legacyProof);
+      if (original.legacyProof && !proof) throw new Error(TENDER_STORAGE_MESSAGE);
+      const result = await utils.client.pharmacySales.tenderOutcome.query(
+        proof ? { ...original.input, type: 'CARD', ...proof } : original.input
+      );
       if (
         result.status === 'ACCEPTED' &&
         result.replayUnsafe === true &&
@@ -3436,6 +4440,7 @@ function ScopedPharmacyCounterConsole({
         };
         setTenderOutcome(outcome);
         setTenderReadRequired(true);
+        if (proof) acceptedLegacyCard.current = original;
         // This acknowledgement is historical; only fresh bill/receipt reads
         // may establish today's balance and unlock the next payment.
         await refreshTenderBill('accepted');
@@ -3481,6 +4486,7 @@ function ScopedPharmacyCounterConsole({
       };
       if (
         !original ||
+        original.legacyProof ||
         !branchAuthorized ||
         original.input.saleId !== saleId ||
         tenderInFlight.current ||
@@ -3492,10 +4498,11 @@ function ScopedPharmacyCounterConsole({
       let outcome: CounterTenderResult;
       let resolution: 'accepted' | 'rejected' | null = null;
       try {
+        const { reason, ...approval } = input;
         const result = await utils.client.pharmacySales.discardTenderAttempt.mutate({
           attempt: original.input,
-          reason: input.reason,
-          approval: { staffProfileId: input.staffProfileId, pin: input.pin },
+          reason,
+          approval,
         });
         if (result.status === 'ACCEPTED' && tenderAcknowledgement(result.result)) {
           resolution = 'accepted';
@@ -3536,6 +4543,7 @@ function ScopedPharmacyCounterConsole({
         outcome = {
           status: 'unknown',
           message: `The attempt was not discarded. ${messageFrom(error)} The saved attempt is still locked.`,
+          approvalMatches: matchingProfiles(error),
         };
       }
       setTenderOutcome(outcome);
@@ -3554,13 +4562,10 @@ function ScopedPharmacyCounterConsole({
     setPending('customer');
     try {
       const activeSaleId = await ensureSale();
-      const phoneLast4 = patient.phone?.replace(/\D/g, '').slice(-4);
       const linked = await linkCustomer.mutateAsync({
         branchId,
         saleId: activeSaleId,
-        patientId: patient.patientId,
-        displayName: patient.displayName,
-        ...(phoneLast4?.length === 4 ? { phoneLast4 } : {}),
+        ...customerLinkFields(patient),
       });
       setCustomerId(linked.id);
       setNotice({ tone: 'success', message: 'Loyalty customer linked to this bill.' });
@@ -3605,7 +4610,7 @@ function ScopedPharmacyCounterConsole({
           if (!counterBillMovedOn(error) || freshBill || attemptRef.current) throw error;
           const read = await cartQuery.refetch();
           if (!read.isSuccess || !billClosed(read.data, activeSaleId)) throw error;
-          clearBill();
+          setActiveSale(null);
           linked = await link(await openSale());
         }
         setCustomerId(linked.id);
@@ -3622,7 +4627,17 @@ function ScopedPharmacyCounterConsole({
         setPending(null);
       }
     },
-    [branchId, busy, cartQuery, clearBill, ensureSale, openSale, saleId, scanLoyaltyCard]
+    [
+      branchId,
+      busy,
+      cartQuery,
+      clearBill,
+      ensureSale,
+      openSale,
+      saleId,
+      scanLoyaltyCard,
+      setActiveSale,
+    ]
   );
 
   const redeemCustomerPoints = useCallback(async () => {
@@ -3640,7 +4655,7 @@ function ScopedPharmacyCounterConsole({
       await Promise.all([refreshCart(), customerQuery.refetch()]);
       setNotice({
         tone: 'success',
-        message: `${result.points} points added as a loyalty tender.`,
+        message: `${result.points} points taken off the bill.`,
       });
     } catch (error) {
       setNotice({ tone: 'warning', message: messageFrom(error) });
@@ -3666,7 +4681,14 @@ function ScopedPharmacyCounterConsole({
       setNotice({ tone: 'warning', message: 'Search for the medicine first, then capture it.' });
       return;
     }
-    const capturedUnits = activeRow ? shortfallUnits : quantity;
+    if (!activeRow) {
+      setNotice({
+        tone: 'info',
+        message: 'Press Enter on an unmatched search to record what the customer asked for.',
+      });
+      return;
+    }
+    const capturedUnits = shortfallUnits;
     if (!Number.isSafeInteger(capturedUnits) || capturedUnits <= 0) {
       setNotice({ tone: 'warning', message: 'There is no stock shortfall to capture.' });
       return;
@@ -3676,14 +4698,14 @@ function ScopedPharmacyCounterConsole({
     try {
       const demand = await captureDemand.mutateAsync({
         branchId,
-        ...(saleId ? { saleId } : {}),
+        ...(demandSaleId ? { saleId: demandSaleId } : {}),
         ...(deviceId ? { terminalId: deviceId } : {}),
         requestedQty: Math.max(requestedCanonicalUnits ?? quantity, capturedUnits),
-        ...(activeRow ? { requestedMedicineId: activeRow.medicineId } : {}),
+        requestedMedicineId: activeRow.medicineId,
         requestedText: requested,
         saleUnit: 'UNIT',
         quantity: capturedUnits,
-        reason: activeRow ? 'STOCKOUT' : 'NOT_CARRIED',
+        reason: 'STOCKOUT',
         inventoryRuleSnapshot: {
           query: query.trim(),
           requestedQuantity: quantity,
@@ -3700,7 +4722,10 @@ function ScopedPharmacyCounterConsole({
         tone: 'success',
         message: `Recorded a shortage of ${capturedUnits} ${plural(counterUnitNoun(activeRow?.dosageForm), capturedUnits)} for ${requested}.`,
       });
-      if (demand?.id) setLostSaleCapture({ branchId, demandId: demand.id, requested });
+      if (demand?.id) {
+        setResultsDismissed(false);
+        setLostSaleCapture({ branchId, demandId: demand.id, requested });
+      }
       focusSearch();
     } catch (error) {
       setNotice({ tone: counterErrorTone(error), message: messageFrom(error) });
@@ -3717,7 +4742,7 @@ function ScopedPharmacyCounterConsole({
     focusSearch,
     query,
     quantity,
-    saleId,
+    demandSaleId,
     saleUnit,
     selectedOption,
     requestedCanonicalUnits,
@@ -3730,12 +4755,37 @@ function ScopedPharmacyCounterConsole({
     (choice: LostSaleChoice) => {
       const capture = lostSaleCapture;
       setLostSaleCapture(null);
-      if (!capture) return;
-      setDemandOutcome
-        .mutateAsync({ branchId: capture.branchId, demandId: capture.demandId, ...choice })
-        .catch((error: unknown) => setNotice({ tone: 'warning', message: messageFrom(error) }));
+      if (!capture || capture.branchId !== branchId || !branchAuthorized || busy) return;
+      const save = capture.demandId
+        ? setDemandOutcome.mutateAsync({ branchId, demandId: capture.demandId, ...choice })
+        : captureDemand.mutateAsync({
+            branchId,
+            ...(demandSaleId ? { saleId: demandSaleId } : {}),
+            ...(deviceId ? { terminalId: deviceId } : {}),
+            requestedText: capture.requested,
+            requestedQty: 1,
+            quantity: 1,
+            saleUnit: 'UNIT',
+            reason: 'NOT_CARRIED',
+            inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_CONFIRMED' },
+            ...choice,
+          });
+      void save.catch((error: unknown) =>
+        setNotice({ tone: 'warning', message: messageFrom(error) })
+      );
+      focusSearch();
     },
-    [lostSaleCapture, setDemandOutcome]
+    [
+      branchAuthorized,
+      branchId,
+      busy,
+      focusSearch,
+      lostSaleCapture,
+      setDemandOutcome,
+      captureDemand,
+      demandSaleId,
+      deviceId,
+    ]
   );
   const dismissLostSaleChips = useCallback(() => setLostSaleCapture(null), []);
 
@@ -3779,7 +4829,7 @@ function ScopedPharmacyCounterConsole({
   const pendingPrintAudits = useRef<CounterBrowserPrintAudit[]>([]);
   const printAuditRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushPrintAudits = useCallback(
-    async (attempt = 0): Promise<void> => {
+    async function flush(attempt = 0): Promise<void> {
       if (printAuditRetry.current) {
         clearTimeout(printAuditRetry.current);
         printAuditRetry.current = null;
@@ -3807,7 +4857,7 @@ function ScopedPharmacyCounterConsole({
       }
       if (pendingPrintAudits.current.length > 0 && attempt < PRINT_AUDIT_MAX_RETRIES) {
         printAuditRetry.current = setTimeout(
-          () => void flushPrintAudits(attempt + 1),
+          () => void flush(attempt + 1),
           PRINT_AUDIT_RETRY_MS * 2 ** attempt
         );
       }
@@ -3894,8 +4944,14 @@ function ScopedPharmacyCounterConsole({
           return false;
         }
         // Recording faults do not undo a dialog that has already opened.
-        setLastReceipt({ branchId, receipt });
-        setReceiptReprint(allocation.reprint);
+        // A photo read may have updated this snapshot while the dialog was opening.
+        if (
+          receipt !== presentedReceipt ||
+          sameReceipt(liveReceipt.current?.saved, branchId, receipt)
+        ) {
+          if (receipt !== presentedReceipt) setLastReceipt({ branchId, receipt });
+          setReceiptReprint(allocation.reprint);
+        }
         setNotice({
           tone: 'success',
           persistent: true,
@@ -3918,6 +4974,7 @@ function ScopedPharmacyCounterConsole({
     [
       currentReceipt,
       displayReceipt,
+      presentedReceipt,
       discardReceiptIntent,
       receiptFormat,
       receiptLocale,
@@ -3944,15 +5001,23 @@ function ScopedPharmacyCounterConsole({
           // DEV-977B (Counter v2): with no line form open the key sets "Adds as", the unit the
           // next result is added in.
           if (!activeRow) {
-            setAddUnit(kind);
+            setBillUnit({ kind, explicit: true });
             return;
           }
           const options = activeRow.saleUnits;
+          if (activeRow.releasedSticker) {
+            const requested = options.find((unit) => unit.kind === kind);
+            if (requested?.notSellableReason) {
+              setNotice({ tone: 'warning', message: requested.notSellableReason });
+              return;
+            }
+          }
           const option =
             kind === 'UNIT'
               ? looseSaleUnitOption(options)
-              : (options.find((entry) => entry.kind === kind) ?? null);
+              : (options.find((entry) => entry.kind === kind && !entry.notSellableReason) ?? null);
           if (option) {
+            setBillUnit({ kind, explicit: true });
             setSaleUnit(option.kind);
             return;
           }
@@ -4267,7 +5332,11 @@ function ScopedPharmacyCounterConsole({
     );
   }
 
-  const connectionOnline = online && !offlineMode.serverUnreachable;
+  // Keep the bill and its recovery controls available during a drawer re-open.
+  // The bill panel also holds the retry when payment access cannot be verified.
+  const preparingTill = Boolean(
+    tillStep && canSettlePayments && !saleId && !heldSaleId && !sessionBusy
+  );
   const statusLine = [
     connectionOnline ? 'Online' : 'Offline',
     branches.find((entry) => entry.id === branchId)?.name,
@@ -4277,6 +5346,7 @@ function ScopedPharmacyCounterConsole({
     .join(' · ');
   const searchRows =
     searchCurrent && !searchQuery.isPlaceholderData ? (searchQuery.data?.rows ?? []) : [];
+  const showResultRows = !captureForBranch && searchState === 'ready' && searchRows.length > 0;
   const actionBar = (
     <CounterActionBar>
       <label className="sr-only" htmlFor="counter-branch">
@@ -4288,16 +5358,11 @@ function ScopedPharmacyCounterConsole({
         value={branchId}
         disabled={busy}
         onChange={(event) => {
-          scannerRevision.current += 1;
           setSelectedBranchId(event.target.value);
-          // A voucher and the cashier PIN held for one branch never carry to another.
-          setHeldVoucher(null);
-          setHeldDiscount(null);
+          setNotice(null);
           setLastReceipt(null);
           setReceiptReprint(false);
-          setActiveRow(null);
-          setPendingPack(null);
-          setActiveSale(null);
+          setActiveSale(null, 'branch');
           setHeldSaleId(null);
         }}
         className="h-11 max-w-40 shrink-0 truncate rounded-full border border-border-subtle bg-surface-card px-3.5 text-[13px] font-semibold text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 sm:max-w-56 xl:max-w-44"
@@ -4353,18 +5418,6 @@ function ScopedPharmacyCounterConsole({
           className="shrink-0"
         />
       </div>
-      <Button
-        ref={actionsButtonRef}
-        type="button"
-        variant="ghost"
-        className="order-last h-11 shrink-0 gap-2 px-3"
-        aria-expanded={actionsOpen}
-        aria-controls="counter-actions"
-        onClick={() => setActionsOpen(!actionsOpen)}
-      >
-        <Ellipsis aria-hidden="true" />
-        More
-      </Button>
       {/* DEV-977: below 1280px every action sits in More; from 1280px the everyday ones sit
           in the row and the rest stay in More. One copy of each, so no panel loses state. */}
       <div
@@ -4374,14 +5427,18 @@ function ScopedPharmacyCounterConsole({
       >
         {branchAuthorized ? (
           <CounterOpenBills
+            key={branchId}
             bills={openBillsQuery.data}
-            loading={openBillsQuery.isLoading}
+            loading={openBillsQuery.isLoading || openBillsQuery.isFetching}
+            paused={openBillsQuery.isPaused}
             error={openBillsQuery.isError ? messageFrom(openBillsQuery.error) : null}
             activeSaleId={saleId}
             disabled={busy}
-            onRefresh={() => void refetchOpenBills()}
+            onRefresh={openBillsQuery.isLoading ? refetchOpenBills : openBillsQuery.refetch}
+            onAfterBusy={refetchOpenBills}
             onResume={resumeOpenBill}
             onVoid={voidOpenBill}
+            timeZone={workspaceZone}
           />
         ) : null}
         <CounterReturnPanel
@@ -4390,6 +5447,7 @@ function ScopedPharmacyCounterConsole({
           accountId={accountId}
           deviceId={currentCounterDeviceId}
           businessDate={todayBusinessDate}
+          timeZone={workspaceZone}
         />
         <Link
           className={buttonVariants({
@@ -4407,9 +5465,38 @@ function ScopedPharmacyCounterConsole({
         <div
           className={`${actionsOpen ? 'contents xl:flex' : 'contents xl:hidden'} xl:absolute xl:end-6 xl:top-full xl:z-40 xl:mt-2 xl:w-[20rem] xl:flex-col xl:items-stretch xl:gap-2 xl:rounded-2xl xl:border xl:border-border-default xl:bg-surface-card xl:p-3 xl:shadow-lg`}
         >
+          {actionsOpen && branchAuthorized && (
+            <CounterBranchUnitSetting
+              key={branchId}
+              branchId={branchId}
+              value={branchDefault}
+              requirePaymentDetails={configuredBranch?.requirePaymentDetails ?? false}
+            />
+          )}
+          <CounterPackCheck
+            key={`pack:${branchId}:${saleId}`}
+            branchId={branchId}
+            saleId={saleId ?? ''}
+            lines={cart?.lines ?? []}
+            disabled={packCheckDisabled}
+            refresh={refreshCart}
+          />
+          <CounterDemandSheet
+            key={branchId}
+            branchId={branchId}
+            saleId={demandSaleId}
+            query={activeRow?.displayName ?? query}
+            medicines={activeRow ? [activeRow, ...searchRows] : searchRows}
+            customer={customerQuery.data?.customer ?? null}
+            disabled={busy || !connectionOnline}
+            onSaved={(message) => setNotice({ tone: 'success', message })}
+          />
           {canSettlePayments ? (
             <CounterKhataPaymentPanel
               branchId={branchId}
+              initialFamilyAccountId={
+                branchId === initialBranchId ? initialKhataAccountId : undefined
+              }
               organizationId={organizationId}
               accountId={accountId}
               deviceId={currentCounterDeviceId}
@@ -4436,13 +5523,25 @@ function ScopedPharmacyCounterConsole({
           )}
         </div>
       </div>
+      <Button
+        ref={actionsButtonRef}
+        type="button"
+        variant="ghost"
+        className="h-11 shrink-0 gap-2 px-3 xl:px-2"
+        aria-expanded={actionsOpen}
+        aria-controls="counter-actions"
+        onClick={() => setActionsOpen(!actionsOpen)}
+      >
+        <Ellipsis aria-hidden="true" />
+        More
+      </Button>
     </CounterActionBar>
   );
   const counterBody = (
     <>
       <nav
         aria-label="Counter shortcuts"
-        className="sr-only focus-within:not-sr-only focus-within:mb-3"
+        className="sr-only focus-within:not-sr-only focus-within:p-2"
       >
         <a
           href="#counter-scan-search"
@@ -4454,14 +5553,16 @@ function ScopedPharmacyCounterConsole({
           }}
           className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
         >
-          Skip to scan or search
+          {tillStep ? `Skip to ${tillStep.toLowerCase()}` : 'Skip to scan or search'}
         </a>
-        <a
-          href="#counter-bill-total"
-          className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          Skip to bill total
-        </a>
+        {!preparingTill && (
+          <a
+            href="#counter-bill-total"
+            className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Skip to bill total
+          </a>
+        )}
       </nav>
       {/* Reserve space outside the scroller: one reason stays visible without covering controls. */}
       {counterBusyReason ? (
@@ -4530,15 +5631,21 @@ function ScopedPharmacyCounterConsole({
         </div>
       )}
       <div
-        className="min-h-0 flex-1 overflow-y-auto pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]"
+        className={
+          preparingTill
+            ? 'min-h-0 flex-1 overflow-y-auto'
+            : 'min-h-0 flex-1 overflow-y-auto pb-28 max-lg:scroll-pt-36 max-lg:scroll-pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]'
+        }
         data-counter-console=""
       >
         {/* From 1024px this wrapper steps aside (display: contents) and its sections take
             their places in the counter grid: search and bill on the left, the line being
             added on the right. */}
-        <div className="min-w-0 lg:contents">
+        <div className={preparingTill ? 'mx-auto w-full max-w-3xl' : 'min-w-0 lg:contents'}>
           {branchAuthorized && !saleId && saleReadiness.data ? (
-            <div className="shrink-0 px-4 pt-3 lg:col-start-1 lg:row-start-1 lg:border-e lg:border-border-subtle lg:px-6 lg:pt-4">
+            <div
+              className={`shrink-0 px-4 pt-3 lg:col-start-1 lg:row-start-1 lg:px-6 lg:pt-4 ${preparingTill ? '' : 'lg:border-e lg:border-border-subtle'}`}
+            >
               <CounterSaleReadiness
                 readiness={saleReadiness.data}
                 branchId={branchId}
@@ -4552,15 +5659,15 @@ function ScopedPharmacyCounterConsole({
           <section
             id="counter-scan-search"
             tabIndex={-1}
-            aria-label="Counter bill"
-            className="relative z-10 shrink-0 border-b border-border-subtle bg-surface-page px-4 py-3 outline-none focus-visible:outline-2 focus-visible:outline-ring max-lg:sticky max-lg:top-0 lg:col-start-1 lg:row-start-2 lg:self-start lg:border-e lg:px-6 lg:pt-4 lg:pb-3.5"
+            aria-label={tillStep ?? 'Counter bill'}
+            className={`relative z-10 shrink-0 border-b border-border-subtle bg-surface-page px-4 py-3 outline-none focus-visible:outline-2 focus-visible:outline-ring lg:col-start-1 lg:row-start-2 lg:self-start lg:px-6 lg:pt-4 lg:pb-3.5 ${preparingTill ? 'border-transparent' : 'lg:border-e'} ${tillStep ? '' : 'max-lg:sticky max-lg:top-0'}`}
           >
             {/* DEV-972: the search help sits beside the heading, so the medicines found start
                 directly under the search box. DEV-977: both are announced, not drawn; the
                 field shows its key and the results list shows how to move through it. */}
             <div className="sr-only">
-              <h2>Scan or search</h2>
-              {!dayClosed && !drawerRequired ? (
+              <h2>{tillStep ?? 'Scan or search'}</h2>
+              {!tillStep ? (
                 <p id="counter-search-help">
                   {formatBinding(keymap.bindings.focusSearch)} focuses search. Enter adds the
                   selected medicine, or a barcode. {formatBinding(keymap.bindings.openTender)} opens
@@ -4571,9 +5678,9 @@ function ScopedPharmacyCounterConsole({
             <div className="space-y-2.5">
               {notice && !receiptPrintNotice ? (
                 <div
-                  role={notice.tone === 'success' || notice.tone === 'info' ? 'status' : 'alert'}
+                  role={floatingNotice ? 'status' : 'alert'}
                   aria-live="polite"
-                  className={`flex items-center gap-3 rounded-lg border p-3 ${notice.tone === 'success' || notice.tone === 'info' ? 'fixed inset-x-4 bottom-24 z-50 mx-auto max-w-lg bg-surface-card shadow-sm lg:start-11 lg:end-auto lg:bottom-11 lg:mx-0 lg:w-[35rem]' : ''} ${
+                  className={`flex items-center gap-3 rounded-lg border p-3 ${passiveNotice ? 'pointer-events-none' : ''} ${floatingNotice ? 'fixed inset-x-4 bottom-24 z-50 mx-auto max-w-lg bg-surface-card shadow-sm lg:start-11 lg:end-auto lg:bottom-11 lg:mx-0 lg:w-[35rem]' : ''} ${
                     notice.tone === 'danger'
                       ? 'border-destructive/30 bg-destructive/10'
                       : notice.tone === 'warning'
@@ -4587,20 +5694,6 @@ function ScopedPharmacyCounterConsole({
                   <div className="min-w-0 space-y-2 text-sm">
                     <p className="text-text-body">{notice.message}</p>
                     {notice.setup ? <CounterSetupNextStep advice={notice.setup} /> : null}
-                    {notice.inventoryBranchId ? (
-                      <Link
-                        href={`/pharmacy/inventory?branch=${encodeURIComponent(notice.inventoryBranchId)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        prefetch={false}
-                        className={buttonVariants({
-                          variant: 'outline',
-                          className: 'h-auto min-h-11 whitespace-normal',
-                        })}
-                      >
-                        Open Inventory to review pack breaking (new tab)
-                      </Link>
-                    ) : null}
                   </div>
                   {notice.persistent ? (
                     <Button
@@ -4614,15 +5707,6 @@ function ScopedPharmacyCounterConsole({
                   ) : null}
                 </div>
               ) : null}
-              {lostSaleCapture && lostSaleCapture.branchId === branchId ? (
-                <CounterLostSaleChips
-                  key={lostSaleCapture.demandId}
-                  requested={lostSaleCapture.requested}
-                  onChoose={chooseLostSaleOutcome}
-                  onDismiss={dismissLostSaleChips}
-                />
-              ) : null}
-
               {dayClosed ? (
                 <div
                   role="status"
@@ -4724,6 +5808,7 @@ function ScopedPharmacyCounterConsole({
                   currency={cashShift.currency}
                   timeZone={workspaceZone ?? 'UTC'}
                   actorIsManager={actorIsManager}
+                  canCloseShift={canCloseShift}
                   cashiers={actorIsManager ? drawerCashiers.data : undefined}
                   currentUserId={accountId}
                   onChanged={() => void utils.pharmacySales.drawerStatus.invalidate()}
@@ -4739,6 +5824,7 @@ function ScopedPharmacyCounterConsole({
                       currency={cashShift.currency}
                       timeZone={workspaceZone ?? 'UTC'}
                       actorIsManager={actorIsManager}
+                      canCloseShift={canCloseShift}
                       cashiers={actorIsManager ? drawerCashiers.data : undefined}
                       currentUserId={accountId}
                       onChanged={() => void utils.pharmacySales.drawerStatus.invalidate()}
@@ -4782,8 +5868,11 @@ function ScopedPharmacyCounterConsole({
                         Scan or search
                       </Label>
                       <CounterScanInput
+                        key={scanInputKey}
                         id="counter-search"
                         ref={searchRef}
+                        aria-controls="counter-search-results"
+                        onClick={() => setResultsDismissed(false)}
                         // POS-01: focus rests here for the whole bill, so F-keys stay live in this field.
                         data-counter-scan=""
                         autoFocus
@@ -4809,7 +5898,9 @@ function ScopedPharmacyCounterConsole({
                             : 'counter-search-help'
                         }
                         onDraftChange={(text) => {
+                          setLostSaleCapture(null);
                           scannerRevision.current += 1;
+                          setPackScanBranch(null);
                           setResultsDismissed(false);
                           // Results follow the field once it is too short to search;
                           // longer drafts reach the parent when their debounce fires.
@@ -4831,16 +5922,24 @@ function ScopedPharmacyCounterConsole({
                             !searchQuery.isPlaceholderData
                               ? (searchQuery.data?.rows ?? [])
                               : [];
-                          const resultsShown = searchState !== 'idle' && !resultsDismissed;
                           // DEV-977B (Counter v2): Escape closes the results over the bill.
                           if (
                             event.key === 'Escape' &&
-                            resultsShown &&
+                            (resultsShown ||
+                              captureForBranch ||
+                              scannerInFlight.current ||
+                              event.currentTarget.value.trim()) &&
                             !event.nativeEvent.isComposing
                           ) {
                             event.preventDefault();
-                            setResultsDismissed(true);
-                            setHighlightId(null);
+                            dismissResults();
+                            return;
+                          }
+                          // The outcome prompt replaces the results. Enter must not add a hidden
+                          // result, submit the staged line or repeat a barcode behind the prompt.
+                          if (captureForBranch) {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing)
+                              event.preventDefault();
                             return;
                           }
                           // DEV-977B: Shift+Enter opens the line form for the highlighted result
@@ -4856,7 +5955,7 @@ function ScopedPharmacyCounterConsole({
                             const target =
                               readyRows.find((row) => row.medicineId === highlightId) ??
                               readyRows[0];
-                            if (!target) return;
+                            if (!resultsShown || !target) return;
                             event.preventDefault();
                             stageWithOptions(target);
                             return;
@@ -4881,9 +5980,11 @@ function ScopedPharmacyCounterConsole({
                             )
                               return;
                             event.preventDefault();
-                            const index = rows.findIndex(
-                              (row) => row.medicineId === (highlightId ?? activeRow?.medicineId)
-                            );
+                            const index = resultsShown
+                              ? rows.findIndex(
+                                  (row) => row.medicineId === (highlightId ?? activeRow?.medicineId)
+                                )
+                              : -1;
                             const next =
                               event.key === 'ArrowDown'
                                 ? (index + 1) % rows.length
@@ -4914,9 +6015,10 @@ function ScopedPharmacyCounterConsole({
                           }
                           // DEV-977B (Counter v2, A6): Enter adds the highlighted result (the
                           // first one until the arrows move) in one step.
-                          const highlighted = highlightId
-                            ? readyRows.find((row) => row.medicineId === highlightId)
-                            : undefined;
+                          const highlighted =
+                            resultsShown && highlightId
+                              ? readyRows.find((row) => row.medicineId === highlightId)
+                              : undefined;
                           if (highlighted) {
                             addRowNow(highlighted);
                             return;
@@ -4940,8 +6042,8 @@ function ScopedPharmacyCounterConsole({
                         aria-invalid={searchState === 'error' || undefined}
                         className={
                           searchState === 'error'
-                            ? 'h-14 rounded-[var(--radius-sm)] border-[1.5px] border-border-default bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--destructive)] md:text-[17px] dark:bg-surface-card'
-                            : 'h-14 rounded-[var(--radius-sm)] border-[1.5px] border-border-default bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--text-muted)] md:text-[17px] dark:bg-surface-card'
+                            ? 'h-14 rounded-[var(--radius-sm)] border-[1.5px] bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--destructive)] md:text-[17px] dark:bg-surface-card'
+                            : 'h-14 rounded-[var(--radius-sm)] border-[1.5px] bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--text-muted)] md:text-[17px] dark:bg-surface-card'
                         }
                       />
                     </div>
@@ -4979,7 +6081,7 @@ function ScopedPharmacyCounterConsole({
                     >
                       <ShieldCheck aria-hidden="true" />
                       <span className="hidden md:inline">{safetyLabel}</span>
-                      <span className="md:hidden">{blocked ? 'Safety block' : 'No blocks'}</span>
+                      <span className="md:hidden">{blocked ? blockSummary : 'No blocks'}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -5009,7 +6111,7 @@ function ScopedPharmacyCounterConsole({
                               aria-checked={checked}
                               aria-keyshortcuts={chordFor(kind)}
                               title={chordFor(kind)}
-                              onClick={() => setAddUnit(checked ? null : kind)}
+                              onClick={() => setBillUnit({ kind, explicit: true })}
                               className={`min-h-11 px-3 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 ${
                                 checked
                                   ? 'bg-text-strong text-surface-card'
@@ -5017,7 +6119,10 @@ function ScopedPharmacyCounterConsole({
                               }`}
                             >
                               {kind === 'PACK' ? 'Pack' : kind === 'STRIP' ? 'Strip' : 'Unit'}
-                              <span className="ms-1.5 hidden font-mono text-xs font-normal opacity-70 xl:inline">
+                              <span
+                                aria-hidden="true"
+                                className="ms-1.5 hidden font-mono text-xs font-normal opacity-70 xl:inline"
+                              >
                                 {chordFor(kind)}
                               </span>
                             </button>
@@ -5032,51 +6137,90 @@ function ScopedPharmacyCounterConsole({
             {/* DEV-977 (Counter v2, A6 and B5): results drop over the bill. While the
                 field is too short to search they stay in place for screen readers only. */}
             <div
+              id="counter-search-results"
+              hidden={Boolean(tillStep)}
+              ref={resultScrollRef}
               data-counter-results=""
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  dismissResults();
+                }
+              }}
               className={
-                searchState === 'idle'
+                searchState === 'idle' && !captureForBranch
                   ? 'sr-only'
                   : resultsDismissed
                     ? 'hidden'
-                    : 'absolute inset-x-3 top-full z-20 -mt-1 max-h-[min(35rem,calc(100dvh-12.5rem))] overflow-y-auto rounded-2xl border border-border-default bg-surface-card shadow-lg lg:inset-x-6 lg:max-h-[calc(100dvh-18.75rem)]'
+                    : 'absolute inset-x-3 top-full z-20 -mt-1 max-h-[min(35rem,calc(100dvh-12.5rem),var(--counter-results-space,100dvh))] overflow-y-auto rounded-2xl border border-border-default bg-surface-card shadow-lg lg:inset-x-6 lg:max-h-[min(calc(100dvh-18.75rem),var(--counter-results-space,100dvh))]'
               }
             >
-              {searchState === 'ready' && searchRows.length > 0 ? (
-                <div className="sticky top-0 z-10 flex flex-wrap justify-between gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-card px-4 py-2.5 text-xs text-text-muted">
-                  <span>
-                    {searchRows.length} {searchRows.length === 1 ? 'result' : 'results'}
-                    {searchQuery.data?.truncated ? ' (more match: keep typing)' : ''}
+              {resultsShown && !captureForBranch ? (
+                <div
+                  data-counter-results-heading=""
+                  className="sticky top-0 z-10 flex items-center gap-2 border-b border-border-subtle bg-surface-card ps-4 pe-1 text-xs text-text-muted"
+                >
+                  <span className="me-auto">
+                    {searchState === 'ready'
+                      ? `${searchRows.length} ${searchRows.length === 1 ? 'result' : 'results'}${searchQuery.data?.truncated ? ' (more match: keep typing)' : ''}`
+                      : 'Search results'}
                   </span>
-                  <span aria-hidden="true">↑ ↓ move · Enter adds · Esc closes</span>
+                  {showResultRows ? (
+                    <span aria-hidden="true" className="hidden sm:inline">
+                      ↑ ↓ move · Enter adds · Esc closes
+                    </span>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="touch"
+                    aria-label="Close search results"
+                    onClick={dismissResults}
+                  >
+                    <X aria-hidden="true" /> Close
+                  </Button>
                 </div>
               ) : null}
-              <div className={searchState === 'ready' && searchRows.length > 0 ? '' : 'p-4'}>
-                <CounterSearchResults
-                  rows={
-                    searchCurrent && !searchQuery.isPlaceholderData
-                      ? (searchQuery.data?.rows ?? [])
-                      : []
-                  }
-                  state={searchState}
-                  query={trimmedQuery}
-                  disabled={busy || !branchAuthorized}
-                  disabledReasonId={branchControlReason ? 'counter-branch-reason' : undefined}
-                  activeMedicineId={
-                    highlightId ??
-                    activeRow?.medicineId ??
-                    (searchState === 'ready' ? (searchRows[0]?.medicineId ?? null) : null)
-                  }
-                  error={searchQuery.error ? messageFrom(searchQuery.error) : null}
-                  onSelect={stageRow}
-                  onAdd={addRowNow}
-                  slow={slowSearch}
-                  onCaptureDemand={() => void captureShortfall()}
-                  onRetry={() => {
-                    if (searchCurrent) void searchQuery.refetch();
-                  }}
-                />
+              <div data-counter-result-rows="" className={showResultRows ? '' : 'p-4'}>
+                {captureForBranch ? (
+                  <CounterLostSaleChips
+                    key={captureForBranch.requested}
+                    requested={captureForBranch.requested}
+                    unmatched={captureForBranch.unmatched}
+                    onChoose={chooseLostSaleOutcome}
+                    onDismiss={dismissLostSaleChips}
+                  />
+                ) : (
+                  <CounterSearchResults
+                    rows={
+                      searchCurrent && !searchQuery.isPlaceholderData
+                        ? (searchQuery.data?.rows ?? [])
+                        : []
+                    }
+                    state={searchState}
+                    query={trimmedQuery}
+                    disabled={busy || !branchAuthorized}
+                    disabledReasonId={branchControlReason ? 'counter-branch-reason' : undefined}
+                    activeMedicineId={
+                      highlightId ??
+                      activeRow?.medicineId ??
+                      (searchState === 'ready' ? (searchRows[0]?.medicineId ?? null) : null)
+                    }
+                    error={searchQuery.error ? messageFrom(searchQuery.error) : null}
+                    errorCode={searchQuery.error?.data?.code ?? null}
+                    onSelect={stageRow}
+                    onStageWithOptions={stageWithOptions}
+                    onAdd={addRowNow}
+                    slow={slowSearch}
+                    emptySearchHint="Press Enter if the customer was asking for this item."
+                    onCaptureDemand={() => void captureShortfall()}
+                    onRetry={() => {
+                      if (searchCurrent) void searchQuery.refetch();
+                    }}
+                  />
+                )}
               </div>
-              {searchState === 'ready' && searchRows.length > 0 ? (
+              {showResultRows ? (
                 <p
                   aria-hidden="true"
                   className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border-subtle px-4 py-2.5 text-xs text-text-muted"
@@ -5097,6 +6241,7 @@ function ScopedPharmacyCounterConsole({
               exception, above the bill, so the totals and Take payment are never covered. */}
           <div
             data-counter-bill-column=""
+            hidden={preparingTill}
             className="min-w-0 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:overflow-y-auto lg:border-e lg:border-border-subtle"
           >
             {activeRow && !drawerRequired && !dayClosed ? (
@@ -5125,10 +6270,10 @@ function ScopedPharmacyCounterConsole({
                           activeRow.dosageForm,
                           activeRow.batchNumber
                             ? `Batch ${activeRow.batchNumber}`
-                            : activeRow.recommendedLotId
+                            : showBatch
                               ? 'Batch not recorded'
                               : null,
-                          activeRow.nearestSafeExpiry || activeRow.recommendedLotId
+                          activeRow.nearestSafeExpiry || showBatch
                             ? formatShortExpiry(activeRow.nearestSafeExpiry)
                             : null,
                           locationLabel,
@@ -5142,9 +6287,9 @@ function ScopedPharmacyCounterConsole({
                         inline
                         options={activeRow.saleUnits}
                         dosageForm={activeRow.dosageForm}
-                        priceFor={(option) =>
-                          counterSelectionPreview(activeRow, option, 1)?.unitPriceMinor ?? null
-                        }
+                        priceFor={priceFor}
+                        deferPrice={!quoteKnown}
+                        branchShortfallUnits={shortfallUnits}
                         onHandUnits={activeRow.onHandUnits}
                         selected={saleUnit}
                         quantity={quantityText}
@@ -5207,9 +6352,11 @@ function ScopedPharmacyCounterConsole({
                     </Button>
                     {!busy && !preview?.sufficient ? (
                       <p id="counter-add-to-cart-reason" className="text-xs text-text-muted">
-                        {preview
-                          ? 'Not enough stock for this quantity. Reduce it or record the shortage.'
-                          : counterAddToCartBlockReason(activeRow, selectedOption, quantity)}
+                        {!preview
+                          ? counterAddToCartBlockReason(activeRow, selectedOption, quantity)
+                          : shortfallUnits > 0
+                            ? 'Not enough stock for this quantity. Reduce it or record the shortage.'
+                            : 'Not enough for this selection. Reduce the quantity or check another batch or size.'}
                       </p>
                     ) : null}
                   </div>
@@ -5217,14 +6364,17 @@ function ScopedPharmacyCounterConsole({
                     <span>
                       {lotOverride?.inventoryLotId
                         ? `Selected batch ${lotOptionsQuery.data?.find((lot) => lot.inventoryLotId === lotOverride.inventoryLotId)?.batchNumber ?? 'override'} will be used with a recorded reason.`
-                        : activeRow.recommendedLotId && activeRow.batchNumber
-                          ? `Earliest-expiry batch${activeRow.batchNumber ? ` ${activeRow.batchNumber}` : ''} is used; more batches are added if needed.`
-                          : activeRow.onHandUnits === 0 && activeRow.blocked.length === 0
-                            ? 'No batch of this medicine is in stock here.'
-                            : 'No batch can be sold here right now.'}
+                        : activeRow.releasedSticker || (showBatch && preview && !quoteKnown)
+                          ? 'Price depends on the batches used. Check the total in Cart before taking payment.'
+                          : activeRow.recommendedLotId && activeRow.batchNumber
+                            ? `Earliest-expiry batch${activeRow.batchNumber ? ` ${activeRow.batchNumber}` : ''} is used; more batches are added if needed.`
+                            : activeRow.onHandUnits === 0 && activeRow.blocked.length === 0
+                              ? 'No batch of this medicine is in stock here.'
+                              : 'No batch can be sold here right now.'}
                     </span>
                     <CounterLotOverride
                       value={lotOverride}
+                      timeZone={workspaceZone}
                       lots={lotOptionsQuery.data ?? []}
                       state={
                         lotOptionsQuery.isError
@@ -5236,17 +6386,34 @@ function ScopedPharmacyCounterConsole({
                       error={lotOptionsQuery.error ? messageFrom(lotOptionsQuery.error) : null}
                       disabled={busy}
                       onChange={(next) => {
-                        // An explicit batch choice replaces the scanned sticker's lot pin;
-                        // otherwise the server refuses the chosen batch as a mismatch.
-                        // Merely opening the picker (lotOverride still null) keeps the pin.
-                        setActiveRow((current) =>
+                        // Opening the picker or editing the same batch keeps the sticker.
+                        if (
                           lotOverride !== null &&
-                          current?.labelLot &&
-                          next?.inventoryLotId !== current.labelLot.inventoryLotId
-                            ? { ...current, labelLot: null }
-                            : current
+                          activeRow.labelLot &&
+                          next?.inventoryLotId !== activeRow.labelLot.inventoryLotId
+                        ) {
+                          const released = releaseShelfLabel(activeRow, saleUnit);
+                          if (!released) {
+                            setNotice({
+                              tone: 'warning',
+                              message:
+                                'The shelf label is still selected. Search by medicine name and select the size again to change batches.',
+                            });
+                            return;
+                          }
+                          setActiveRow(released);
+                          setNotice((current) =>
+                            current?.tone === 'warning' && !current.persistent && !current.setup
+                              ? null
+                              : current
+                          );
+                        }
+                        // A reason belongs to one batch, even when changing via the FEFO radio.
+                        setLotOverride(
+                          next && next.inventoryLotId !== lotOverride?.inventoryLotId
+                            ? { ...next, reason: '' }
+                            : next
                         );
-                        setLotOverride(next);
                       }}
                       onRetry={() => void lotOptionsQuery.refetch()}
                     />
@@ -5262,7 +6429,9 @@ function ScopedPharmacyCounterConsole({
               <h2 className="sr-only">Cart</h2>
               <CounterCartPanel
                 cart={cart}
-                alerts={alerts}
+                currency={branchesQuery.data?.currency}
+                alerts={displayedAlerts}
+                timeZone={workspaceZone}
                 state={
                   !saleId
                     ? 'idle'
@@ -5289,6 +6458,7 @@ function ScopedPharmacyCounterConsole({
                     cart.totals.tenderedMinor > 0 ||
                     Boolean(attempt),
                   unitOptions: lineUnitOptions,
+                  hasPartialUnits: (line) => billUnitHints()?.byLine.has(line.saleLineId) ?? false,
                   onChange: (line, next) => void changeBillLine(line, next),
                   onRemove: (line) => void removeBillLine(line),
                 }}
@@ -5317,6 +6487,7 @@ function ScopedPharmacyCounterConsole({
         </div>
         <aside
           id="counter-bill-total"
+          hidden={preparingTill}
           tabIndex={-1}
           aria-label="Bill total"
           className="flex min-w-0 flex-col gap-3.5 p-4 outline-none lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto lg:bg-surface-card lg:p-5 [&_button]:rounded-[var(--radius-sm)]"
@@ -5330,10 +6501,11 @@ function ScopedPharmacyCounterConsole({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-semibold text-text-strong">
-                {customerQuery.data?.customer.displayName ?? 'Walk-in customer'}
+                {customerQuery.data?.customer.displayName ??
+                  (billHasCustomer ? 'Customer' : 'Walk-in customer')}
               </span>
               <span className="block text-xs text-text-muted">
-                {customerQuery.data ? 'Linked to this bill' : 'No customer on this bill'}
+                {billHasCustomer ? 'Linked to this bill' : 'No customer on this bill'}
               </span>
             </span>
             <Button
@@ -5342,7 +6514,7 @@ function ScopedPharmacyCounterConsole({
               className="h-11 shrink-0 px-3 text-[13px]"
               onClick={() => setLoyaltyOpen(true)}
             >
-              {customerQuery.data ? 'Change' : 'Link customer'}
+              {billHasCustomer ? 'Change' : 'Link customer'}
             </Button>
           </div>
           {/* DEV-972: the next item's voucher and discount sit in the bill total's own header
@@ -5357,6 +6529,7 @@ function ScopedPharmacyCounterConsole({
                   className="flex flex-wrap items-center gap-2"
                 >
                   <CounterVoucherEntry
+                    key={billScope}
                     branchId={branchId}
                     held={heldVoucher}
                     disabled={busy || !branchAuthorized || !online || Boolean(heldDiscount)}
@@ -5376,6 +6549,30 @@ function ScopedPharmacyCounterConsole({
                     held={heldDiscount}
                     disabled={busy || !branchAuthorized || !online || Boolean(heldVoucher)}
                     returnFocus={searchRef}
+                    key={`discount:${billScope}`}
+                    billLines={
+                      currentBill && cart && cart.status === 'OPEN' && !cart.totals.tenderedMinor
+                        ? {
+                            lines: cart.lines,
+                            apply: async (saleLineId, discount, requestId, discountApproval) => {
+                              await utils.client.pharmacySales.discountBillLine.mutate({
+                                branchId,
+                                saleId: cart.saleId,
+                                saleLineId,
+                                discount,
+                                requestId,
+                                deviceId: currentCounterDeviceId(),
+                                discountApproval,
+                              });
+                              await refreshCart();
+                              setNotice({
+                                tone: 'success',
+                                message: 'Discount recorded against the selected bill line.',
+                              });
+                            },
+                          }
+                        : undefined
+                    }
                     wholeBill={sheetWholeBill}
                     approvers={sheetApprovers}
                     onOpenChange={setDiscountSheetOpen}
@@ -5521,6 +6718,16 @@ function ScopedPharmacyCounterConsole({
               {payDisabledReason ?? 'Cash, card, bank transfer, wallet or khata.'}
             </p>
           )}
+          {balanceAnnouncement && !paymentOpen && (
+            <p role="status" className="text-sm text-text-body">
+              {balanceAnnouncement}
+            </p>
+          )}
+          {failedBalanceRead && !paymentOpen && (
+            <Button variant="outline" onClick={() => void refreshTenderBill()}>
+              Refresh bill
+            </Button>
+          )}
           {canSettlePayments && billState !== 'ready' && billState !== 'settled' && saleId ? (
             <Button variant="outline" className="min-h-11 w-full" onClick={openPayment}>
               Review payment status
@@ -5573,18 +6780,25 @@ function ScopedPharmacyCounterConsole({
           ) : null}
           {packApproval ? (
             <CounterPackApprovalDialog
+              key={JSON.stringify(packApproval)}
+              matches={packApproval.matches}
+              pharmacist={packApproval.pharmacist}
               medicineName={packApproval.medicineName}
               copy={
                 packApproval.discount
                   ? {
                       title: 'Approve this discount?',
-                      description: `${packApproval.medicineName}: a discount of ${packApproval.discount}. A manager or owner must enter a fresh PIN. A solo owner can enter their own PIN. The approval is recorded in the audit.`,
+                      description: `${packApproval.medicineName}: a discount of ${packApproval.discount}. ${approvalCopy.managerInstruction} The approval is recorded in the audit.`,
                       confirm: 'Approve discount',
                     }
                   : undefined
               }
               loadApprovers={
-                packApproval.discount ? loadDiscountApprovers : loadScannedPackApprovers
+                packApproval.pharmacist
+                  ? loadFefoApprovers
+                  : packApproval.discount
+                    ? loadDiscountApprovers
+                    : loadScannedPackApprovers
               }
               onCancel={() => finishPackApproval(null)}
               onConfirm={finishPackApproval}
@@ -5651,49 +6865,70 @@ function ScopedPharmacyCounterConsole({
           />
         </aside>
       </div>
-      <div
-        aria-label="Phone payment"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border-default bg-surface-card px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
-      >
-        <div className="min-w-0 flex-1">
-          <p id="counter-phone-pay-reason" className="text-xs text-text-muted">
-            {canSettlePayments || settlementDenied
-              ? (payDisabledReason ?? 'Balance due')
-              : 'Balance due'}
-          </p>
-          <p className="text-2xl leading-tight font-semibold text-text-strong tabular-nums">
-            {balanceMinor === null ? '—' : formatMinor(balanceMinor)}
-          </p>
+      {!preparingTill && (
+        <div
+          ref={phonePaymentRef}
+          aria-label="Phone payment"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border-default bg-surface-card px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
+        >
+          <div className="min-w-0 flex-1">
+            <p id="counter-phone-pay-reason" className="text-xs text-text-muted">
+              {billState === 'settled'
+                ? `Paid · receipt ${cart?.receiptNumber}`
+                : canSettlePayments || settlementDenied
+                  ? (payDisabledReason ?? 'Balance due')
+                  : 'Balance due'}
+            </p>
+            <p className="break-words text-2xl leading-tight font-semibold text-text-strong tabular-nums">
+              {billState === 'settled'
+                ? formatMinor(paidMinor)
+                : balanceMinor === null
+                  ? '—'
+                  : formatMinor(balanceMinor)}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            className="h-14 min-w-11 rounded-[var(--radius-sm)]"
+            onClick={() =>
+              document.getElementById('counter-bill-total')?.scrollIntoView({ block: 'start' })
+            }
+          >
+            Bill
+          </Button>
+          {billState === 'settled' ? (
+            <Button className="h-14 text-base" disabled={busy} onClick={startNextBill}>
+              Start next bill
+            </Button>
+          ) : (
+            <Button
+              className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
+              disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
+              // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
+              aria-describedby={
+                canSettlePayments || settlementDenied
+                  ? 'counter-phone-pay-reason'
+                  : 'counter-pay-reason'
+              }
+              onClick={openPayment}
+            >
+              Take payment{' '}
+              <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
+            </Button>
+          )}
         </div>
-        <Button
-          variant="outline"
-          className="h-14 min-w-11 rounded-[var(--radius-sm)]"
-          onClick={() =>
-            document.getElementById('counter-bill-total')?.scrollIntoView({ block: 'start' })
-          }
-        >
-          Bill
-        </Button>
-        <Button
-          className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
-          disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
-          // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
-          aria-describedby={
-            canSettlePayments || settlementDenied
-              ? 'counter-phone-pay-reason'
-              : 'counter-pay-reason'
-          }
-          onClick={openPayment}
-        >
-          Take payment{' '}
-          <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
-        </Button>
-      </div>
+      )}
       <CounterOverlay
         title="Take payment"
         // Counter v2 (A2, C4): the sheet's name carries the bill total, as drawn.
         titleDetail={currentBill ? formatMinor(cart.totals.netMinor) : undefined}
-        eyebrow={`Bill · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`}
+        eyebrow={
+          checkingAgedBill ? (
+            <span role="status">Checking the bill balance…</span>
+          ) : (
+            `Bill · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`
+          )
+        }
         variant="wide"
         enabled={canSettlePayments}
         open={paymentOpen}
@@ -5716,21 +6951,37 @@ function ScopedPharmacyCounterConsole({
           ref={tenderRef}
           prepaidBalanceMinor={currentBill ? cart.prepaidBalanceMinor : undefined}
           confirmedChangeMinor={confirmedChangeMinor}
+          requirePaymentDetails={configuredBranch?.requirePaymentDetails ?? true}
           manualSettings={manualSettings.data?.settings}
           drawerOpen={drawerQuery.isSuccess ? Boolean(openDrawerSession) : undefined}
           manualSettingsLoading={manualSettings.isLoading}
           manualSettingsError={manualSettings.isError}
           onReloadManualSettings={() => void manualSettings.refetch()}
           loadKhataAccounts={loadKhataAccounts}
+          khataCustomerId={customerId}
+          searchKhataCustomers={unlinkedBill ? searchKhataCustomers : undefined}
+          linkKhataCustomer={unlinkedBill && !paidMinor ? linkKhataCustomer : undefined}
           reauthenticateOwner={reauthenticateOwner}
           loadKhataApprovers={loadKhataApprovers}
           printKhataStatement={printKhataStatement}
           signUpKhata={signUpKhata}
+          allowKhataSignupDuringCheck={Boolean(
+            currentBill &&
+            cart.status === 'OPEN' &&
+            branchAuthorized &&
+            connectionOnline &&
+            recoveryReady &&
+            !attempt &&
+            !pending &&
+            !checkingOutcome &&
+            !unknownTender
+          )}
           khataSignupPatient={khataSignupPatient}
           balanceMinor={balanceMinor}
           tenders={currentBill ? cart.tenders : undefined}
           state={billState}
           blocked={blocked}
+          blockedReason={packBlocked ? packBlockReason : undefined}
           pending={pending === 'tender'}
           queued={paymentQueued}
           disabled={busy || !saleId}
@@ -5755,18 +7006,21 @@ function ScopedPharmacyCounterConsole({
           onCheckOutcome={
             attempt && tenderOutcome?.status === 'unknown' ? checkPaymentOutcome : undefined
           }
-          onDiscardAttempt={discardPaymentAttempt}
+          onDiscardAttempt={attempt?.legacyProof ? undefined : discardPaymentAttempt}
           loadDiscardApprovers={loadDiscardApprovers}
+          balanceAnnouncement={balanceAnnouncement}
           error={
-            storageError
-              ? TENDER_STORAGE_MESSAGE
-              : cartQuery.isError
-                ? 'This bill could not be read. Check your access and refresh this bill before taking payment.'
-                : tenderReadRequired && pending !== 'tender'
-                  ? tenderOutcome?.status === 'accepted'
-                    ? 'Payment recorded, but the bill refresh is incomplete. Refresh this bill before taking another payment.'
-                    : 'Refresh this bill to verify its current state.'
-                  : null
+            failedBalanceRead
+              ? 'Could not check the bill balance. Refresh the bill to try again.'
+              : storageError
+                ? TENDER_STORAGE_MESSAGE
+                : cartQuery.isError
+                  ? 'This bill could not be read. Check your access and refresh this bill before taking payment.'
+                  : tenderReadRequired && pending !== 'tender'
+                    ? tenderOutcome?.status === 'accepted'
+                      ? 'Payment recorded, but the bill refresh is incomplete. Refresh this bill before taking another payment.'
+                      : 'Refresh this bill to verify its current state.'
+                    : null
           }
           onRetry={() => void refreshTenderBill()}
           onTender={takePayment}
@@ -5854,7 +7108,7 @@ function ScopedPharmacyCounterConsole({
         finalFocus={searchRef}
         variant="side"
         footer={
-          controlledFields && controlledTarget ? (
+          showControlledFields && controlledTarget ? (
             <>
               {/* In the footer, so it stays on screen while focus is on the cleared PIN. */}
               {controlledError ? (
@@ -5898,7 +7152,7 @@ function ScopedPharmacyCounterConsole({
           data-counter-controlled-sheet=""
           className="grid gap-4 outline-none"
         >
-          {controlledFields ? (
+          {showControlledFields ? (
             <>
               {patient ? (
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
@@ -5979,7 +7233,7 @@ function ScopedPharmacyCounterConsole({
           if (!open) returnToControlled.current = false;
         }}
         summary={
-          controlledTarget && controlledFields && !pharmacistCheckOff ? (
+          controlledTarget && showControlledFields && !pharmacistCheckOff ? (
             <CounterNote tone="warning">
               <p>
                 {controlledTarget.displayName} is a controlled medicine. It is added once it is
@@ -6006,7 +7260,7 @@ function ScopedPharmacyCounterConsole({
       >
         <CounterRxPanel
           ref={rxPanelRef}
-          alerts={alerts}
+          alerts={displayedAlerts}
           acknowledgementScope={saleId && branchId ? { branchId, saleId } : null}
           patient={patient}
           candidates={patientsQuery.data?.patients ?? []}
@@ -6057,7 +7311,6 @@ function ScopedPharmacyCounterConsole({
       >
         <SectionCard
           compact
-          title="Customer loyalty and khata"
           actions={
             <Button
               type="button"
@@ -6157,16 +7410,16 @@ function ScopedPharmacyCounterConsole({
               </div>
               <div>
                 <p className="font-mono text-xs uppercase tracking-wide text-text-muted">
-                  Points ledger · latest 25 entries
+                  Points history · latest 25
                 </p>
-                <ul className="mt-2 space-y-2" aria-label="Points ledger">
+                <ul className="mt-2 space-y-2" aria-label="Points history">
                   {customerQuery.data.pointsHistory?.map((entry) => (
                     <li
                       key={entry.id}
                       className="flex flex-wrap justify-between gap-2 border-b border-border-subtle pb-2"
                     >
                       <span>
-                        {entry.kind} · Receipt {entry.sale?.receiptNumber ?? '—'} ·{' '}
+                        {ledgerKindLabel(entry.kind)} · Receipt {entry.sale?.receiptNumber ?? '—'} ·{' '}
                         {pharmacyCalendarDay(workspaceZone, new Date(entry.occurredAt))}
                       </span>
                       <span className="font-mono tabular-nums">
@@ -6302,6 +7555,7 @@ function ScopedPharmacyCounterConsole({
           onFormatChange={setReceiptFormat}
           onPrint={printReceipt}
           onRetry={() => void receiptQuery.refetch()}
+          onPaymentPhotoSaved={refreshPaymentPhoto}
           settlement={
             receiptSettlement?.status === 'confirmed' &&
             displayReceipt?.saleId === receiptSettlement.saleId
@@ -6332,7 +7586,7 @@ function ScopedPharmacyCounterConsole({
           }}
         />
       </CounterOverlay>
-      <p className="sr-only" aria-live="polite">
+      <p hidden={Boolean(tillStep)} className="sr-only" aria-live="polite">
         {COUNTER_ACTION_LABELS.focusSearch}: {formatBinding(keymap.bindings.focusSearch)}
       </p>
     </>
@@ -6340,7 +7594,9 @@ function ScopedPharmacyCounterConsole({
 
   return (
     <CounterFrame statusLine={statusLine} actionBar={actionBar}>
-      {counterBody}
+      <CounterSessionContext.Provider value={offlineMode.hasSession === true && connectionOnline}>
+        {counterBody}
+      </CounterSessionContext.Provider>
     </CounterFrame>
   );
 }

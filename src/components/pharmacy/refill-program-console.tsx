@@ -1,5 +1,7 @@
 'use client';
 
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useState } from 'react';
@@ -141,16 +143,7 @@ export function RefillProgramConsole() {
     }
   }
 
-  if (programQuery.error?.data?.code === 'FORBIDDEN') {
-    return (
-      <SectionCard title="Refill subscriptions" titleLevel={2}>
-        <p className="text-sm text-text-muted" role="status">
-          Your role cannot manage refill subscriptions at this branch. Ask the owner for the
-          customer orders permission and a branch assignment.
-        </p>
-      </SectionCard>
-    );
-  }
+  const refused = programQuery.error?.data?.code === 'FORBIDDEN';
 
   const rows = programQuery.data ?? [];
 
@@ -225,16 +218,48 @@ export function RefillProgramConsole() {
             </ul>
           ) : null}
 
-          {!branchId && branchesQuery.isSuccess ? (
-            <p className="text-sm text-text-muted">Add a pharmacy branch first.</p>
+          {branchesQuery.isError ? (
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                The branches could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void branchesQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : refused ? (
+            <p className="text-sm text-text-muted" role="status">
+              You are not assigned to this branch, or you cannot manage refill subscriptions here.
+              Choose another branch above, or ask the owner for the customer orders permission and a
+              branch assignment.
+            </p>
+          ) : !branchId && branchesQuery.isSuccess ? (
+            <p className="text-sm text-text-muted">
+              No branch is available to you. Ask the owner to assign you to a branch.
+            </p>
           ) : programQuery.isLoading || branchesQuery.isLoading ? (
             <p className="text-sm text-text-muted" role="status">
               Loading refill subscriptions…
             </p>
           ) : programQuery.error ? (
-            <p className="text-sm text-destructive" role="alert">
-              Refill subscriptions could not be loaded. Nothing was changed. Refresh to try again.
-            </p>
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                Refill subscriptions could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void programQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
           ) : !rows.length ? (
             <p className="text-sm text-text-muted">
               No refill subscriptions at this branch yet. Add the first one below.
@@ -343,7 +368,7 @@ export function RefillProgramConsole() {
                           <div className="flex flex-wrap justify-end gap-2">
                             {needsPharmacist && openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 disabled={busy}
                                 onClick={() =>
                                   setApproving({ subscription: row, cycle: openCycleRow })
@@ -354,7 +379,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {canResign && openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -366,7 +391,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {openCycleRow && !needsPharmacist ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 disabled={busy}
                                 onClick={() =>
                                   run(
@@ -382,7 +407,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -398,7 +423,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status === 'ACTIVE' && !openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -414,7 +439,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status !== 'CANCELLED' ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -436,7 +461,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status !== 'CANCELLED' ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="destructive"
                                 disabled={busy}
                                 onClick={() => setCancelling(row)}
@@ -456,7 +481,7 @@ export function RefillProgramConsole() {
         </div>
       </SectionCard>
 
-      {branchId ? (
+      {branchId && !refused ? (
         <NewSubscriptionForm
           branchId={branchId}
           onCreated={async () => {
@@ -530,6 +555,12 @@ export function RefillProgramConsole() {
   );
 }
 
+function customerLabel(customer: Outputs['customers'][number]) {
+  return customer.phoneLast4
+    ? `${customer.displayName} · •••• ${customer.phoneLast4}`
+    : customer.displayName;
+}
+
 function NewSubscriptionForm({
   branchId,
   onCreated,
@@ -537,7 +568,11 @@ function NewSubscriptionForm({
   branchId: string;
   onCreated: () => Promise<void>;
 }) {
-  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
+  const [customerSearch, setCustomerSearch] = useState('');
+  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(
+    { query: customerSearch.trim() },
+    { retry: false }
+  );
   const [search, setSearch] = useState('');
   const catalogQuery = trpc.pharmacyOrdering.subscriptionCatalog.useQuery(
     { branchId, search },
@@ -554,20 +589,23 @@ function NewSubscriptionForm({
   const [firstDue, setFirstDue] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const searching = customersQuery.isFetching || customersQuery.isPlaceholderData;
+  const customers = searching || customersQuery.isError ? [] : (customersQuery.data ?? []);
+  const customer = customers.find((row) => row.id === customerId);
   const items = catalogQuery.data ?? [];
   const item = items.find(
     (row) => `${row.medicineId}:${row.presentationId}:${row.packLevelId}` === itemKey
   );
-  const ready = Boolean(customerId && item && firstDue) && !create.isPending;
+  const ready = Boolean(customer && item && firstDue) && !create.isPending;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!item || !ready) return;
+    if (!customer || !item || !ready) return;
     setError(null);
     try {
       await create.mutateAsync({
         branchId,
-        customerId,
+        customerId: customer.id,
         medicineId: item.medicineId,
         presentationId: item.presentationId,
         packLevelId: item.packLevelId,
@@ -594,22 +632,42 @@ function NewSubscriptionForm({
           pharmacist each cycle; controlled and restricted medicines cannot be subscribed.
         </p>
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5 wrap-anywhere [--input:var(--text-muted)] dark:[--input:inherit]">
             <Label htmlFor="refill-customer">Customer</Label>
             <StudioSelect
               id="refill-customer"
+              aria-describedby="refill-customer-status"
+              search={{
+                value: customerSearch,
+                placeholder: 'Search by name or phone',
+                loading: searching,
+                onChange: (text) => {
+                  setCustomerSearch(text);
+                  setCustomerId('');
+                },
+              }}
               className={SELECT_CLASS}
               value={customerId}
               onChange={(event) => setCustomerId(event.target.value)}
             >
               <option value="">Choose a customer</option>
-              {(customersQuery.data ?? []).map((customer) => (
-                <option key={customer.id} value={customer.id}>
-                  {customer.displayName}
-                  {customer.phoneLast4 ? ` · ${customer.phoneLast4}` : ''}
+              {customers.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {customerLabel(row)}
                 </option>
               ))}
             </StudioSelect>
+            <p id="refill-customer-status" role="status" className="text-sm text-text-muted">
+              {searching
+                ? 'Searching customers…'
+                : customersQuery.isError
+                  ? 'Customers could not be loaded. Try the search again.'
+                  : !customers.length
+                    ? 'No matching customers. Try another name or phone number.'
+                    : customer
+                      ? `Selected ${customerLabel(customer)}.`
+                      : 'Choose a match or narrow your search.'}
+            </p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="refill-item-search">Find item</Label>
@@ -759,13 +817,17 @@ function PharmacistSignOffDialog({
   const approve = trpc.pharmacyOrdering.approveSubscriptionCycle.useMutation();
   const [prescriptionLineId, setPrescriptionLineId] = useState('');
   const [staffProfileId, setStaffProfileId] = useState('');
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const forbidden = prescriptionsQuery.error?.data?.code === 'FORBIDDEN';
   const lines = prescriptionsQuery.data ?? [];
   const approvers = approversQuery.data ?? [];
   const ready =
-    Boolean(prescriptionLineId && staffProfileId) && /^\d{4,8}$/.test(pin) && !approve.isPending;
+    Boolean(prescriptionLineId && staffProfileId) &&
+    acceptsApprovalInput(pin, approval.pattern) &&
+    !approve.isPending;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -798,9 +860,9 @@ function PharmacistSignOffDialog({
           <DialogTitle>Pharmacist sign-off for this cycle</DialogTitle>
           <DialogDescription>
             {subscription.customer.displayName}, due {day(cycle.dueAt)}. The cycle stays held until
-            a valid prescription covers it and a pharmacist signs with their PIN. There is no
-            emergency exception. A sole owner-pharmacist can sign with their own PIN; it is recorded
-            as self-approved.
+            a valid prescription covers it and a pharmacist signs with their {secret}. There is no
+            emergency exception. A sole owner-pharmacist can sign with their own {secret}; it is
+            recorded as self-approved.
           </DialogDescription>
 
           {forbidden ? (
@@ -878,13 +940,15 @@ function PharmacistSignOffDialog({
                 No pharmacist has an active staff PIN. Ask your administrator to set one up.
               </p>
             ) : null}
-            <Label htmlFor="refill-pharmacist-pin">Pharmacist PIN</Label>
+            <Label htmlFor="refill-pharmacist-pin">Pharmacist {secret}</Label>
             <Input
               id="refill-pharmacist-pin"
               type="password"
               inputMode="numeric"
               autoComplete="off"
-              maxLength={8}
+              maxLength={approval.maxLength}
+              pattern={approval.pattern}
+              title={approval.description}
               className="h-11"
               value={pin}
               disabled={forbidden || !staffProfileId}

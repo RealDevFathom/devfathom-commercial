@@ -33,6 +33,31 @@ async function choose(trigger: HTMLElement, label: string) {
 }
 
 describe('SelectField native form parity', () => {
+  it.each([undefined, true])(
+    'wraps the trigger and options only when requested (%s)',
+    async (wrapLabels) => {
+      render(
+        <SelectField aria-label="Tender" wrapLabels={wrapLabels}>
+          <Options />
+        </SelectField>
+      );
+      const trigger = screen.getByRole('combobox', { name: 'Tender' });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const option = await screen.findByRole('option', { name: 'Cash' });
+      expect(trigger.classList.contains('whitespace-normal')).toBe(Boolean(wrapLabels));
+      expect(trigger.classList.contains('whitespace-nowrap')).toBe(!wrapLabels);
+      expect(option.classList.contains('[&>:first-child]:whitespace-normal')).toBe(
+        Boolean(wrapLabels)
+      );
+      expect(option.classList.contains('py-1.5')).toBe(Boolean(wrapLabels));
+      expect(option.classList.contains('pl-2.5')).toBe(Boolean(wrapLabels));
+      expect(option.classList.contains('py-1')).toBe(!wrapLabels);
+      expect(option.classList.contains('pl-1.5')).toBe(!wrapLabels);
+      expect(bridge(trigger)).not.toHaveAttribute('wraplabels');
+    }
+  );
+
   it('renders a usable native control before hydration', () => {
     const markup = renderToStaticMarkup(
       <label htmlFor="tender">
@@ -82,6 +107,33 @@ describe('SelectField native form parity', () => {
     );
     expect(screen.getByRole('combobox', { name: 'Tender' })).toHaveTextContent('Cash');
   });
+
+  it.each([
+    { labelledBy: undefined, name: 'Tender' },
+    { labelledBy: 'payment-label', name: 'Payment method' },
+  ])(
+    'names both the trigger and its keyboard-opened listbox "$name"',
+    async ({ labelledBy, name }) => {
+      render(
+        <>
+          <label htmlFor="tender">Tender</label>
+          <span id="payment-label">Payment method</span>
+          <SelectField id="tender" aria-labelledby={labelledBy} defaultValue="cash">
+            <Options />
+          </SelectField>
+        </>
+      );
+      const trigger = screen.getByRole('combobox', { name });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const listbox = await screen.findByRole('listbox');
+      expect(listbox).toHaveAccessibleName(name);
+      expect(trigger).toHaveAttribute('aria-controls', listbox.id);
+      fireEvent.keyDown(listbox, { key: 'Escape' });
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(trigger).toHaveTextContent('Cash');
+    }
+  );
 
   it('keeps both hidden controls small under auth and platform native field styles', () => {
     const { container } = render(

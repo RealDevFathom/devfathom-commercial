@@ -156,6 +156,13 @@ export function runStockTransaction<T>(
   return (db.$transaction as unknown as (fn: (tx: ScopedDb) => Promise<T>) => Promise<T>)(work);
 }
 
+// Two DECIMAL(18,6) operands can produce 36 significant digits before the
+// single rounding step at the ledger's six-place storage boundary.
+export const StockDecimal = Prisma.Decimal.clone({ precision: 60 });
+export function roundStock(value: Prisma.Decimal): Prisma.Decimal {
+  return value.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+}
+
 function isFiniteDecimal(value: Prisma.Decimal | string | number): boolean {
   try {
     return new Prisma.Decimal(value).isFinite();
@@ -203,32 +210,82 @@ export async function postStockMovements(
     if (key) {
       const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
         where: { key },
-        select: { resultRef: true },
+        select: { resultRef: true, commandType: true },
       });
-      if (existing) return replayResult(tx, existing.resultRef);
+      if (existing) {
+        if (existing.commandType !== commandType) {
+          throw new StockLedgerError('This stock key belongs to another operation.', 'INVALID');
+        }
+        return replayStockMovements(tx, existing.resultRef);
+      }
       await tx.restaurantInventoryIdempotencyKey.create({
         data: { key, commandType, deviceId: input.actor?.deviceId ?? null },
       });
     }
 
-    const canonicalUnits = await loadCanonicalUnits(tx, input.movements);
-    const conversions = await loadConversions(tx, input.movements, canonicalUnits);
+    await lockActiveLocations(tx, input.movements);
+    const incomingItems = incomingIds(input.movements, 'stockItemId');
+    const factorFor = await loadPostingFactors(tx, input.movements, incomingItems);
 
+    // Serialize lot debits before reading any balance. Sorted acquisition also
+    // handles overlapping multi-lot returns in opposite input order.
+    const lotIds = input.movements.flatMap((movement) =>
+      movement.batchId ? [movement.batchId] : []
+    );
+    if (lotIds.length) {
+      const lots = await tx.$queryRaw<
+        { id: string; stockItemId: string }[]
+      >`SELECT id, "stockItemId" FROM restaurant_stock_batches
+        WHERE id IN (${Prisma.join(lotIds)}) ORDER BY id FOR NO KEY UPDATE`;
+      const itemsByLot = new Map(lots.map((lot) => [lot.id, lot.stockItemId]));
+      for (const movement of input.movements) {
+        if (movement.batchId && itemsByLot.get(movement.batchId) !== movement.stockItemId) {
+          throw new StockLedgerError(
+            'The named batch does not belong to this stock item.',
+            'INVALID'
+          );
+        }
+      }
+    }
     const created: PostedStockMovement[] = [];
     for (const movement of input.movements) {
-      const canonicalUnitId = canonicalUnits.get(movement.stockItemId)!;
-      const fromUnitId = movement.unitId ?? canonicalUnitId;
-      const factor =
-        fromUnitId === canonicalUnitId
-          ? new Prisma.Decimal(1)
-          : conversions.get(`${fromUnitId}->${canonicalUnitId}`)!;
-
-      const quantity = new Prisma.Decimal(movement.quantity).times(factor);
+      const factor = factorFor(movement.stockItemId, movement.unitId);
+      const sourceQuantity = new StockDecimal(movement.quantity);
+      const quantity = roundStock(sourceQuantity.times(factor));
+      if (!sourceQuantity.isZero() && quantity.isZero()) {
+        if (movement.reason === 'PURCHASE_RECEIPT' || movement.reason === 'SUPPLIER_RETURN') {
+          throw new StockLedgerError('Movement quantity is below the ledger precision.', 'INVALID');
+        }
+        // Order close posts recipe leaves as a batch and can omit zero rows.
+        // Standalone inventory commands still return their rounded movement.
+        if (
+          movement.reason === 'RECIPE_CONSUMPTION' ||
+          (movement.reason === 'WASTAGE' && movement.orderId)
+        ) {
+          continue;
+        }
+      }
+      if (movement.reason === 'SUPPLIER_RETURN' && movement.batchId) {
+        const balance = await tx.restaurantStockMovement.aggregate({
+          where: {
+            stockItemId: movement.stockItemId,
+            locationId: movement.locationId,
+            batchId: movement.batchId,
+          },
+          _sum: { quantity: true },
+        });
+        if (quantity.gte(0) || (balance._sum.quantity ?? ZERO).lt(quantity.abs())) {
+          throw new StockLedgerError(
+            'The named batch has insufficient stock at this location.',
+            'INVALID'
+          );
+        }
+      }
       // Inverse-convert the cost so quantity × unitCost (total cost) is invariant.
       const unitCost =
         movement.unitCost === undefined || movement.unitCost === null
           ? null
-          : new Prisma.Decimal(movement.unitCost).dividedBy(factor);
+          : roundStock(new StockDecimal(movement.unitCost).dividedBy(factor));
 
       const row = await tx.restaurantStockMovement.create({
         data: {
@@ -327,69 +384,106 @@ export async function deriveBalance(
   return aggregate._sum.quantity ?? ZERO;
 }
 
-/** Load each referenced stock item's canonical unit; throw on an unknown item. */
-async function loadCanonicalUnits(
+function incomingIds(
+  movements: readonly StockMovementInput[],
+  field: 'stockItemId' | 'locationId'
+): string[] {
+  return [
+    ...new Set(
+      movements.filter((row) => new Prisma.Decimal(row.quantity).gt(0)).map((row) => row[field])
+    ),
+  ];
+}
+
+/** Hold shared locks through posting so a concurrent deactivation cannot
+ * invalidate a successful check before the ledger rows commit. */
+async function lockActiveLocations(tx: ScopedDb, movements: readonly StockMovementInput[]) {
+  const ids = [...new Set(movements.map((movement) => movement.locationId))];
+  const incoming = incomingIds(movements, 'locationId');
+  const mayPost = await tx.$executeRaw(Prisma.sql`
+    SELECT l.id FROM restaurant_stock_locations l
+    JOIN restaurant_branches b ON b.id = l."branchId"
+    WHERE l.id IN (${Prisma.join(ids)})
+      AND (NOT (l.id = ANY(${incoming}::text[])) OR (l."isActive" AND b.active))
+    ORDER BY b.id, l.id FOR SHARE OF b, l`);
+  if (mayPost !== ids.length) {
+    throw new StockLedgerError(
+      'Stock coming in requires an active location and branch.',
+      'INVALID'
+    );
+  }
+}
+
+/** Read and lock the exact factors used for both pricing and posting. */
+export async function loadPostingFactors(
   tx: ScopedDb,
-  movements: readonly StockMovementInput[]
-): Promise<Map<string, string>> {
-  const ids = [...new Set(movements.map((movement) => movement.stockItemId))];
+  units: readonly Pick<StockMovementInput, 'stockItemId' | 'unitId'>[],
+  incoming?: readonly string[]
+) {
+  const ids = [...new Set(units.map((unit) => unit.stockItemId))];
+  // Locks are acquired in a stable order. Keep model reads on the same
+  // transaction so their canonical unit and factor stay valid until commit.
+  const active = await tx.$executeRaw(Prisma.sql`
+    SELECT id FROM restaurant_stock_items
+    WHERE id IN (${Prisma.join(ids)})
+      AND (NOT (id = ANY(${incoming ?? ids}::text[])) OR "isActive")
+    ORDER BY id FOR SHARE`);
+  if (active !== ids.length) {
+    throw new StockLedgerError('An active stock item is required.', 'STOCK_ITEM_NOT_FOUND');
+  }
   const items = await tx.restaurantStockItem.findMany({
     where: { id: { in: ids } },
     select: { id: true, canonicalUnitId: true },
   });
-  const map = new Map(items.map((item) => [item.id, item.canonicalUnitId]));
-  for (const id of ids) {
-    if (!map.has(id)) {
-      throw new StockLedgerError(`Unknown stock item: ${id}.`, 'STOCK_ITEM_NOT_FOUND');
-    }
-  }
-  return map;
-}
-
-/** Load every non-identity (fromUnit → canonicalUnit) conversion factor needed;
- * throw when a required directed conversion is missing. */
-async function loadConversions(
-  tx: ScopedDb,
-  movements: readonly StockMovementInput[],
-  canonicalUnits: Map<string, string>
-): Promise<Map<string, Prisma.Decimal>> {
-  const needed = new Map<string, { fromUnitId: string; toUnitId: string }>();
-  for (const movement of movements) {
-    const canonicalUnitId = canonicalUnits.get(movement.stockItemId)!;
-    const fromUnitId = movement.unitId ?? canonicalUnitId;
-    if (fromUnitId !== canonicalUnitId) {
-      needed.set(`${fromUnitId}->${canonicalUnitId}`, { fromUnitId, toUnitId: canonicalUnitId });
-    }
+  const canonicalUnits = new Map(items.map((item) => [item.id, item.canonicalUnitId]));
+  const pairs = new Map<string, { from: string; to: string }>();
+  for (const { stockItemId, unitId } of units) {
+    const to = canonicalUnits.get(stockItemId)!;
+    if (unitId && unitId !== to) pairs.set(JSON.stringify([unitId, to]), { from: unitId, to });
   }
   const factors = new Map<string, Prisma.Decimal>();
-  for (const [pairKey, pair] of needed) {
-    const conversion = await tx.restaurantUnitConversion.findUnique({
-      where: { fromUnitId_toUnitId: { fromUnitId: pair.fromUnitId, toUnitId: pair.toUnitId } },
-      select: { factor: true },
-    });
-    if (!conversion) {
+  if (pairs.size) {
+    const tuples = [...pairs.values()].map(({ from, to }) => Prisma.sql`(${from}, ${to})`);
+    const count = await tx.$executeRaw(Prisma.sql`
+      SELECT id FROM restaurant_unit_conversions
+      WHERE ("fromUnitId", "toUnitId") IN (${Prisma.join(tuples)})
+      ORDER BY "fromUnitId", "toUnitId" FOR SHARE`);
+    if (count !== pairs.size) {
       throw new StockLedgerError(
-        `No unit conversion from ${pair.fromUnitId} to ${pair.toUnitId}.`,
+        'No unit conversion to the canonical stock unit.',
         'NO_UNIT_CONVERSION'
       );
     }
-    factors.set(pairKey, conversion.factor);
+    for (const [key, { from, to }] of pairs) {
+      const conversion = await tx.restaurantUnitConversion.findUnique({
+        where: { fromUnitId_toUnitId: { fromUnitId: from, toUnitId: to } },
+        select: { factor: true },
+      });
+      factors.set(key, conversion!.factor);
+    }
   }
-  return factors;
+  const one = new Prisma.Decimal(1);
+  return (stockItemId: string, unitId?: string | null): Prisma.Decimal => {
+    const canonical = canonicalUnits.get(stockItemId)!;
+    return !unitId || unitId === canonical
+      ? one
+      : factors.get(JSON.stringify([unitId, canonical]))!;
+  };
 }
 
 /** Reconstruct a prior idempotent post from its stored movement-id list. */
-async function replayResult(
+export async function replayStockMovements(
   tx: ScopedDb,
   resultRef: string | null
 ): Promise<PostStockMovementsResult> {
-  if (!resultRef) {
+  if (resultRef === null) {
     throw new StockLedgerError(
       'The idempotent result reference is missing.',
       'IDEMPOTENT_REPLAY_MISSING'
     );
   }
-  const ids = resultRef.split(',').filter(Boolean);
+  if (resultRef === '') return { movements: [], replayed: true };
+  const ids = resultRef.split(',');
   const rows = await tx.restaurantStockMovement.findMany({
     where: { id: { in: ids } },
     select: {

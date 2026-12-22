@@ -149,6 +149,12 @@ function captureDb(options: {
   }));
   const updateMany = vi.fn(async () => ({ count: 1 }));
   const db = {
+    $queryRaw: vi.fn(
+      async (_sql: TemplateStringsArray, id: string, organizationId: string, branchId: string) =>
+        id === 'sale-1' && organizationId === scope.organizationId && branchId === scope.branchId
+          ? [{ id }]
+          : []
+    ),
     unfulfilledDemandEvent: {
       findFirst: vi.fn(async () => options.previous ?? null),
       count: vi.fn(async () => counts.shift() ?? 0),
@@ -201,6 +207,19 @@ describe('DEV-81 captureDemand', () => {
       notifyPhone: null,
     });
     expect(typeof data.visitId).toBe('string');
+  });
+
+  it('refuses to record demand against a bill outside the current branch', async () => {
+    const { db, create } = captureDb({});
+    await expect(
+      captureDemand(
+        db as never,
+        { ...scope, branchId: 'branch-b' },
+        { ...demandInput, saleId: 'sale-1' },
+        t0
+      )
+    ).rejects.toThrow('NOT_FOUND');
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('treats a line with no sold lines as a walk-out (p = 1)', async () => {
@@ -293,6 +312,103 @@ describe('DEV-81 outcome chip and settlement', () => {
         }),
       })
     );
+  });
+
+  it.each([
+    [{ notifyOptIn: true }, true, '03001234567', { notifyOptIn: true, notifyPhone: '03001234567' }],
+    [
+      { notifyOptIn: true, notifyPhone: '03007654321' },
+      true,
+      '03001234567',
+      { notifyOptIn: true, notifyPhone: '03007654321' },
+    ],
+    [{ notifyOptIn: false }, true, '03001234567', { notifyOptIn: false, notifyPhone: null }],
+  ])(
+    'merges a partial notify edit %j with the captured consent',
+    async (notify, optIn, phone, expected) => {
+      const update = vi.fn(async (args: unknown) => args);
+      const db = {
+        unfulfilledDemandEvent: {
+          findFirst: vi.fn(async () => ({
+            id: 'demand-1',
+            quantity: 1,
+            unitPricePkrMinor: 500,
+            visitType: 'WALK_OUT',
+            createdAt: t0,
+            notifyOptIn: optIn,
+            notifyPhone: phone,
+          })),
+          update,
+        },
+      };
+      await setDemandOutcome(
+        db as never,
+        scope,
+        { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', ...notify },
+        t0
+      );
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining(expected) })
+      );
+    }
+  );
+
+  it.each([false, true])(
+    'refuses a phone-only edit, even when the old number had opted in (%s)',
+    async (optIn) => {
+      const update = vi.fn();
+      const db = {
+        unfulfilledDemandEvent: {
+          findFirst: vi.fn(async () => ({
+            id: 'demand-1',
+            quantity: 1,
+            unitPricePkrMinor: 500,
+            visitType: 'WALK_OUT',
+            createdAt: t0,
+            notifyOptIn: optIn,
+            notifyPhone: optIn ? '03001234567' : null,
+          })),
+          update,
+        },
+      };
+      // The old number's opt-in is not consent for a new number.
+      await expect(
+        setDemandOutcome(
+          db as never,
+          scope,
+          { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', notifyPhone: '03007654321' },
+          t0
+        )
+      ).rejects.toThrow('CONSENT_REQUIRED');
+      expect(update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a phone edit when the demand never captured notify consent', async () => {
+    const update = vi.fn();
+    const db = {
+      unfulfilledDemandEvent: {
+        findFirst: vi.fn(async () => ({
+          id: 'demand-1',
+          quantity: 1,
+          unitPricePkrMinor: 500,
+          visitType: 'WALK_OUT',
+          createdAt: t0,
+          notifyOptIn: false,
+          notifyPhone: null,
+        })),
+        update,
+      },
+    };
+    await expect(
+      setDemandOutcome(
+        db as never,
+        scope,
+        { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', notifyPhone: '03001234567' },
+        t0
+      )
+    ).rejects.toThrow('CONSENT_REQUIRED');
+    expect(update).not.toHaveBeenCalled();
   });
 
   function settleDb(event: Record<string, unknown>, matched: unknown) {

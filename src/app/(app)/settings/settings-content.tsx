@@ -8,6 +8,7 @@ import { signOutEverything } from '@/lib/auth/sign-out';
 import { toast } from 'sonner';
 import { useTheme } from '@/components/theme-provider';
 import Link from 'next/link';
+import { SectionCard } from '@/components/ui/section-card';
 import {
   User,
   Lock,
@@ -44,7 +45,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { trpc } from '@/lib/trpc';
@@ -53,6 +54,7 @@ import { PrintRoutingSection } from '@/components/restaurant/print-routing-secti
 export { PrintRoutingSection };
 import { useEntitlements } from '@/components/entitlements-provider';
 import { supportsRestaurantPrintSettings, type EntitlementView } from '@/lib/module-catalog';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import { cn } from '@/lib/utils';
@@ -117,8 +119,12 @@ export function WorkspaceNotificationsSection() {
   return vertical === 'PHARMACY' ? null : <NotificationsSection />;
 }
 
-export function SettingsContent() {
+export function SettingsContent({
+  providerRefundSettings,
+}: { providerRefundSettings?: React.ReactNode } = {}) {
   const { data: session } = useSession();
+  const walletEntitlements = useEntitlements();
+  const walletModule = walletModuleForVertical(walletEntitlements.vertical);
   const isAdmin = session?.user?.role === 'ADMIN';
 
   return (
@@ -130,6 +136,27 @@ export function SettingsContent() {
       />
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
+        <SectionCard title="Your PIN" titleLevel={2}>
+          <Link
+            href="/settings/pin"
+            className="inline-flex min-h-11 items-center underline underline-offset-4"
+          >
+            Manage your approval PIN
+          </Link>
+        </SectionCard>
+        {isAdmin &&
+          walletModule &&
+          walletEntitlements.modules.some((m) => m.key === walletModule && m.enabled) && (
+            <SectionCard title="Wallet loyalty card">
+              <Link
+                className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}
+                href="/settings/wallet"
+              >
+                Manage card and branch posters
+              </Link>
+            </SectionCard>
+          )}
+        {providerRefundSettings}
         {/* Profile */}
         <ProfileSection />
 
@@ -675,6 +702,16 @@ export function ProfileSection() {
   );
 }
 
+function passwordChangeReason(current: string, newPw: string, confirm: string) {
+  if (!current) return 'Enter your current password.';
+  if (!newPw) return 'Enter a new password.';
+  if (!passwordMeetsPolicy(newPw))
+    return 'Password does not meet all the requirements. Check the list above.';
+  if (!confirm) return 'Enter the new password again to confirm it.';
+  if (newPw !== confirm) return 'Passwords do not match';
+  return null;
+}
+
 function PasswordSection() {
   const changePassword = trpc.team.changePassword.useMutation({
     onSuccess: () => {
@@ -694,18 +731,14 @@ function PasswordSection() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
+  const reason = changePassword.isPending
+    ? 'Changing password…'
+    : passwordChangeReason(current, newPw, confirm);
+
   const handleSubmit = () => {
+    // The confirmation field also submits on Enter, even when the button is disabled.
+    if (reason) return;
     setError('');
-    if (newPw !== confirm) {
-      setError('Passwords do not match');
-      return;
-    }
-    // IMP-AUTH-05: enforce the SHARED policy client-side (matches the server +
-    // the invite flow), not just a length check, so the two can't drift.
-    if (!passwordMeetsPolicy(newPw)) {
-      setError('Password does not meet all the requirements below.');
-      return;
-    }
     changePassword.mutate({ currentPassword: current, newPassword: newPw });
   };
 
@@ -807,10 +840,16 @@ function PasswordSection() {
             );
           })}
         </ul>
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {reason && (
+            <p id="change-password-reason" className="text-sm text-text-muted" role="status">
+              {reason}
+            </p>
+          )}
           <button
             onClick={handleSubmit}
-            disabled={!current || !newPw || !confirm || changePassword.isPending}
+            disabled={Boolean(reason)}
+            aria-describedby={reason ? 'change-password-reason' : undefined}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {changePassword.isPending ? (
@@ -1126,6 +1165,7 @@ function TwoFactorSection() {
   const utils = trpc.useUtils();
   const status = trpc.twoFactor.getStatus.useQuery();
   const [enrolling, setEnrolling] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [disableOpen, setDisableOpen] = useState(false);
@@ -1144,6 +1184,7 @@ function TwoFactorSection() {
       setRecoveryCodes(d.recoveryCodes);
       setEnrolling(null);
       setCode('');
+      setPassword('');
       setError('');
       utils.twoFactor.getStatus.invalidate();
     },
@@ -1153,6 +1194,7 @@ function TwoFactorSection() {
     onSuccess: () => {
       setDisableOpen(false);
       setDisableCode('');
+      setPassword('');
       setError('');
       utils.twoFactor.getStatus.invalidate();
     },
@@ -1160,165 +1202,258 @@ function TwoFactorSection() {
   });
 
   const enabled = status.data?.enabled;
+  const pending = begin.isPending || confirm.isPending || disable.isPending;
+  const showPassword = !recoveryCodes && (!enabled || disableOpen);
+  const validDisableCode = /^\d{6}$|^[a-f0-9]{5}-[a-f0-9]{5}$/i.test(disableCode.trim());
+  const validCode = (value: string) => /^\d{6}$/.test(value);
+
+  function cancel() {
+    setEnrolling(null);
+    setDisableOpen(false);
+    setPassword('');
+    setCode('');
+    setDisableCode('');
+    setError('');
+  }
 
   return (
     <Card className="border-border/60">
       <CardHeader className="pb-3">
         <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
-            <Lock className="h-3.5 w-3.5 text-emerald-500" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-success/10">
+            <Lock className="h-3.5 w-3.5 text-success" />
           </div>
           Two-Factor Authentication
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
           Add an extra sign-in check: enter a code from an app on your phone along with your
-          password.
+          password. This is for signing in; approving refunds and discounts uses a separate
+          authenticator.
         </p>
       </CardHeader>
-      <CardContent className="space-y-4">
-        {error && (
-          <p className="text-sm text-red-500 rounded-lg bg-red-500/10 px-3 py-2">{error}</p>
-        )}
+      <CardContent>
+        {status.isLoading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading two-factor settings…
+          </p>
+        ) : status.isError ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not load two-factor settings. Refresh to try again.
+          </p>
+        ) : (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (pending || !password || !showPassword) return;
+              if (enabled && validDisableCode) disable.mutate({ password, token: disableCode });
+              else if (enrolling && validCode(code)) confirm.mutate({ password, token: code });
+              else if (!enabled && !enrolling) begin.mutate({ password });
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !pending) cancel();
+            }}
+          >
+            {error && (
+              <p
+                id="two-factor-error"
+                role="alert"
+                className="text-sm text-destructive rounded-control bg-destructive/10 px-3 py-2"
+              >
+                {error}
+              </p>
+            )}
 
-        {/* One-time recovery codes after enabling — shown once. */}
-        {recoveryCodes && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
-            <p className="text-sm font-semibold text-foreground">Save your recovery codes</p>
-            <p className="text-xs text-muted-foreground">
-              Keep them somewhere safe. Each code lets you sign in once if you lose access to the
-              app on your phone. They won&apos;t be shown again.
-            </p>
-            <div className="grid grid-cols-2 gap-1.5 font-mono text-xs">
-              {recoveryCodes.map((c) => (
-                <code
-                  key={c}
-                  className="rounded bg-background border border-border px-2 py-1 text-foreground"
+            {showPassword && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="two-factor-password"
+                  className="text-sm font-medium text-foreground"
                 >
-                  {c}
-                </code>
-              ))}
-            </div>
-            <button
-              onClick={() => setRecoveryCodes(null)}
-              className="mt-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover"
-            >
-              I&apos;ve saved them
-            </button>
-          </div>
-        )}
-
-        {enabled && !recoveryCodes ? (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-              <Check className="h-4 w-4" /> Two-factor authentication is on.
-            </p>
-            {disableOpen ? (
-              <div className="flex items-center gap-2">
-                <input
-                  value={disableCode}
-                  onChange={(e) => setDisableCode(e.target.value)}
-                  placeholder="Code"
-                  className="w-32 rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
+                  Account password
+                </label>
+                <Input
+                  id="two-factor-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  disabled={pending}
+                  aria-invalid={!!error}
+                  aria-describedby={error ? 'two-factor-error' : undefined}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="min-h-11 rounded-control"
                 />
-                <button
-                  onClick={() => disable.mutate({ token: disableCode })}
-                  disabled={!disableCode || disable.isPending}
-                  className="rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+              </div>
+            )}
+
+            {/* One-time recovery codes after enabling — shown once. */}
+            {recoveryCodes && (
+              <div className="rounded-xl border border-warning/30 bg-warning/10 p-4 space-y-2">
+                <p className="text-sm font-semibold text-foreground">Save your recovery codes</p>
+                <p className="text-xs text-muted-foreground">
+                  Keep them somewhere safe. Each code lets you sign in once if you lose access to
+                  the app on your phone. They won&apos;t be shown again.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-xs">
+                  {recoveryCodes.map((c) => (
+                    <code
+                      key={c}
+                      className="rounded bg-background border border-border px-2 py-1 text-foreground"
+                    >
+                      {c}
+                    </code>
+                  ))}
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => setRecoveryCodes(null)}
+                  className="mt-1 min-h-11"
                 >
-                  Disable
-                </button>
-                <button
-                  onClick={() => setDisableOpen(false)}
-                  className="text-xs text-muted-foreground hover:text-foreground"
+                  I&apos;ve saved them
+                </Button>
+              </div>
+            )}
+
+            {enabled && !recoveryCodes ? (
+              <div className="space-y-3">
+                <p className="text-sm text-success flex items-center gap-1.5">
+                  <Check className="h-4 w-4" /> Two-factor authentication is on.
+                </p>
+                {disableOpen ? (
+                  <>
+                    <label
+                      htmlFor="two-factor-disable-code"
+                      className="block text-sm font-medium text-foreground"
+                    >
+                      Authenticator or recovery code
+                    </label>
+                    <Input
+                      id="two-factor-disable-code"
+                      autoCapitalize="none"
+                      autoComplete="one-time-code"
+                      required
+                      maxLength={20}
+                      value={disableCode}
+                      onChange={(e) => setDisableCode(e.target.value)}
+                      disabled={pending}
+                      aria-invalid={!!error}
+                      aria-describedby={error ? 'two-factor-error' : undefined}
+                      className="w-32 min-h-11 rounded-control"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="submit"
+                        variant="destructive"
+                        disabled={!password || !validDisableCode || pending}
+                        className="min-h-11"
+                      >
+                        {disable.isPending ? 'Disabling…' : 'Disable'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={pending}
+                        onClick={cancel}
+                        className="min-h-11"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => setDisableOpen(true)}
+                  >
+                    Disable
+                  </Button>
+                )}
+              </div>
+            ) : enrolling ? (
+              <div className="space-y-3">
+                <ol
+                  aria-label="Set up two-factor authentication"
+                  className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground"
                 >
-                  Cancel
-                </button>
+                  <li>
+                    Open an authenticator app on your phone, such as Google Authenticator or
+                    Microsoft Authenticator.
+                  </li>
+                  <li>
+                    Add an account by scanning the QR code below. If you cannot scan it, add the
+                    account using a setup key instead: give it a name you recognize, enter the key
+                    below, and choose &quot;Time based&quot; if asked.
+                  </li>
+                  <li>
+                    Enter the 6-digit code shown in the app below, then select &quot;Verify &amp;
+                    enable&quot;.
+                  </li>
+                </ol>
+                <AuthenticatorQr uri={enrolling.otpauthUri} />
+                <div>
+                  <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                    Setup key
+                  </p>
+                  <code className="block break-all rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono text-foreground">
+                    {enrolling.secret}
+                  </code>
+                </div>
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer">Advanced setup link</summary>
+                  <code className="mt-1 block break-all rounded-lg bg-background border border-border px-3 py-2 font-mono text-foreground">
+                    {enrolling.otpauthUri}
+                  </code>
+                </details>
+                <label
+                  htmlFor="two-factor-setup-code"
+                  className="block text-xs font-medium text-foreground"
+                >
+                  6-digit code from your app
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    id="two-factor-setup-code"
+                    maxLength={6}
+                    required
+                    disabled={pending}
+                    aria-invalid={!!error}
+                    aria-describedby={error ? 'two-factor-error' : undefined}
+                    autoComplete="one-time-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="123456"
+                    inputMode="numeric"
+                    className="w-32 min-h-11 rounded-control"
+                  />
+                  <Button
+                    type="submit"
+                    disabled={!password || !validCode(code) || pending}
+                    className="min-h-11"
+                  >
+                    {confirm.isPending ? 'Verifying…' : 'Verify & enable'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={pending}
+                    onClick={cancel}
+                    className="min-h-11"
+                  >
+                    Cancel
+                  </Button>
+                </div>
               </div>
             ) : (
-              <button
-                onClick={() => setDisableOpen(true)}
-                className="shrink-0 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-red-500/10 hover:text-red-500"
-              >
-                Disable
-              </button>
+              !recoveryCodes && (
+                <Button type="submit" disabled={!password || pending} className="min-h-11">
+                  {begin.isPending ? 'Starting…' : 'Enable two-factor authentication'}
+                </Button>
+              )
             )}
-          </div>
-        ) : enrolling ? (
-          <div className="space-y-3">
-            <ol
-              aria-label="Set up two-factor authentication"
-              className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground"
-            >
-              <li>
-                Open an authenticator app on your phone, such as Google Authenticator or Microsoft
-                Authenticator.
-              </li>
-              <li>
-                Add an account by scanning the QR code below. If you cannot scan it, add the account
-                using a setup key instead: give it a name you recognize, enter the key below, and
-                choose &quot;Time based&quot; if asked.
-              </li>
-              <li>
-                Enter the 6-digit code shown in the app below, then select &quot;Verify &amp;
-                enable&quot;.
-              </li>
-            </ol>
-            <AuthenticatorQr uri={enrolling.otpauthUri} />
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Setup key
-              </p>
-              <code className="block break-all rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono text-foreground">
-                {enrolling.secret}
-              </code>
-            </div>
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer">Advanced setup link</summary>
-              <code className="mt-1 block break-all rounded-lg bg-background border border-border px-3 py-2 font-mono text-foreground">
-                {enrolling.otpauthUri}
-              </code>
-            </details>
-            <label
-              htmlFor="two-factor-setup-code"
-              className="block text-xs font-medium text-foreground"
-            >
-              6-digit code from your app
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                id="two-factor-setup-code"
-                autoComplete="one-time-code"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="123456"
-                inputMode="numeric"
-                className="w-32 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-              <button
-                onClick={() => confirm.mutate({ token: code })}
-                disabled={code.length < 6 || confirm.isPending}
-                className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
-              >
-                {confirm.isPending ? 'Verifying…' : 'Verify & enable'}
-              </button>
-              <button
-                onClick={() => setEnrolling(null)}
-                className="text-xs text-muted-foreground hover:text-foreground"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : (
-          !recoveryCodes && (
-            <button
-              onClick={() => begin.mutate()}
-              disabled={begin.isPending}
-              className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
-            >
-              {begin.isPending ? 'Starting…' : 'Enable two-factor authentication'}
-            </button>
-          )
+          </form>
         )}
       </CardContent>
     </Card>

@@ -194,7 +194,7 @@ describe('DEV-961 with DEV-977 phase 3: the sheet follows the approvals setting'
     [
       'CODE',
       'They choose their name and enter the current 6-digit code from their authenticator app on this till (a staff member with no login enters their PIN) when you apply it to the bill.',
-      'a manager or owner approves with their approval code when you apply it.',
+      'a manager or owner approves with their authenticator code when you apply it.',
     ],
     [
       'PIN',
@@ -223,5 +223,78 @@ describe('DEV-961 with DEV-977 phase 3: the sheet follows the approvals setting'
     );
     expect(sheet).toHaveTextContent(note);
     if (mode === 'CODE') expect(sheet).not.toHaveTextContent(/with their PIN when/);
+  });
+});
+
+describe('QA 07.11: the sheet opens on the right scope', () => {
+  it('defaults to the bill line when the bill already has lines', () => {
+    open({
+      billLines: {
+        lines: [{ saleLineId: 'line-a', medicineName: 'Test medicine' }],
+        apply: vi.fn(),
+      },
+    });
+    expect(screen.getByRole('button', { name: /^Bill line$/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Next item' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+  });
+  it('applies to the first bill line without choosing it again', async () => {
+    const apply = vi.fn().mockResolvedValue(undefined);
+    open({
+      billLines: {
+        lines: [
+          { saleLineId: 'line-a', medicineName: 'Test medicine' },
+          { saleLineId: 'line-b', medicineName: 'Other medicine' },
+        ],
+        apply,
+      },
+    });
+    const sheet = screen.getByRole('dialog', { name: 'Discount on a bill line' });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Amount (Rs)' }));
+    fireEvent.change(within(sheet).getByLabelText('Discount (Rs)'), { target: { value: '5' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Apply to selected line' }));
+    await waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    expect(apply.mock.calls[0]![0]).toBe('line-a');
+    expect(apply.mock.calls[0]![1]).toEqual({ kind: 'AMOUNT', minor: 500 });
+    expect(screen.queryByText('Choose a bill line.')).toBeNull();
+  });
+  it('stays on the next item when the bill has no lines', () => {
+    open({ wholeBill: { disabled: false } as never });
+    expect(screen.getByRole('button', { name: 'Next item' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+});
+
+describe('A4 approval help for a selected bill line', () => {
+  it.each([
+    ['CODE', 'current authenticator code'],
+    ['PIN', 'staff PIN'],
+  ] as const)('uses the %s mode helper inside the sheet', async (mode, expected) => {
+    render(
+      <ApprovalSecretKindContext.Provider value={mode}>
+        <CounterDiscountEntry
+          branchId="branch-a"
+          held={null}
+          disabled={false}
+          onHold={vi.fn()}
+          onClear={vi.fn()}
+          billLines={{
+            lines: [{ saleLineId: 'line-a', medicineName: 'Test medicine' }],
+            apply: vi.fn(),
+          }}
+        />
+      </ApprovalSecretKindContext.Provider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Bill line$/ }));
+    const sheet = await screen.findByRole('dialog', { name: 'Discount on a bill line' });
+    expect(within(sheet).getByText(/server checks this line’s price/)).toHaveTextContent(expected);
   });
 });

@@ -1,4 +1,6 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { paymentDetailLabel } from './manual-payments';
+import { reversedTenderRefundIds } from './card-terminal/provider-refunds';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -6,7 +8,12 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { legacyStripOption, packLevelCanonicalUnits } from './counter-pricing';
 import { mrpRoundingIncrementForLot, priceFromLot } from './medicine';
 import { COUNTER_DISCOUNT_NOTICES } from './counter-messages';
-import { billShareHeldByTier } from './bill-discount';
+import {
+  BillDiscountRefused,
+  billShareHeldByTier,
+  planBillDiscount,
+  type BillDiscountRequest,
+} from './bill-discount';
 import {
   lineDiscountRoomMinor,
   maxDiscountMinorFor,
@@ -20,6 +27,8 @@ import {
   notifyCapture,
   resolveVisit,
   serverUnitPriceMinor,
+  MAX_COUNTER_DEMAND_QUANTITY,
+  UNCONFIRMED_COUNTER_MISS,
 } from './lost-sales';
 import type { LostSaleOutcome } from './lost-sales';
 import {
@@ -52,6 +61,7 @@ import {
   allocateReservedForSale,
   lockMedicineBalances,
   reverseMovements,
+  saleLineLotFitsFor,
 } from './stock-ledger';
 import {
   claimSoldPackSerial,
@@ -63,7 +73,9 @@ import {
   type ResolvedSerializedPack,
 } from './serialized-pack-sale';
 import type { LedgerScope, ReservedSaleAllocation } from './stock-ledger';
+import { recordQuarantineHold } from './quarantine-holds';
 import { postSaleReturnEntry, postUnidentifiedSaleReturnEntry } from './finance-postings';
+import { reverseSaleFills } from './rx-prescription-reference';
 import { releaseVoidedSaleRedemptions } from './loyalty-void-release';
 import { anyCardTerminalTender } from './card-terminal/open-attempts';
 import {
@@ -221,7 +233,9 @@ export class PharmacySaleError extends Error {
       | 'INVALID_STATE'
       | 'INVALID_QUANTITY'
       | 'INVALID_SALE_UNIT'
+      | 'INVALID_PRICE'
       | 'PRICE_ABOVE_MRP'
+      | 'LINE_PRICE_CHANGED'
       | 'MARGIN_GUARDRAIL'
       | 'DISCOUNT_ABOVE_MAXIMUM'
       | 'APPROVAL_REQUIRED'
@@ -252,6 +266,7 @@ export class PharmacySaleError extends Error {
       | 'LINE_HAS_DISPENSING_RECORD'
       // DEV-977B: a line whose price was approved for its quantity (manual discount, voucher,
       // batch override) is changed by taking it off and adding it again with its approval.
+      | 'PACK_CHECK_REQUIRED'
       | 'LINE_CHANGE_NEEDS_READD'
       // DEV-977B: a customer order's or refill's bill holds the lines that order reserved and
       // packed; it is settled through its own flow, never changed line by line at the counter.
@@ -363,17 +378,43 @@ async function event(
   });
 }
 
+/** X11b: a client request key plus the request's payload, so a retry returns the first bill. */
+export type CreateSaleRequestKey = { key: string; payload: Prisma.InputJsonValue };
+
+export function requestFingerprint(payload: Prisma.InputJsonValue) {
+  return createHash('sha256').update(canonicalJson(payload)).digest('hex');
+}
+
 export async function createSale(
   db: ScopedDb,
   scope: LedgerScope,
   quotation = false,
   /** A caller-specific precondition, checked after the shared gate and before the insert. */
-  beforeCreate?: () => Promise<void>
+  beforeCreate?: () => Promise<void>,
+  requestKey?: CreateSaleRequestKey
 ) {
   // Every creation path (counter, offline replay, customer orders) shares this gate.
   await assertStoredPharmacyMayOperate(db, scope.organizationId, scope.branchId, {
     name: 'pharmacy.sale.create',
   });
+  const hash = requestKey ? requestFingerprint(requestKey.payload) : null;
+  if (requestKey) {
+    // Serialize identical requests by organisation, branch, actor and key.
+    await db.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(
+      hashtextextended(${[scope.organizationId, scope.branchId, scope.actorId, 'open-bill', requestKey.key].join(':')}, 0))`;
+    const previous = await db.pharmacySale.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        createdByUserId: scope.actorId,
+        clientRequestKey: requestKey.key,
+      },
+    });
+    if (previous) {
+      if (previous.clientRequestHash !== hash) throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+      return previous;
+    }
+  }
   await beforeCreate?.();
   const sale = await db.pharmacySale.create({
     data: {
@@ -381,6 +422,7 @@ export async function createSale(
       branchId: scope.branchId,
       createdByUserId: scope.actorId,
       status: quotation ? 'QUOTATION' : 'OPEN',
+      ...(requestKey ? { clientRequestKey: requestKey.key, clientRequestHash: hash } : {}),
     },
   });
   await event(db, scope, sale.id, quotation ? 'QUOTATION_CREATED' : 'CREATED');
@@ -397,6 +439,8 @@ type AddSaleLineInput = {
   canonicalUnitsPerSaleUnit: number;
   discountKind?: 'DISCOUNT' | 'PROMOTION' | 'COMPLIMENTARY';
   discountMinor?: number;
+  /** Refuse a percentage discount if allocation changes the gross it was calculated on. */
+  expectedGrossMinor?: number;
   /** DEV-27: a stored voucher to redeem; it sets the discount and its approval. */
   voucherId?: string;
   /**
@@ -461,6 +505,7 @@ export async function replaySaleLine(db: ScopedDb, scope: LedgerScope, input: Ad
     previous.saleUnit !== input.saleUnit ||
     previous.quantity !== input.quantity ||
     previous.canonicalUnitsPerSaleUnit !== input.canonicalUnitsPerSaleUnit ||
+    (input.expectedGrossMinor !== undefined && previous.grossMinor !== input.expectedGrossMinor) ||
     previous.voucherId !== (input.voucherId ?? null) ||
     discountChanged
   )
@@ -560,11 +605,20 @@ export async function assertSaleUnitConversion(
  * `applyCounterPromotions` (#727) is set only by the online counter. Offline replay and
  * reserved customer orders keep the price they quoted, so they never opt in.
  */
+type ReviewedOfflinePrice = {
+  id: string;
+  printedMrpMinor: number;
+  unitsPerPack: number;
+  roundingIncrementMinor: number;
+  lineTotalMinor: number;
+};
+
 export async function addSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
   input: AddSaleLineInput,
   options: {
+    reviewedPrice?: ReviewedOfflinePrice;
     applyCounterPromotions?: boolean;
     /** DEV-830: offline replay checks the sale unit against the setup at the signed sale time. */
     saleUnitAt?: Date;
@@ -576,7 +630,9 @@ export async function addSaleLine(
     input,
     undefined,
     options.applyCounterPromotions,
-    options.saleUnitAt
+    options.saleUnitAt,
+    undefined,
+    options.reviewedPrice
   );
 }
 
@@ -587,7 +643,7 @@ export async function addSaleLine(
 export async function addReservedSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<AddSaleLineInput, 'override' | 'scannedPack'>,
+  input: Omit<AddSaleLineInput, 'override' | 'scannedPack' | 'expectedGrossMinor'>,
   reservation: ReservedSaleAllocation
 ) {
   return addSaleLineWithAllocation(db, scope, input, reservation);
@@ -767,7 +823,8 @@ async function addSaleLineWithAllocation(
    * DEV-977B: a changed line keeps its place on the bill (and the receipt), which is ordered by
    * when each line was first rung up. The change itself is dated by its own LINE_ADDED event.
    */
-  placedAt?: Date
+  placedAt?: Date,
+  reviewedPrice?: ReviewedOfflinePrice
 ) {
   // #414: a sale opened while the licence was valid must not keep dispensing after it
   // lapses. Every line path (counter, controlled, offline replay, customer orders)
@@ -858,9 +915,32 @@ async function addSaleLineWithAllocation(
     medicineId: input.medicineId,
     ...(input.shelfLabelLotId ? { expectedInventoryLotId: input.shelfLabelLotId } : {}),
     requiredUnits: canonicalUnits,
+    counterSale: reservation
+      ? undefined
+      : {
+          id: input.saleId,
+          unit: input.saleUnit,
+          unitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+          // Offline replay carries the signed sale time and must keep its original lot and shelf.
+          offlineReplay: saleUnitAt !== undefined,
+          allowPackRebalance:
+            saleUnitAt === undefined &&
+            input.saleUnit === 'PACK' &&
+            medicine.otc &&
+            !medicine.rx &&
+            !medicine.restricted &&
+            !medicine.controlled &&
+            !medicine.highAlert &&
+            !medicine.lasa,
+        },
     at: new Date(),
     idempotencyKeyPrefix: `sale:${input.idempotencyKey}`,
     override,
+    // T3e: the line's level, size and kind decide which lots may serve it
+    // (`saleLineLotFits`); a mis-sized lot serves only its own sealed pack.
+    canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+    packLevelId: input.packLevelId,
+    saleUnit: input.saleUnit,
   };
   const allocation = reservation
     ? await allocateReservedForSale(db, scope, allocationInput, input.packLevelId, reservation)
@@ -913,14 +993,21 @@ async function addSaleLineWithAllocation(
   for (const part of allocation.allocations) {
     const lot = lotById.get(part.inventoryLotId);
     if (!lot) throw new PharmacySaleError('NOT_FOUND');
+    if (
+      reviewedPrice &&
+      (reviewedPrice.id !== lot.id || reviewedPrice.unitsPerPack !== lot.unitsPerPack)
+    )
+      throw new PharmacySaleError('INVALID_PRICE');
     const price = priceFromLot({
-      printedMrpMinor: lot.printedMrpMinor,
+      printedMrpMinor: reviewedPrice?.printedMrpMinor ?? lot.printedMrpMinor,
       canonicalUnitsInPack: lot.unitsPerPack,
       canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
-      roundingIncrementMinor: mrpRoundingIncrementForLot(mrpRules, {
-        packLevelId: lot.packLevelId,
-        batchNumber: lot.batch.batchNumber,
-      }),
+      roundingIncrementMinor:
+        reviewedPrice?.roundingIncrementMinor ??
+        mrpRoundingIncrementForLot(mrpRules, {
+          packLevelId: lot.packLevelId,
+          batchNumber: lot.batch.batchNumber,
+        }),
     });
     pricedAllocations.push({ units: part.units, unitPriceMinor: price.unitPriceMinor });
     ceiling = Math.max(ceiling, price.proRataCeilingMinor);
@@ -931,7 +1018,11 @@ async function addSaleLineWithAllocation(
     input.quantity,
     input.canonicalUnitsPerSaleUnit
   );
+  if (reviewedPrice && grossMinor !== reviewedPrice.lineTotalMinor)
+    throw new PharmacySaleError('INVALID_PRICE');
   const regulated = medicine.rx || medicine.restricted || medicine.controlled;
+  if (input.expectedGrossMinor !== undefined && input.expectedGrossMinor !== grossMinor)
+    throw new PharmacySaleError('LINE_PRICE_CHANGED');
   // #727: priced after allocation has finished waiting for its stock locks. A voucher,
   // manual discount or complimentary line is never combined with an automatic promotion.
   const promotionEvaluatedAt = new Date();
@@ -949,15 +1040,18 @@ async function addSaleLineWithAllocation(
         grossMinor - maxDiscountMinorFor(grossMinor, promotionLimits.maxDiscountBps)
       )
     : costMinor;
-  const pricePromotion = (floorMinor: number) =>
+  const pricePromotion = (floorMinor: number, maxDiscountBps?: number) =>
     priceCounterPromotion(db, scope, {
       medicineId: input.medicineId,
       regulated,
       grossMinor,
       costMinor: floorMinor,
+      maxDiscountBps,
       at: promotionEvaluatedAt,
     });
-  const promotion = promotionLimits ? await pricePromotion(promotionFloorMinor) : null;
+  const promotion = promotionLimits
+    ? await pricePromotion(promotionFloorMinor, promotionLimits.maxDiscountBps)
+    : null;
   // DEV-66: a promotion skipped only because of the owner's maximum is never silent: the
   // counter tells the cashier why the line sold at full price.
   const promotionNotice: PharmacyDiscountNotice | undefined =
@@ -1179,6 +1273,8 @@ async function lockLineForChange(
     throw new PharmacySaleError('NOT_BILL_OWNER');
   const line = lockedSale.lines.find((row) => row.id === input.saleLineId);
   if (!line) throw new PharmacySaleError('NOT_FOUND');
+  if (cause === 'LINE_CHANGED' && line.packCheckBlocked)
+    throw new PharmacySaleError('PACK_CHECK_REQUIRED');
   const shiftId = await input.cashShift(lockedSale);
   if (await saleHasPaymentActivity(db, scope, input.saleId))
     throw new PharmacySaleError('LINE_LOCKED_BY_PAYMENT');
@@ -1387,6 +1483,118 @@ export async function removeSaleLine(
   };
 }
 
+/** Price an existing line under the same owner limits and batch cost floors as a new line. */
+export async function discountBillLine(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: SaleLineChangeRequest & {
+    discount: BillDiscountRequest;
+    approval: { approvedByUserId: string; approvalPolicy: string };
+    confirmApproval: () => Promise<void>;
+  }
+) {
+  const request = { saleLineId: input.saleLineId, discount: input.discount };
+  const eventId =
+    'discount_' +
+    createHash('sha256')
+      .update(
+        canonicalJson([
+          scope.organizationId,
+          scope.branchId,
+          scope.actorId,
+          input.saleId,
+          input.idempotencyKey,
+        ])
+      )
+      .digest('hex');
+  await lockSaleLineKey(db, scope, eventId);
+  const prior = await db.pharmacySaleEvent.findFirst({
+    where: {
+      id: eventId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      saleId: input.saleId,
+      kind: 'LINE_DISCOUNT',
+    },
+  });
+  if (prior) {
+    const payload = prior.payload as { request?: unknown; discountMinor?: number };
+    if (
+      canonicalJson(payload.request) !== canonicalJson(request) ||
+      typeof payload.discountMinor !== 'number'
+    )
+      throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+    return { discountMinor: payload.discountMinor };
+  }
+  const { line } = await lockLineForChange(db, scope, input, 'LINE_CHANGED');
+  if (
+    line.billDiscountMinor ||
+    line.promotionId ||
+    line.voucherId ||
+    line.discountKind ||
+    line.tierName
+  )
+    throw new PharmacySaleError('LINE_CHANGE_NEEDS_READD');
+  const allocations = await db.pharmacySaleLineAllocation.findMany({
+    where: { organizationId: scope.organizationId, branchId: scope.branchId, saleLineId: line.id },
+    include: { lot: { select: { unitCostMinor: true } } },
+    orderBy: { id: 'asc' },
+  });
+  const limits = await readDiscountLimits(db, scope);
+  let plan;
+  try {
+    plan = planBillDiscount([{ ...line, allocations }], input.discount, limits);
+  } catch (e) {
+    if (!(e instanceof BillDiscountRefused)) throw e;
+    if (e.reason === 'DISCOUNT_ABOVE_MAXIMUM')
+      throw new PharmacySaleError('DISCOUNT_ABOVE_MAXIMUM');
+    if (line.medicine.rx || line.medicine.restricted || line.medicine.controlled)
+      throw new PharmacySaleError('REGULATED_DISCOUNT_REFUSED');
+    throw new PharmacySaleError('MARGIN_GUARDRAIL');
+  }
+  const share = plan.shares[0];
+  if (!share || share.discountMinor <= 0) throw new PharmacySaleError('INVALID_QUANTITY');
+  await input.confirmApproval();
+  const approval = input.approval;
+  validateDiscount({
+    regulated: line.medicine.rx || line.medicine.restricted || line.medicine.controlled,
+    discountMinor: share.discountMinor,
+    grossMinor: line.grossMinor,
+    costMinor: allocations.reduce((s, a) => s + a.canonicalUnits * a.lot.unitCostMinor, 0),
+    ...limits,
+    approvedByUserId: approval.approvedByUserId,
+    approvalPolicy: approval.approvalPolicy,
+  });
+  await db.pharmacySaleLine.update({
+    where: { id: line.id },
+    data: {
+      lineAllocationDiscounts: share.allocations,
+      discountMinor: share.discountMinor,
+      discountKind: 'DISCOUNT',
+      approvedByUserId: approval.approvedByUserId,
+      approvalPolicy: approval.approvalPolicy,
+    },
+  });
+  await db.pharmacySaleEvent.create({
+    data: {
+      id: eventId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      saleId: input.saleId,
+      actorId: scope.actorId,
+      kind: 'LINE_DISCOUNT',
+      payload: {
+        request,
+        discountMinor: share.discountMinor,
+        allocations: share.allocations,
+        approvedByUserId: approval.approvedByUserId,
+        approvalPolicy: approval.approvalPolicy,
+      },
+    },
+  });
+  return { discountMinor: share.discountMinor };
+}
+
 /**
  * DEV-977B: changes the quantity or sale unit of one line on an open, unpaid counter bill.
  * The old line is taken off and a new one added under the request key with every rule of
@@ -1499,18 +1707,21 @@ export async function changeSaleLine(
 /**
  * DEV-821: who is changing a bill's status, decided by the caller. Required on every
  * call, so no caller can void without stating it. A counter user may void only a
- * bill they created unless they are a manager or owner. A failed delivery that the
- * delivery path has already authorized voids its own order sale.
+ * bill they created unless they are a manager or owner. A failed delivery or uncollected
+ * order may void its own linked sale after the order workflow authorizes the action.
  */
 export type SaleTransitionAuthority =
-  { kind: 'COUNTER'; actorIsManager: boolean } | { kind: 'FAILED_DELIVERY_RETURN' };
+  | { kind: 'COUNTER'; actorIsManager: boolean }
+  | { kind: 'FAILED_DELIVERY_RETURN' }
+  | { kind: 'UNCOLLECTED_ORDER' };
 
 function mayVoidSale(
   authority: SaleTransitionAuthority | undefined,
   sale: { createdByUserId: string },
   scope: LedgerScope
 ) {
-  if (authority?.kind === 'FAILED_DELIVERY_RETURN') return true;
+  if (authority?.kind === 'FAILED_DELIVERY_RETURN' || authority?.kind === 'UNCOLLECTED_ORDER')
+    return true;
   if (authority?.kind !== 'COUNTER') return false;
   return authority.actorIsManager || sale.createdByUserId === scope.actorId;
 }
@@ -1564,6 +1775,20 @@ export async function changeSaleStatus(
   if (claimed.count !== 1) throw new PharmacySaleError('INVALID_STATE');
 
   if (action === 'void') {
+    // An add or removal may have committed while the claim waited for the sale row.
+    // Count only the lines still on this bill. A new controlled line without a witness
+    // requires a retry. PIN checks must precede the sale lock (DEV-825). The router
+    // catches a refused PIN inside the transaction, which would commit the void here.
+    const lockedSale = await db.pharmacySale.findFirst({
+      where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
+      select: {
+        lines: { select: { voucherId: true, medicine: { select: { controlled: true } } } },
+      },
+    });
+    if (!lockedSale) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
+    if (!witness && lockedSale.lines.some((line) => line.medicine.controlled))
+      throw new PharmacySaleError('INVALID_STATE');
+
     // DEV-623: a split payment leaves a bill OPEN (and it can then be held), so a
     // void must not strand money taken on it. Every tender is refunded first, on
     // the refund path's own manager/owner gate. Read after the claim: the sale
@@ -1583,12 +1808,19 @@ export async function changeSaleStatus(
         type: true,
         provider: true,
         amountMinor: true,
-        refunds: { select: { amountMinor: true } },
+        refunds: { select: { id: true, amountMinor: true } },
       },
     });
+    const reversed = await reversedTenderRefundIds(
+      db,
+      scope,
+      tenders.filter((t) => t.type === 'CARD').flatMap((t) => t.refunds)
+    );
     const unrefunded = (tender: (typeof tenders)[number]) =>
       tender.amountMinor -
-      tender.refunds.reduce((refunded, refund) => refunded + refund.amountMinor, 0);
+      tender.refunds
+        .filter((r) => !reversed.has(r.id))
+        .reduce((refunded, refund) => refunded + refund.amountMinor, 0);
     const unrefundedMinor = tenders.reduce((total, tender) => total + unrefunded(tender), 0);
     // DEV-743: a card-terminal charge cannot be refunded here (it goes back through the
     // provider), so the void names that instead of sending the cashier to a refund that refuses.
@@ -1605,7 +1837,7 @@ export async function changeSaleStatus(
     // DEV-819: a voided unpaid bill gives back the voucher uses its lines took. The sale row is
     // claimed above, so this runs once per void.
     const voucherUses = new Map<string, number>();
-    for (const line of sale.lines)
+    for (const line of lockedSale.lines)
       if (line.voucherId)
         voucherUses.set(line.voucherId, (voucherUses.get(line.voucherId) ?? 0) + 1);
     for (const [voucherId, uses] of voucherUses)
@@ -1660,6 +1892,9 @@ export async function changeSaleStatus(
   }
 
   await event(db, scope, saleId, kind, reason, eventPayload);
+  // A voided sale gives back the prescription quantity its fills used. This runs after the VOIDED
+  // event: the database accepts a reversal only for a void sale, by the actor on that event.
+  if (action === 'void') await reverseSaleFills(db, scope, saleId);
   return saleInScope(db, scope, saleId);
 }
 
@@ -1710,7 +1945,7 @@ export async function readReturnHistory(db: ScopedDb, scope: LedgerScope, saleId
           allocations: { include: { lot: { include: { batch: true } } } },
         },
       },
-      tenders: { include: { refunds: true } },
+      tenders: { include: { refunds: true, paymentPhoto: { select: { id: true } } } },
       returns: {
         include: { lines: true, unidentifiedHolds: { include: { verificationTask: true } } },
       },
@@ -1773,13 +2008,21 @@ export async function readReturnHistory(db: ScopedDb, scope: LedgerScope, saleId
       netMinor: line.grossMinor - line.discountMinor,
     };
   });
+  const reversed = await reversedTenderRefundIds(
+    db,
+    scope,
+    sale.tenders.filter((t) => t.type === 'CARD').flatMap((t) => t.refunds)
+  );
   const tenders = sale.tenders.map((tender) => ({
     id: tender.id,
     type: tender.type,
+    ...(paymentDetailLabel(tender) ? { paymentDetails: paymentDetailLabel(tender) } : {}),
     // DEV-863: a prepaid wallet tender is restored to the customer's balance, never paid in cash.
     prepaid: tender.provider === PREPAID_PROVIDER,
     amountMinor: tender.amountMinor,
-    refundedMinor: tender.refunds.reduce((n, row) => n + row.amountMinor, 0),
+    refundedMinor: tender.refunds
+      .filter((r) => !reversed.has(r.id))
+      .reduce((n, row) => n + row.amountMinor, 0),
     refunds: tender.refunds.map((row) => ({
       id: row.id,
       amountMinor: row.amountMinor,
@@ -1935,6 +2178,13 @@ export async function quoteSaleLineReturn(
   };
 }
 
+const returnGroup = Symbol('verified return group');
+type ReturnGroup = {
+  [returnGroup]: true;
+  header: Prisma.PharmacySaleReturnGetPayload<object>;
+  witness?: ControlledRestorationWitness;
+};
+
 export async function returnSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
@@ -1948,7 +2198,8 @@ export async function returnSaleLine(
     reason: string;
     integrityDecision: string;
     idempotencyKey: string;
-  }
+  },
+  group?: ReturnGroup
 ) {
   // Serialize the operation key across lines, then quantity checks for this sold line.
   await db.$queryRaw(
@@ -1967,8 +2218,12 @@ export async function returnSaleLine(
     },
   });
   if (!line || line.sale.status !== 'COMPLETED') throw new PharmacySaleError('NOT_FOUND');
+  // A controlled classification added after group preflight requires a fresh inspection.
+  if (group && line.medicine.controlled && !group.witness)
+    throw new PharmacySaleError('INVALID_STATE');
   const witness = line.medicine.controlled
-    ? await controlledSaleRestorationWitness(db, scope, input.controlledWitness)
+    ? (group?.witness ??
+      (await controlledSaleRestorationWitness(db, scope, input.controlledWitness)))
     : undefined;
   const requestedDisposition = input.disposition ?? 'QUARANTINE';
   const disposition = input.lotId ? requestedDisposition : 'QUARANTINE';
@@ -2064,15 +2319,17 @@ export async function returnSaleLine(
     if (!location) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
     quarantineLocationId = location.id;
   }
-  const saleReturn = await db.pharmacySaleReturn.create({
-    data: {
-      organizationId: scope.organizationId,
-      branchId: scope.branchId,
-      originalSaleId: line.saleId,
-      actorId: scope.actorId,
-      reason: input.reason,
-    },
-  });
+  const saleReturn =
+    group?.header ??
+    (await db.pharmacySaleReturn.create({
+      data: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        originalSaleId: line.saleId,
+        actorId: scope.actorId,
+        reason: input.reason,
+      },
+    }));
   if (!input.lotId) {
     const money = priceReturn(line, input.canonicalUnits);
     const holding = await db.pharmacyUnidentifiedReturnHold.create({
@@ -2163,6 +2420,8 @@ export async function returnSaleLine(
     )
   );
   for (const { allocation, units, money } of plan.slices) {
+    let sealedPacksBack = 0;
+    let sealedUnitsPerPack = 1;
     if (disposition === 'RESTOCK') {
       const lot = await db.pharmacyInventoryLot.findFirst({
         where: {
@@ -2188,6 +2447,30 @@ export async function returnSaleLine(
         !location
       )
         throw new PharmacySaleError('UNSAFE_STOCK');
+      // T3g: a lot the line could draw only whole sealed packs from (`saleLineLotFits`, e.g. a
+      // lot received at a different pack size) takes its returned whole packs back as sealed
+      // packs, so that lot can sell them again. A part pack stays loose, as before.
+      const fit = (
+        await saleLineLotFitsFor(
+          db,
+          scope,
+          {
+            packLevelId: line.packLevelId,
+            canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit,
+            saleUnit: line.saleUnit,
+          },
+          [
+            {
+              inventoryLotId: lot.id,
+              packLevelId: lot.packLevelId,
+              unitsPerPack: lot.unitsPerPack,
+            },
+          ],
+          new Date()
+        )
+      ).get(lot.id);
+      if (fit?.fit === 'WHOLE_PACKS') sealedPacksBack = Math.floor(units / lot.unitsPerPack);
+      sealedUnitsPerPack = lot.unitsPerPack;
     }
     const stockLocationId =
       disposition === 'RESTOCK' ? allocation.stockLocationId : quarantineLocationId!;
@@ -2200,12 +2483,24 @@ export async function returnSaleLine(
         kind: 'RETURN',
         disposition: disposition === 'RESTOCK' ? 'AVAILABLE' : 'QUARANTINE',
         quantityUnits: units,
-        looseUnitDelta: units,
+        sealedPackDelta: sealedPacksBack,
+        looseUnitDelta: units - sealedPacksBack * sealedUnitsPerPack,
         actorId: scope.actorId,
         reason: input.reason,
         idempotencyKey: `${input.idempotencyKey}:${allocation.id}`,
       },
     });
+    // DEV-1052: a return set aside for inspection is an inventory hold, placed by this person.
+    if (disposition === 'QUARANTINE')
+      await recordQuarantineHold(db, scope, {
+        inventoryLotId: allocation.inventoryLotId,
+        stockLocationId,
+        units,
+        authority: 'INVENTORY',
+        origin: 'CUSTOMER_RETURN',
+        movementId: movement.id,
+        reason: input.reason,
+      });
     const returnedLine = await db.pharmacySaleReturnLine.create({
       data: {
         organizationId: scope.organizationId,
@@ -2276,6 +2571,112 @@ export async function returnSaleLine(
  * refund exactly what that return is worth in the same transaction. A replayed return
  * reads the same snapshot, so its refund amount (and refund idempotency hash) is stable.
  */
+/** The selected receipt lines share one return header, manager authorization and witnessed inspection. */
+export async function returnSaleLines(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: {
+    saleId: string;
+    requestId: string;
+    reason: string;
+    controlledWitness?: ControlledRestorationPin;
+    lines: {
+      saleLineId: string;
+      canonicalUnits: number;
+      lotId?: string;
+      disposition: 'RESTOCK' | 'QUARANTINE';
+      quarantineLocationId?: string;
+      integrityDecision: string;
+    }[];
+    refund?: {
+      originalTenderId: string;
+      deviceId: string;
+      businessDate: Date;
+      amountMinor?: number;
+      manualCashFallback: boolean;
+    };
+  }
+) {
+  const ids = input.lines.map((l) => l.saleLineId);
+  if (ids.length < 2 || ids.length > 100 || new Set(ids).size !== ids.length)
+    throw new PharmacySaleError('INVALID_QUANTITY');
+  const [receipt] = await db.$queryRaw<
+    { id: string }[]
+  >`SELECT id FROM pharmacy_sales WHERE id=${input.saleId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} AND status='COMPLETED' FOR UPDATE`;
+  if (!receipt) throw new PharmacySaleError('NOT_FOUND');
+  const where = {
+    organizationId: scope.organizationId,
+    branchId: scope.branchId,
+    saleId: input.saleId,
+  };
+  const sold = await db.pharmacySaleLine.findMany({
+    where: { ...where, id: { in: ids } },
+    select: { id: true, medicine: { select: { controlled: true } } },
+  });
+  if (sold.length !== ids.length) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
+  const witness = sold.some((l) => l.medicine.controlled)
+    ? await controlledSaleRestorationWitness(db, scope, input.controlledWitness)
+    : undefined;
+  const id =
+    'multi_' +
+    createHash('sha256')
+      .update(canonicalJson([scope.organizationId, scope.branchId, input.requestId]))
+      .digest('hex');
+  const lines = [...input.lines].sort((a, b) => a.saleLineId.localeCompare(b.saleLineId));
+  const fingerprint = createHash('sha256')
+    .update(
+      canonicalJson({
+        saleId: input.saleId,
+        actorId: scope.actorId,
+        reason: input.reason,
+        lines,
+        refund: input.refund
+          ? { ...input.refund, businessDate: input.refund.businessDate.toISOString() }
+          : null,
+      })
+    )
+    .digest('hex');
+  const prior = await db.pharmacySaleEvent.findFirst({
+    where: { id, ...where, kind: 'RETURNED' },
+    select: { payload: true },
+  });
+  if (prior) {
+    if ((prior.payload as { fingerprint?: string })?.fingerprint !== fingerprint)
+      throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+    return { returnId: id, returnedMinor: await saleReturnValueMinor(db, scope, id) };
+  }
+  const header = await db.pharmacySaleReturn.create({
+    data: {
+      id,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      originalSaleId: input.saleId,
+      actorId: scope.actorId,
+      reason: input.reason,
+    },
+  });
+  for (const line of lines) {
+    const returned = await returnSaleLine(
+      db,
+      scope,
+      { ...line, reason: input.reason, idempotencyKey: id + ':' + line.saleLineId },
+      { [returnGroup]: true, header, witness }
+    );
+    if (returned.replayed) throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+  }
+  await db.pharmacySaleEvent.create({
+    data: {
+      ...where,
+      id,
+      kind: 'RETURNED',
+      actorId: scope.actorId,
+      reason: input.reason,
+      payload: { returnId: id, fingerprint, saleLineIds: ids },
+    },
+  });
+  return { returnId: id, returnedMinor: await saleReturnValueMinor(db, scope, id) };
+}
+
 export async function saleReturnValueMinor(db: ScopedDb, scope: LedgerScope, returnId: string) {
   const where = { organizationId: scope.organizationId, branchId: scope.branchId, returnId };
   const select = { grossMinor: true, discountMinor: true } as const;
@@ -2293,7 +2694,11 @@ export async function saleReturnValueMinor(db: ScopedDb, scope: LedgerScope, ret
 export async function captureDemand(
   db: ScopedDb,
   scope: LedgerScope,
-  input: {
+  {
+    shareBillDemand,
+    ...input
+  }: {
+    shareBillDemand?: boolean;
     saleId?: string;
     requestedMedicineId?: string;
     requestedText?: string;
@@ -2319,7 +2724,8 @@ export async function captureDemand(
     matchedProductId?: string;
     matchConfidence?: number;
   },
-  now: Date = new Date()
+  now: Date = new Date(),
+  eventId?: string
 ) {
   if (!input.requestedMedicineId && !input.requestedText?.trim())
     throw new PharmacySaleError('INVALID_QUANTITY');
@@ -2331,6 +2737,40 @@ export async function captureDemand(
     notify = notifyCapture(input);
   } catch {
     throw new PharmacySaleError('CONSENT_REQUIRED');
+  }
+  // Check the bill's branch for every linked event. The bill lock serializes shared captures.
+  const [bill] = input.saleId
+    ? await db.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM pharmacy_sales WHERE id=${input.saleId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
+    : [];
+  if (input.saleId && !bill) throw new PharmacySaleError('NOT_FOUND');
+  if (shareBillDemand && bill) {
+    // An old automatic search miss must never absorb a cashier's confirmed request.
+    const snapshot = input.inventoryRuleSnapshot;
+    const confirmedRequest =
+      typeof snapshot === 'object' &&
+      snapshot !== null &&
+      'source' in snapshot &&
+      (snapshot.source === 'COUNTER_NO_MATCH_CONFIRMED' || snapshot.source === 'CUSTOMER_REQUEST');
+    const existing = await db.unfulfilledDemandEvent.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        saleId: bill.id,
+        status: 'OPEN',
+        requestedMedicineId: input.requestedMedicineId ?? null,
+        ...(!input.requestedMedicineId && {
+          requestedText: { equals: input.requestedText!.trim(), mode: 'insensitive' as const },
+          ...(confirmedRequest && { NOT: UNCONFIRMED_COUNTER_MISS }),
+        }),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    if (existing) {
+      if (existing.saleUnit !== input.saleUnit) throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+      return existing;
+    }
   }
   const outcome = input.outcome ?? 'UNKNOWN';
   // DEV-81: visit, price and loss are derived here, never taken from the client.
@@ -2362,6 +2802,7 @@ export async function captureDemand(
     data: {
       ...input,
       ...notify,
+      id: eventId,
       outcome,
       freeText: input.freeText?.trim() || null,
       requestedQty: input.requestedQty ?? input.quantity,
@@ -2381,6 +2822,98 @@ export async function captureDemand(
       createdAt: now,
     },
   });
+}
+
+/** Record the counter request and its optional restock follow-up in one tenant transaction. */
+export async function recordCounterDemand(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: {
+    requestId: string;
+    saleId?: string;
+    requestedText: string;
+    requestedMedicineId?: string;
+    quantity: number;
+    reason:
+      'STOCKOUT' | 'NOT_CARRIED' | 'PACK_UNAVAILABLE' | 'PRICE_REJECTED' | 'SUBSTITUTE_DECLINED';
+    followUp?: { customerId: string; channel: 'SMS' | 'WHATSAPP'; reserveOnArrival: boolean };
+  }
+) {
+  if (
+    !Number.isSafeInteger(input.quantity) ||
+    input.quantity < 1 ||
+    input.quantity > MAX_COUNTER_DEMAND_QUANTITY
+  )
+    throw new PharmacySaleError('INVALID_QUANTITY');
+  const { requestId, ...request } = input;
+  const digest = (value: unknown) =>
+    createHash('sha256').update(canonicalJson(value)).digest('hex');
+  const id = 'asked_' + digest([scope.organizationId, scope.branchId, scope.actorId, requestId]);
+  const fingerprint = digest(request);
+  await db.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
+  const existing = await db.unfulfilledDemandEvent.findFirst({
+    where: { id, organizationId: scope.organizationId, branchId: scope.branchId },
+    select: { inventoryRuleSnapshot: true },
+  });
+  if (existing) {
+    if ((existing.inventoryRuleSnapshot as { fingerprint?: string })?.fingerprint !== fingerprint)
+      throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+    return { id };
+  }
+  const medicine =
+    input.requestedMedicineId &&
+    (await db.medicine.findFirst({
+      where: { id: input.requestedMedicineId, organizationId: scope.organizationId },
+      select: { id: true },
+    }));
+  if (input.requestedMedicineId && !medicine) throw new PharmacySaleError('NOT_FOUND');
+  if (input.followUp && !medicine) throw new PharmacySaleError('INVALID_STATE');
+  const demand = await captureDemand(
+    db,
+    scope,
+    {
+      shareBillDemand: true,
+      saleId: input.saleId,
+      requestedText: input.requestedText,
+      requestedMedicineId: input.requestedMedicineId,
+      saleUnit: 'UNIT',
+      quantity: input.quantity,
+      reason: input.reason,
+      inventoryRuleSnapshot: { source: 'CUSTOMER_REQUEST', fingerprint },
+    },
+    new Date(),
+    id
+  );
+  if (input.followUp) {
+    const { customerId, channel, reserveOnArrival } = input.followUp;
+    const customer = await db.pharmacyCustomer.findFirst({
+      where: { id: customerId, organizationId: scope.organizationId, active: true },
+      select: { patientId: true },
+    });
+    if (!customer) throw new PharmacySaleError('NOT_FOUND');
+    await activateRestockBranch(db, scope);
+    const prior = await db.pharmacyRestockInterest.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        demandEventId: demand.id,
+        patientId: customer.patientId,
+      },
+    });
+    if (prior) {
+      if (prior.channel !== channel || prior.reserveOnArrival !== reserveOnArrival)
+        throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+      return { id: demand.id };
+    }
+    await addRestockInterest(db, scope, {
+      demandEventId: demand.id,
+      quantityUnits: input.quantity,
+      patientId: customer.patientId,
+      channel,
+      reserveOnArrival,
+    });
+  }
+  return { id: demand.id };
 }
 
 export async function recoverDemandWithAlternate(
@@ -2423,15 +2956,32 @@ export async function demandAggregate(
     },
     _count: { _all: true },
     _sum: { quantity: true, estimatedValueMinor: true, estimatedMarginMinor: true },
-    orderBy: { _count: { requestedMedicineId: 'desc' } },
+    orderBy: [
+      { _count: { id: 'desc' } },
+      { requestedMedicineId: 'asc' },
+      { requestedText: 'asc' },
+      { reason: 'asc' },
+    ],
   });
+  const medicineIds = [...new Set(rows.flatMap((row) => row.requestedMedicineId ?? []))];
+  const medicines = medicineIds.length
+    ? await db.medicine.findMany({
+        where: { organizationId: scope.organizationId, id: { in: medicineIds } },
+        select: { id: true, productName: true },
+      })
+    : [];
+  const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
-    method: 'Explicit POS-10 events grouped by requested item and cause',
+    method: 'Recorded demand events grouped by item and reason.',
     window: { from, to },
-    exclusions: ['searches without an explicit event', 'abandoned carts'],
-    confidence: 'observed-events-only',
-    rows,
+    exclusions: ['searches without a recorded event', 'abandoned carts'],
+    confidence:
+      'Older searches with no match may have been recorded automatically and can make demand look higher. Missed requests can make it look lower.',
+    rows: rows.map((row) => ({
+      ...row,
+      medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,
+    })),
   };
 }
 

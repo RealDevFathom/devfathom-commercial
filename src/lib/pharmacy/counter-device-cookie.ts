@@ -91,11 +91,12 @@ export function counterDeviceCookieOptions(request: Request, maxAge: number) {
   };
 }
 
-/** Secure everywhere but plain-http local development, as the restaurant terminal. */
+/** Secure except on plain HTTP loopback outside production. */
 export function counterDeviceCookieSecure(request: Request): boolean {
   if (process.env.NODE_ENV === 'production') return true;
   try {
-    return trustedRequestOrigin(request).startsWith('https:');
+    const { protocol, hostname } = new URL(trustedRequestOrigin(request));
+    return protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(hostname);
   } catch {
     return true;
   }

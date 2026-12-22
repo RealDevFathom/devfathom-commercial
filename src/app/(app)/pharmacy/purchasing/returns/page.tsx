@@ -1,3 +1,4 @@
+import { formatWorkspaceDate } from '@/lib/timezone';
 import { isSolePharmacist } from '@/lib/pharmacy/controlled-restoration-authorization';
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { listControlledPinWitnesses } from '@/lib/pharmacy/controlled-register';
@@ -15,6 +16,7 @@ import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import type { PurchaseReturnDetail, PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
@@ -92,6 +94,7 @@ export default async function PharmacyReturnsPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -136,7 +139,7 @@ export default async function PharmacyReturnsPage({
     workspace = await caller.workspace();
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The returns board could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -152,7 +155,7 @@ export default async function PharmacyReturnsPage({
     : workspace.branches;
   if (workspace.branches.length > 0 && branches.length === 0) {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <UnassignedBranchState surface="Returns & claims" />
       </Frame>
     );
@@ -161,14 +164,14 @@ export default async function PharmacyReturnsPage({
   const assignedOnly = branches.length < workspace.branches.length;
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Returns & claims" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Returns & claims" />
       </Frame>
     );
@@ -191,7 +194,7 @@ export default async function PharmacyReturnsPage({
     ]);
   } catch {
     return (
-      <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
           detail="Returns for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying."
           retryHref={`${ROUTE}?branch=${encodeURIComponent(branchId)}`}
@@ -479,7 +482,7 @@ export default async function PharmacyReturnsPage({
   }
 
   return (
-    <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+    <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
       {legacy && (
         <SectionCard
           title="Controlled stock sent back to a supplier before the register recorded returns"
@@ -574,6 +577,7 @@ export default async function PharmacyReturnsPage({
       </div>
 
       <FollowUpQueue
+        timeZone={ctx.organization?.timezone}
         branchId={branchId}
         queue={supplierCreditFollowUp({
           scope: { organizationId: ctx.entitlements.organizationId, branchId },
@@ -622,8 +626,10 @@ export default async function PharmacyReturnsPage({
                         {line.lot.batch.medicine.productName} ·{' '}
                         {batchPhrase(line.lot.batch.batchNumber, 'batch')} ·{' '}
                         {line.windowState === 'CLOSED'
-                          ? `window closed ${Math.abs(line.daysToWindowEnd)} days ago — this line can no longer be dispatched for credit`
-                          : `window closes in ${line.daysToWindowEnd} days (${dateOnly(line.returnWindowEndsAt)})`}
+                          ? `window closed ${Math.abs(line.daysToWindowEnd)} day${line.daysToWindowEnd === -1 ? '' : 's'} ago — this line can no longer be dispatched for credit`
+                          : line.daysToWindowEnd === 0
+                            ? `window closes today (${dateOnly(line.returnWindowEndsAt)})`
+                            : `window closes in ${line.daysToWindowEnd} day${line.daysToWindowEnd === 1 ? '' : 's'} (${dateOnly(line.returnWindowEndsAt)})`}
                       </li>
                     ))}
                 </ul>
@@ -869,11 +875,13 @@ export default async function PharmacyReturnsPage({
 // ---------------------------------------------------------------------------
 
 function Frame({
+  brandMix = false,
   assignedOnly = false,
   branch,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   /** The workspace has more active branches than the operator is assigned to. */
   assignedOnly?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
@@ -883,7 +891,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
@@ -1011,9 +1019,9 @@ function ReturnDetail({
       <p className="text-sm text-text-muted">
         {purchaseReturn.supplier.name} ·{' '}
         {purchaseReturn.kind === 'EXPIRY_CLAIM' ? 'Expiry claim' : 'Purchase return'} · raised{' '}
-        {dateOnly(purchaseReturn.createdAt)}
+        {formatWorkspaceDate(purchaseReturn.createdAt, timeZone)}
         {purchaseReturn.dispatchedAt
-          ? ` · dispatched ${dateOnly(purchaseReturn.dispatchedAt)}`
+          ? ` · dispatched ${formatWorkspaceDate(purchaseReturn.dispatchedAt, timeZone)}`
           : ''}
       </p>
 
@@ -1036,7 +1044,9 @@ function ReturnDetail({
                 label={
                   line.windowState === 'CLOSED'
                     ? `Window closed ${Math.abs(line.daysToWindowEnd)}d ago`
-                    : `Window ${line.daysToWindowEnd}d left`
+                    : line.daysToWindowEnd === 0
+                      ? 'Window closes today'
+                      : `Window ${line.daysToWindowEnd}d left`
                 }
               />
             </div>

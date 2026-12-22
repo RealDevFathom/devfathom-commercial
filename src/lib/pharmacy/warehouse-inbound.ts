@@ -1,4 +1,4 @@
-import { Prisma } from '@/generated/prisma/client';
+import { Prisma, type PharmacyGoodsReceiptLine } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { licensedPremises } from './branch-transfer-policy';
 import { parseGs1DataMatrix } from './gs1-datamatrix';
@@ -27,7 +27,14 @@ export async function warehouseReceivingSite(db: ScopedDb, scope: LedgerScope, a
     where: { id: scope.organizationId },
     select: { timezone: true },
   });
-  await licensedPremises(db, scope.organizationId, scope.branchId, at, org?.timezone ?? null);
+  await licensedPremises(
+    db,
+    scope.organizationId,
+    scope.branchId,
+    at,
+    org?.timezone ?? null,
+    'receiving'
+  );
   return true;
 }
 
@@ -81,25 +88,29 @@ export type WarehousePutAwayInput = {
 async function assertProductScan(
   db: ScopedDb,
   organizationId: string,
-  line: {
-    medicineId: string;
-    packLevelId: string;
-    batchNumber: string;
-    printedExpiry: Date;
-    expiryPrecision: 'DAY' | 'MONTH';
-    serialNumber: string | null;
-    gtin: string | null;
-  },
+  line: Pick<
+    PharmacyGoodsReceiptLine,
+    | 'medicineId'
+    | 'packLevelId'
+    | 'untracked'
+    | 'batchNumber'
+    | 'printedExpiry'
+    | 'expiryPrecision'
+    | 'serialNumber'
+    | 'gtin'
+  >,
   scan: string,
   at: Date
 ) {
-  if (scan === line.medicineId) return;
-  const parsed = parseGs1DataMatrix(scan, at);
   const mismatch = () =>
     new PharmacyInventoryError(
       'LABEL_LOT_MISMATCH',
       'Scan the pack and batch on this receipt line.'
     );
+  if (line.untracked || !line.batchNumber || !line.printedExpiry || !line.expiryPrecision)
+    throw mismatch();
+  if (scan === line.medicineId) return;
+  const parsed = parseGs1DataMatrix(scan, at);
   if (parsed.kind === 'invalid') throw mismatch();
   const fields = parsed.kind === 'parsed' ? parsed.fields : null;
   if (

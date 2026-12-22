@@ -42,7 +42,10 @@ describe('wallet balance updates', () => {
       expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) })
     );
     expect(passUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ lastPushedBalance: 42 }) })
+      expect.objectContaining({
+        data: expect.objectContaining({ lastPushedBalance: 42 }),
+        select: { id: true },
+      })
     );
   });
 
@@ -75,4 +78,20 @@ describe('wallet balance updates', () => {
       delivery.google({ passId: 'pass_1', serialNumber: 'opaque', balance: 1 })
     ).rejects.toThrow('Google Wallet issuer credentials are not configured.');
   });
+});
+
+it('collapses fifty claimed updates into one delivery per pass and acknowledges every intent', async () => {
+  const { db, update } = fakeDb(
+    Array.from({ length: 50 }, (_, i) => ({
+      ...row(),
+      passId: 'pass' + (i % 5),
+      id: 'intent' + i,
+      reason: i >= 45 ? 'PROGRAM' : 'LEDGER',
+    }))
+  );
+  const google = vi.fn().mockResolvedValue(undefined);
+  expect((await deliverWalletUpdates(db, { google, apple: vi.fn() })).sent).toBe(50);
+  expect(google).toHaveBeenCalledTimes(5);
+  expect(google.mock.calls.every(([input]) => input.refreshDesign)).toBe(true);
+  expect(update).toHaveBeenCalledTimes(50);
 });

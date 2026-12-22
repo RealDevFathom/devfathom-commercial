@@ -68,7 +68,7 @@ export default async function HotelExtrasSettingsPage({
         ? 'Choose another property'
         : 'Could not load the extras catalog';
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Hospitality"
           heading="Extras and services"
@@ -103,13 +103,13 @@ export default async function HotelExtrasSettingsPage({
             </a>
           ) : null}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   if (view.kind === 'choices') {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Hospitality"
           heading="Extras and services"
@@ -154,12 +154,12 @@ export default async function HotelExtrasSettingsPage({
             </p>
           )}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Hospitality"
         heading="Extras and services"
@@ -174,6 +174,6 @@ export default async function HotelExtrasSettingsPage({
         </a>
       </SectionCard>
       <HotelExtrasCatalog initial={view.initial} selection={view.selection} />
-    </main>
+    </div>
   );
 }

@@ -42,7 +42,12 @@ export function DueBillReminders({ drafts }: { drafts: PayablesDrafts }) {
           No bill is overdue or due within {DUE_SOON_DAYS} days.
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Due-bill reminders"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="mt-3 w-full min-w-max text-sm tabular-nums">
             <thead className="font-mono text-xs uppercase">
               <tr>
@@ -166,7 +171,12 @@ export function PaymentDraft({
         draft.lines.length === 0 ? (
           <p className="mt-3 text-sm text-text-muted">This payee has no open bill to pay.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            role="region"
+            aria-label="Suggested bill payments"
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="mt-3 w-full min-w-max text-sm tabular-nums">
               <thead className="font-mono text-xs uppercase">
                 <tr>
@@ -249,10 +259,15 @@ export function CreditSetOff({
       <SectionCard title="Set off supplier credit notes" titleLevel={2}>
         <p className="text-sm text-text-muted">
           Credit notes are in PKR. Choose the bill a credit note pays down; the bill is reduced only
-          after a manager or owner approves the request with their own PIN.
+          after a manager or owner confirms the request with their approval credential.
         </p>
         {suggestion.lines.length ? (
-          <div className="overflow-x-auto">
+          <div
+            role="region"
+            aria-label="Supplier credit notes to set off"
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="mt-3 w-full min-w-max text-sm tabular-nums">
               <caption className="p-3 text-left text-sm text-text-muted">
                 Suggested, oldest credit against oldest due bill. Nothing is applied from here.
@@ -356,7 +371,7 @@ export function CreditSetOff({
           <>
             <p className="text-sm text-text-muted">
               Reversing posts the mirror entry: the bill owes the amount again and the credit note
-              has it back. It needs a manager or owner PIN and a reason.
+              has it back. It needs a manager or owner to confirm and provide a reason.
             </p>
             <ul className="mt-3 divide-y divide-border-subtle">
               {approved.map((setOff) => {

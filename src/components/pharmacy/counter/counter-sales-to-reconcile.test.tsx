@@ -38,7 +38,13 @@ function sale(overrides: Partial<ReconcileSale> = {}): ReconcileSale {
     cashierName: 'Ayesha Khan',
     sealHash: 'a'.repeat(64),
     lines: [
-      { medicineId: 'med_1', medicineName: 'Brufen 400', saleUnit: 'STRIP', quantity: 1, lineTotalMinor: 330 },
+      {
+        medicineId: 'med_1',
+        medicineName: 'Brufen 400',
+        saleUnit: 'STRIP',
+        quantity: 1,
+        lineTotalMinor: 330,
+      },
     ],
     ...overrides,
   };
@@ -86,7 +92,9 @@ describe('DEV-957 phase 2: Sales to reconcile', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Record what was done' }));
     // A note is required.
     fireEvent.click(screen.getByRole('button', { name: 'Record' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Write what was done with this sale.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Write what was done with this sale.'
+    );
     expect(h.record).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'Entered as bill 4512' } });
     await act(async () => {

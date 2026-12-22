@@ -3,7 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { formatMinor } from '@/lib/pharmacy/receipt-number';
 import { trpc } from '@/lib/trpc';
 import { StagedMedicineCreation } from './staged-medicine-creation';
 
@@ -18,7 +18,7 @@ export function ProposedImport({ editId }: { editId: string }) {
     return (
       <p role="alert" className="text-destructive">
         {proposal.error.message === 'You do not have permission for this action.'
-          ? 'Only a catalogue reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
+          ? 'Only a catalog reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
           : proposal.error.message}
       </p>
     );

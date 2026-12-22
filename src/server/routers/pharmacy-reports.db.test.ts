@@ -1,6 +1,7 @@
 /** PV boundary and solo-owner approval against PostgreSQL. */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectNoPersistedPin } from '@/lib/test-support/persisted-pin';
 import { Client } from 'pg';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -315,7 +316,7 @@ suite('PV security persistence and compatibility', () => {
   });
 
   it('requires PIN for solo readiness and commits a matching audit without changing external submission state', async () => {
-    await fixture(async ({ db, owner, branch, api }) => {
+    await fixture(async ({ db, org, owner, branch, api }) => {
       const report = await reviewable(db, branch, owner);
       const input = { id: report.id, branchId: branch, state: 'READY' as const };
       await expect(api(owner).transitionPharmacovigilanceReport(input)).resolves.toHaveProperty(
@@ -345,7 +346,11 @@ suite('PV security persistence and compatibility', () => {
           reauthenticatedAt: expect.any(String),
         },
       });
-      expect(JSON.stringify(audit)).not.toContain('1234');
+      expectNoPersistedPin(audit, '1234', {
+        organizationId: [org],
+        actorId: [owner],
+        branchId: [branch],
+      });
     });
   });
 
@@ -420,6 +425,52 @@ suite('PV security persistence and compatibility', () => {
       expect(
         (await api(owner).exportPharmacovigilanceDrap({ branchId: branch, ...dates })).reports
       ).toHaveLength(1);
+    });
+  });
+});
+
+suite('dashboard daily trade access', () => {
+  it('checks money permission, branch assignment, tenant scope and the thirty-day bound', async () => {
+    await fixture(async ({ api, db, org, branch }) => {
+      const role = await db.organizationRole.create({
+        data: {
+          key: 'dashboard-reader',
+          name: 'Dashboard reader',
+          permissions: { create: [{ capability: 'reports:operational', effect: 'ALLOW' }] },
+        },
+      });
+      const reader = await db.user.create({
+        data: {
+          name: 'Reader',
+          email: org + '@example.test',
+          department: 'LEADERSHIP',
+          title: 'Reader',
+          organizationRoleId: role.id,
+        },
+      });
+      await db.pharmacyBranchAssignment.create({ data: { branchId: branch, userId: reader.id } });
+      const read = (days: number, branchId: string) =>
+        api(reader.id, 'EMPLOYEE').dailyTrade({ days, branchId });
+      await expect(read(1, branch)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await db.organizationRole.update({
+        where: { id: role.id },
+        data: { permissions: { create: { capability: 'reports:financial', effect: 'ALLOW' } } },
+      });
+      const sibling = await db.pharmacyBranch.create({
+        data: {
+          code: 'OTHER',
+          name: 'Other',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      await expect(read(1, sibling.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await fixture(async ({ branch: foreign }) => {
+        await expect(read(1, foreign)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      });
+      await expect(read(31, branch)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(read(30, branch)).resolves.toHaveLength(1);
     });
   });
 });

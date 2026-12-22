@@ -141,6 +141,7 @@ function fixture() {
       ),
       create: vi.fn().mockResolvedValue({ id: 'reversal' }),
     },
+    pharmacyRecallQuarantineAction: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyStockBalance: {
       aggregate: vi.fn().mockResolvedValue({ _sum: { onHandUnits: 0 } }),
       findMany: vi.fn().mockResolvedValue([shelfBalance(2, 2, 0)]),

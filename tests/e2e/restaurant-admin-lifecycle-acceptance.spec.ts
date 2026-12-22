@@ -248,7 +248,7 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
     await dialog.getByLabel('Display name').fill(NEW_STAFF.name);
     await dialog.getByLabel('Email').fill(NEW_STAFF.email);
     await selectBranchByName(dialog.getByRole('combobox', { name: 'Branch' }), PRIMARY_BRANCH);
-    await dialog.getByLabel('Status').selectOption('ACTIVE');
+    await chooseSelectField(dialog.getByRole('combobox', { name: 'Status' }), 'ACTIVE');
     await submitStaffDialog(dialog);
     created = true;
     await expect(page.getByText('Staff profile created.')).toBeVisible();
@@ -263,9 +263,9 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
     await expect(row, 'the directory must name the branch, not only its id').toContainText(
       PRIMARY_BRANCH
     );
-    await expect(row.getByRole('combobox', { name: `Status for ${NEW_STAFF.name}` })).toHaveValue(
-      'ACTIVE'
-    );
+    await expect(
+      await selectFieldNative(row.getByRole('combobox', { name: `Status for ${NEW_STAFF.name}` }))
+    ).toHaveValue('ACTIVE');
 
     // ── Edit the seat: rename, re-address, and reassign the primary branch ──────
     await row.getByRole('button', { name: 'Edit' }).click();
@@ -306,10 +306,10 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
       // the edit and needs no branch on how far the test progressed.
       const live = staffRow(page, NEW_STAFF.name);
       await expect(live).toHaveCount(1);
-      await live.getByRole('combobox').selectOption('ARCHIVED');
+      await chooseSelectField(live.getByRole('combobox'), 'ARCHIVED');
       await expect(page.getByText('Staff status updated.')).toBeVisible();
       await page.reload();
-      await expect(live.getByRole('combobox')).toHaveValue('ARCHIVED');
+      await expect(await selectFieldNative(live.getByRole('combobox'))).toHaveValue('ARCHIVED');
     }
   }
 });
@@ -459,4 +459,40 @@ test('an assigned-branch operator is denied staff and branch administration', as
   } finally {
     await context.close();
   }
+});
+
+test('a manager issues, rotates and revokes a linked operator’s device PIN', async ({ page }) => {
+  const origin = await signInAs(page, 'restaurantAdmin');
+  await page.goto(new URL('/restaurant/staff', origin).href);
+  await staffRow(page, 'E2E Operator').getByRole('button', { name: 'Credentials' }).click();
+  const dialog = page.getByRole('dialog', { name: 'E2E Operator credentials' });
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Device restriction' }),
+    fixture.pos.deviceId
+  );
+  const issue = dialog
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: 'Issue credential' }) });
+  await issue.getByLabel('New operator secret').fill('582941');
+  await issue.getByLabel('Confirm PIN').fill('582941');
+  await issue.getByLabel('Your current password').fill(actorFixture.restaurantAdmin.password);
+  await issue.getByRole('button', { name: 'Issue credential' }).click();
+  await expect(page.getByText('Credential issued.', { exact: true })).toBeVisible();
+
+  const rotation = dialog
+    .locator('form')
+    .filter({ has: page.getByLabel('Replacement PIN secret') });
+  await rotation.getByLabel('Replacement PIN secret').fill('624819');
+  await rotation.getByLabel('Confirm PIN').fill('624819');
+  await rotation.getByLabel('Your current password').fill(actorFixture.restaurantAdmin.password);
+  await rotation.getByRole('button', { name: 'Rotate' }).click();
+  await expect(page.getByText('Credential rotated.', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Revoke', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Revoke PIN credential?' });
+  await confirmation
+    .getByLabel('Your current password')
+    .fill(actorFixture.restaurantAdmin.password);
+  await confirmation.getByRole('button', { name: 'Revoke credential' }).click();
+  await expect(page.getByText('Credential revoked.', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('REVOKED', { exact: true }).first()).toBeVisible();
 });

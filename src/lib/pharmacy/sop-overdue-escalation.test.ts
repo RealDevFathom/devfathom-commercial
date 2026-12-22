@@ -101,6 +101,21 @@ function makeDb(opts: { occurrences?: Occurrence[]; clock?: () => Date } = {}) {
   });
   const raw = {
     restaurantJob: {
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string; idempotencyKey: { startsWith: string } };
+          data: { idempotencyKey: null };
+        }) => {
+          const row = jobs.find((job) => job.id === where.id);
+          if (!row?.idempotencyKey?.startsWith(where.idempotencyKey.startsWith))
+            return { count: 0 };
+          Object.assign(row, data);
+          return { count: 1 };
+        }
+      ),
       findFirst: vi.fn(
         async ({ where }: { where: { idempotencyKey: string } }) =>
           jobs.find((job) => job.idempotencyKey === where.idempotencyKey) ?? null
@@ -112,6 +127,10 @@ function makeDb(opts: { occurrences?: Occurrence[]; clock?: () => Date } = {}) {
       }),
     },
     pharmacySopSite: {
+      findFirst: vi.fn(
+        async ({ where }: { where: { sopBranchId: string } }) =>
+          SITES.find((site) => site.sopBranchId === where.sopBranchId) ?? null
+      ),
       findMany: vi.fn(async () => SITES.map(({ sopBranchId }) => ({ sopBranchId }))),
     },
     restaurantSopEscalationPolicy: {
@@ -219,6 +238,7 @@ function makeDb(opts: { occurrences?: Occurrence[]; clock?: () => Date } = {}) {
           ? {
               id: occ.id,
               status: occ.status,
+              submittedAt: occ.submittedAt,
               branchId: occ.branchId,
               windowEndsAt: occ.windowEndsAt,
               branch: { timezone: 'Asia/Karachi' },
@@ -265,6 +285,7 @@ async function runEscalationJobs(db: ScopedDb, jobs: Job[], now: string) {
       db,
       job: {
         ...claimed('', now, SOP_ESCALATION_JOB),
+        id: job.id,
         payload: { ...(job.payload as object), now: at(now).toISOString() },
       } as ClaimedJob,
     });
@@ -494,6 +515,22 @@ describe('the sweep and the shared handler, when ON', () => {
     expect(jobs).toHaveLength(count);
   });
 
+  it('skips a pharmacy procedure submitted after the overdue sweep queued it', async () => {
+    const occ = overdue('occ_due');
+    const { db, jobs, events } = makeDb({ occurrences: [occ] });
+    await turnOn(db);
+    await pharmacySopEscalateOverdueHandler({
+      db,
+      job: claimed('2026-11-04T07:30:00.000Z', '2026-11-04T07:30:02Z'),
+    });
+    expect(jobs.some((job) => job.type === SOP_ESCALATION_JOB)).toBe(true);
+    occ.status = 'LATE';
+    occ.submittedAt = at('2026-11-04T07:31:00Z');
+    await runEscalationJobs(db, jobs, '2026-11-04T07:32:00Z');
+    expect(events).toEqual([]);
+    expect(outbox.appendNotificationRequest).not.toHaveBeenCalled();
+  });
+
   it('notifies the manager once the delay elapses, then stops', async () => {
     const { db, jobs, events } = makeDb({ occurrences: [overdue('occ_due')] });
     await turnOn(db);
@@ -506,6 +543,10 @@ describe('the sweep and the shared handler, when ON', () => {
     await runEscalationJobs(db, jobs, '2026-11-04T07:15:02Z');
     expect(events).toEqual([]);
     expect(outbox.appendNotificationRequest).not.toHaveBeenCalled();
+
+    expect(jobs.find((job) => job.type === SOP_ESCALATION_JOB)?.idempotencyKey).toBe(
+      pharmacySopEscalationRunKey('occ_due', 'pol_1', at('2026-11-04T07:15:00Z'))
+    );
 
     // 07:30: the delay has elapsed — one in-app notification to the manager.
     jobs.length = 0;

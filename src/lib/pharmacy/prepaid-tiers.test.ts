@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import {
   movePrepaid,
+  PrepaidReferenceUsedError,
   prepaidTierSettings,
   publishPrepaidSettings,
   qualifyingTier,
@@ -110,7 +111,9 @@ function fixture(balance = 0, refundable = 0) {
           const entry = entries.find(
             (e) => e.idempotencyKey === where.organizationId_idempotencyKey.idempotencyKey
           );
-          return entry ? { ...entry, account } : null;
+          return entry
+            ? { ...entry, account: { ...account, spendPinHash: 'synthetic-pin-hash' } }
+            : null;
         }
       ),
       create: vi.fn(async ({ data }: { data: EntryData }) => {
@@ -246,9 +249,13 @@ describe('prepaid customer money', () => {
       replayed: true,
     });
     expect(f.entries).toHaveLength(1);
-    await expect(
-      movePrepaid(f.db as never, scope, { ...payment, amountMinor: 10001 })
-    ).rejects.toThrow('different details');
+    // S3: changed details under a used reference are refused, saying the first record stands.
+    const changed = movePrepaid(f.db as never, scope, { ...payment, amountMinor: 10001 });
+    await expect(changed).rejects.toBeInstanceOf(PrepaidReferenceUsedError);
+    await expect(changed).rejects.toThrow(
+      /already used: an upfront payment of PKR \d+\.\d{2} was recorded at .+\. That record stands; nothing new was recorded\./
+    );
+    expect(f.entries).toHaveLength(1);
     await expect(
       movePrepaid(f.db as never, scope, {
         ...payment,
@@ -256,6 +263,14 @@ describe('prepaid customer money', () => {
         idempotencyKey: 'other-key',
       })
     ).rejects.toThrow('unavailable');
+  });
+  it('a replayed payment never returns the account or its spend PIN hash', async () => {
+    const f = fixture();
+    await movePrepaid(f.db as never, scope, payment);
+    const replay = await movePrepaid(f.db as never, scope, payment);
+    expect(replay).toMatchObject({ replayed: true, idempotencyKey: payment.idempotencyKey });
+    expect(replay).not.toHaveProperty('account');
+    expect(JSON.stringify(replay)).not.toContain('spendPinHash');
   });
   it('two concurrent sales cannot both spend the same balance even if both read it before either writes', async () => {
     const f = fixture(10000, 10000);

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
 
 import {
   counterOfflineReadiness,
@@ -24,6 +25,8 @@ import {
 import {
   composeOfflineCashSale,
   offlineCashSellingOn,
+  offlineCatalogueComplete,
+  OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE,
   offlineSaleReceipt,
   offlineSaleRefusal,
   priceOfflineBill,
@@ -54,6 +57,9 @@ import {
   CounterRequestError,
   counterSetupMessage,
   establishCounterSession,
+  activateCounterApprovalSession,
+  clearCounterApprovalSession,
+  counterApprovalSessionActive,
   fetchCounterSnapshots,
   grantCounterQuota,
   renewCounterCredential,
@@ -67,6 +73,7 @@ import {
   ed25519Supported,
   webCryptoSnapshotVerifier,
 } from '@/lib/pharmacy/counter-snapshot-verifier';
+import { useReceiptLeaseRenewal } from './use-receipt-lease-renewal';
 
 export type CounterOfflineStatus =
   /** This browser is not an enrolled counter: online-only, exactly as before. */
@@ -86,7 +93,11 @@ export type OfflinePayResult =
 
 /** DEV-957 phase 2: what the counter can do with its offline bills and queue. */
 export type CounterOfflineActions = {
-  resolveConflict?(commandId: string, reason: string): Promise<void>;
+  resolveConflict?(
+    commandId: string,
+    reason: string,
+    action?: 'reject' | 'retry' | 'quarantine'
+  ): Promise<void>;
   saveDraft(draft: CounterDraft): Promise<boolean>;
   discardDraft(draftId: string): Promise<void>;
   /** Write the sale to this computer; "Paid" only once this resolves ok. */
@@ -94,6 +105,7 @@ export type CounterOfflineActions = {
 };
 
 export type CounterOfflineView = {
+  hasSession: boolean;
   status: CounterOfflineStatus;
   enrolment: CounterEnrolment | null;
   /** A plain sentence when the server or the browser could not be used. */
@@ -173,11 +185,13 @@ export function useCounterEnrolment(organizationId: string): CounterEnrolment | 
 
 type Opened = {
   key: string;
+  attempt: number;
   status: CounterOfflineStatus;
   message: string | null;
   state: CounterRuntimeState | null;
   unreachable?: boolean;
   hasSession?: boolean;
+  leaseSession?: { runtime: PharmacyCounterRuntime; sessionToken: string };
   credentialExpiresAt?: string | null;
   renewalFailed?: boolean;
 };
@@ -209,7 +223,7 @@ export function useCounterOffline(input: {
   const enrolledHere = enrolment !== null && enrolment.branchId === branchId;
   const [attempt, setAttempt] = useState(0);
   const openKey = enrolledHere
-    ? `${enrolment.deviceId}:${online ? 'online' : 'offline'}:${attempt}`
+    ? JSON.stringify([organizationId, branchId, enrolment.deviceId, online])
     : '';
   const [opened, setOpened] = useState<Opened | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -241,13 +255,19 @@ export function useCounterOffline(input: {
   }, []);
 
   const open = useCallback(
-    async (enrolled: CounterEnrolment, isOnline: boolean, key: string, cancelled: () => boolean) => {
-      const finish = (next: Omit<Opened, 'key'>) => {
+    async (
+      enrolled: CounterEnrolment,
+      isOnline: boolean,
+      key: string,
+      openingAttempt: number,
+      cancelled: () => boolean
+    ) => {
+      const finish = (next: Omit<Opened, 'key' | 'attempt'>) => {
         if (cancelled()) return;
         // The readiness clock must not lag the snapshots just installed, or a
         // list signed a moment ago would read as "not valid yet" for a minute.
         setNowMs(Date.now());
-        setOpened({ key, ...next });
+        setOpened({ key, attempt: openingAttempt, ...next });
       };
       let record;
       try {
@@ -257,7 +277,9 @@ export function useCounterOffline(input: {
       }
       if (cancelled()) return;
       sealerRef.current =
-        record && record.deviceId === enrolled.deviceId ? counterSaleSealer(record.signingKey) : null;
+        record && record.deviceId === enrolled.deviceId
+          ? counterSaleSealer(record.signingKey)
+          : null;
       if (!record || record.deviceId !== enrolled.deviceId) {
         return finish({
           status: 'unavailable',
@@ -315,6 +337,7 @@ export function useCounterOffline(input: {
       runtimeRef.current?.close();
       runtimeRef.current = counter.runtime;
       sessionTokenRef.current = counter.sessionToken;
+      activateCounterApprovalSession(enrolled, counter.sessionToken);
       let unreachable =
         isOnline && counter.error instanceof CounterRequestError && counter.error.status === 0;
       let message = isOnline && counter.error ? counterSetupMessage(counter.error) : null;
@@ -376,6 +399,10 @@ export function useCounterOffline(input: {
       finish({
         status: 'ready',
         hasSession: Boolean(counter.sessionToken),
+        leaseSession:
+          counter.sessionToken && !unreachable
+            ? { runtime: counter.runtime, sessionToken: counter.sessionToken }
+            : undefined,
         message,
         state: counter.runtime.snapshot(),
         unreachable,
@@ -387,24 +414,47 @@ export function useCounterOffline(input: {
   );
 
   useEffect(() => {
+    clearCounterApprovalSession();
     if (!enrolledHere || !enrolment) return;
     let cancelled = false;
-    void open(enrolment, online, openKey, () => cancelled);
-    return () => {
+    const close = () => {
       cancelled = true;
+      clearCounterApprovalSession();
     };
-  }, [enrolledHere, enrolment, online, openKey, open]);
+    window.addEventListener('pagehide', close);
+    void open(enrolment, online, openKey, attempt, () => cancelled);
+    return () => {
+      close();
+      window.removeEventListener('pagehide', close);
+    };
+  }, [enrolledHere, enrolment, online, openKey, attempt, open]);
 
   useEffect(
     () => () => {
       runtimeRef.current?.close();
       runtimeRef.current = null;
       sessionTokenRef.current = null;
+      clearCounterApprovalSession();
     },
     []
   );
 
-  const current = opened && opened.key === openKey && enrolledHere ? opened : null;
+  const sameCounter = opened?.key === openKey && enrolledHere ? opened : null;
+  const current = sameCounter?.attempt === attempt ? sameCounter : null;
+  const state = current?.state ?? null;
+  const sellingOn = state ? offlineCashSellingOn(state) : false;
+  const leaseSession = current?.leaseSession;
+  const leaseRenewal = useReceiptLeaseRenewal(
+    sellingOn ? (leaseSession?.runtime ?? null) : null,
+    sellingOn ? (leaseSession ?? null) : null
+  );
+  useEffect(() => {
+    if (leaseRenewal?.status === 'RENEWED') refresh();
+  }, [leaseRenewal, refresh]);
+  const catalogueWarning =
+    state && !offlineCatalogueComplete(state) ? OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE : null;
+  const leaseWarning =
+    leaseRenewal?.status === 'FAILED' ? 'Receipt numbers could not be reserved.' : null;
   const serverUnreachable = online && current?.unreachable === true;
   // A dropped line behind a working Wi-Fi: try the server again every minute.
   useEffect(() => {
@@ -413,8 +463,6 @@ export function useCounterOffline(input: {
     const timer = window.setTimeout(() => setAttempt((value) => value + 1), 60_000);
     return () => window.clearTimeout(timer);
   }, [serverUnreachable, online, current]);
-  const state = current?.state ?? null;
-  const sellingOn = state ? offlineCashSellingOn(state) : false;
   // Review round 2: with offline cash selling off nothing is set aside, so the price check
   // lists the signed price list itself and "prepared" means only that it holds one.
   const rows = useMemo(
@@ -442,11 +490,23 @@ export function useCounterOffline(input: {
       [...(state?.catalog?.drafts ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [state]
   );
+  // Keep the remaining receipts visible while a review reconnects and sends the next one.
+  // Actions still require the fresh session. Changing branch, device or connection hides the old queue.
+  const visibleQueue = sameCounter?.state?.queue;
   const queued = useMemo(
     () =>
-      state?.queue ? unsettledCommands(state.queue).sort((a, b) => a.sequence - b.sequence) : [],
-    [state]
+      visibleQueue ? unsettledCommands(visibleQueue).sort((a, b) => a.sequence - b.sequence) : [],
+    [visibleQueue]
   );
+  // The online counter's inline offline message only appears with receipts waiting to send.
+  const leaseToast = queued.length === 0 || current?.message ? leaseWarning : null;
+  useEffect(() => {
+    if (!leaseToast) return;
+    const id = toast.warning(leaseToast);
+    return () => {
+      toast.dismiss(id);
+    };
+  }, [leaseToast]);
   const ready = current?.status === 'ready' && state !== null;
   const canResolveConflict = online && !serverUnreachable && current?.hasSession;
   const enrolmentName = enrolment?.name ?? '';
@@ -455,18 +515,26 @@ export function useCounterOffline(input: {
     return {
       ...(canResolveConflict
         ? {
-            async resolveConflict(commandId: string, reason: string) {
+            async resolveConflict(
+              commandId: string,
+              reason: string,
+              action?: 'reject' | 'retry' | 'quarantine'
+            ) {
               const runtime = runtimeRef.current;
               const token = sessionTokenRef.current;
               const signer = signerRef.current;
               if (!runtime || !token || !signer)
                 throw new Error('Reconnect and sign in as a manager to review this receipt.');
-              await runtime.resolveConflict(
-                commandId,
-                (request) => sendCounterReplay(token, request, reason),
-                signer
-              );
-              refresh();
+              try {
+                await runtime.resolveConflict(
+                  commandId,
+                  (request) => sendCounterReplay(token, request, reason, action),
+                  signer,
+                  { action: action ?? 'reject', reason }
+                );
+              } finally {
+                refresh();
+              }
               setAttempt((value) => value + 1);
             },
           }
@@ -541,6 +609,7 @@ export function useCounterOffline(input: {
     };
   }, [ready, refresh, enrolmentName, canResolveConflict]);
   const idle = {
+    hasSession: false,
     message: null,
     readiness: null,
     rows: [],
@@ -559,8 +628,9 @@ export function useCounterOffline(input: {
   if (!enrolledHere) return { status: 'other-branch', enrolment, ...idle };
   return {
     status: current?.status ?? 'opening',
+    hasSession: online && current?.hasSession === true && counterApprovalSessionActive(),
     enrolment,
-    message: current?.message ?? null,
+    message: current?.message ?? leaseWarning ?? catalogueWarning,
     readiness,
     rows,
     nowMs,

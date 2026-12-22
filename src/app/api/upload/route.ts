@@ -16,7 +16,7 @@ export const POST = uploadPost(async (request, readUploadForm) => {
     }
     const uploadedById = actor.session.user.id;
 
-    const formData = await readUploadForm(uploadedById);
+    const formData = await readUploadForm(uploadedById, actor.organization.id);
     if (formData instanceof Response) return formData;
     if (!formData) return NextResponse.json({ error: UPLOAD_SIZE_MESSAGE }, { status: 413 });
     const file = formData.get('file') as File | null;
@@ -107,7 +107,13 @@ export const POST = uploadPost(async (request, readUploadForm) => {
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
     if (error instanceof StorageUnavailableError) {
-      return NextResponse.json({ error: 'Uploads are unavailable.' }, { status: 503 });
+      return NextResponse.json(
+        {
+          error:
+            'Uploads are unavailable right now. Try again in a few minutes, or ask your DevFathom account manager.',
+        },
+        { status: 503 }
+      );
     }
     console.error('[upload] failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

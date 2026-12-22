@@ -46,6 +46,7 @@ type State =
   | {
       kind: 'loaded';
       mayManageAccounts: boolean;
+      maySelfApproveSupplierPayment: boolean;
       branchId: string;
       view: ApAgingView;
       retrievedAt: Date;
@@ -164,7 +165,12 @@ function Totals({ view }: { view: ApAgingView }) {
         Totals cover every eligible supplier expense invoice in this view. Currencies are never
         added together.
       </p>
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="Outstanding by age"
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="mt-3 w-full min-w-max text-sm tabular-nums">
           <thead className="font-mono text-xs uppercase">
             <tr>
@@ -205,7 +211,12 @@ function Totals({ view }: { view: ApAgingView }) {
 function Rows({ view }: { view: ApAgingView }) {
   return (
     <SectionCard title="Open invoices" titleLevel={2}>
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="Open invoices"
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full min-w-max text-sm tabular-nums">
           <thead className="font-mono text-xs uppercase">
             <tr>
@@ -266,10 +277,12 @@ function EntryForms({
   branchId,
   view,
   timeZone,
+  maySelfApproveSupplierPayment,
 }: {
   branchId: string;
   view: ApAgingView;
   timeZone: string | null | undefined;
+  maySelfApproveSupplierPayment: boolean;
 }) {
   const now = new Date();
   // An incomplete view never offers a partial list of bills.
@@ -299,6 +312,7 @@ function EntryForms({
             initialKey={`ap-payment:${randomUUID()}`}
             now={workspaceMinuteInput(now, timeZone)}
             invoices={payable}
+            maySelfApproveSupplierPayment={maySelfApproveSupplierPayment}
           />
         ) : (
           <p className="text-sm text-text-muted">
@@ -357,6 +371,7 @@ export default async function ApAgingPage({ searchParams }: { searchParams: Prom
           branchId: result.scope.branchId,
           view: result.view,
           mayManageAccounts: result.mayManageAccounts,
+          maySelfApproveSupplierPayment: result.maySelfApproveSupplierPayment,
           retrievedAt: result.retrievedAt,
         };
         try {
@@ -519,7 +534,12 @@ export default async function ApAgingPage({ searchParams }: { searchParams: Prom
             </SectionCard>
           ) : null}
           {state.mayManageAccounts ? (
-            <EntryForms branchId={state.branchId} view={state.view} timeZone={timeZone} />
+            <EntryForms
+              branchId={state.branchId}
+              view={state.view}
+              timeZone={timeZone}
+              maySelfApproveSupplierPayment={state.maySelfApproveSupplierPayment}
+            />
           ) : (
             <SectionCard title="View-only finance access">
               <p className="text-sm text-text-muted">{PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE}</p>

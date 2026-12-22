@@ -242,6 +242,8 @@ Do not point `test:rls` at a database containing data you need.
 
 ### Running the database-backed test suites
 
+For the shared upload backfill test, set `UPLOAD_REGISTRY_TEST_OWNER_URL` to the migration-owner connection for a migrated PostgreSQL 16 test database. Use a loopback host and a database name ending in `_test`. The owner role must have both `NOSUPERUSER` and `NOBYPASSRLS`. Run `bunx vitest run tests/shared-upload-bindings.db.test.ts`.
+
 `bun run test` **skips** the eight suites that need a real PostgreSQL unless `TEST_DATABASE_URL` is
 set. They report themselves skipped rather than passing vacuously, so a green run without that
 variable has not exercised them.
@@ -286,11 +288,12 @@ connection role. Do not reuse the superuser URL from that example for `bun run t
 ### Running all pharmacy database suites
 
 `scripts/run-pharmacy-db-tests.sh` runs every pharmacy `*.db.test.ts` file (every tracked
-`*.db.test.ts` whose path contains `pharmacy`), one file at a time, against **one** migrated
-PostgreSQL 16 database. It is for local use; CI does not run it. The roles follow the QA gate
-in `.github/workflows/qa.yml`: a non-superuser owner runs the migrations, the suites write as
-a restricted runtime role, and a superuser is used only to load the repeat-purchasing fixture
-and for the SOP suites' cleanup.
+`*.db.test.ts` whose path contains `pharmacy`), one file at a time, on a local PostgreSQL 16
+server. Most suites share one migrated database. The runner creates two more for the receipt
+identity and settlement returns suites. It is for local use; CI does not run it. The roles
+follow the QA gate in `.github/workflows/qa.yml`: a non-superuser owner runs the migrations,
+the suites write as a restricted runtime role, and a superuser is used for isolated database
+creation, loading the repeat-purchasing fixture, and the few suites' documented setup or cleanup.
 
 1. As a superuser, create the roles once per server and a database whose name contains
    `test`, `e2e`, `tmp` or `disposable` as a separate word. Several suites refuse any other
@@ -369,11 +372,19 @@ and for the SOP suites' cleanup.
 
 The suites leave their uniquely named rows behind, so the database can be reused. To start
 clean, drop it and repeat the steps.
-Two suites need a database of their own and stay skipped in this run:
-`src/lib/pharmacy/receipt-identity.db.test.ts` (set `WHA1364_RECEIPT_TEST_DATABASE_URL` to a
-new database whose name starts with `wha1364_`) and
-`src/lib/pharmacy/settlement.returns.db.test.ts` (the seeded counter end-to-end database,
-`PHARMACY_E2E=1` with `PHARMACY_E2E_DATABASE_URL`).
+
+For receipt identity and settlement returns, the runner prints the names of the two fresh
+databases it creates (`wha1364_receipt_test_*` and `pharmacy_returns_disposable_*`). It migrates
+them as the same restricted owner, grants access to the same restricted runtime role, and
+runs each suite twice against its own database without reseeding or resetting between passes.
+No browser or counter E2E seed is needed. The runner sets `WHA1364_RECEIPT_TEST_DATABASE_URL`
+for receipt identity and `PHARMACY_E2E=1` with `PHARMACY_E2E_DATABASE_URL` for settlement
+returns. The returns suite requires a loopback host and a database name marked `disposable`,
+but does not require a specific port. The isolated databases are kept for troubleshooting.
+
+The DEV-293 upgrade cases in `goods-receipt.db.test.ts` use the separate
+`scripts/qa/controlled-supplier-return-upgrade.sh` harness. They need both the pre- and
+post-migration schemas and a handoff fixture, which a fresh migrated database cannot provide.
 
 ### Repeat purchasing, RLS, and catering preconditions
 
@@ -532,3 +543,9 @@ It creates or alters the cluster-wide `devfathom_app` role and sets its password
 a disposable PostgreSQL server (the test refuses non-local hosts). It snapshots the role first and
 restores the previous password and attributes, or drops the role if it did not exist, when it ends.
 A crash mid-run can still leave the role changed; never use your normal development server.
+
+The test also creates a temporary non-login migration role in the disposable cluster. It checks
+that an ineffective grant on the medicine search function fails setup even when PUBLIC can call
+it. After the owner fallback, the application must still be able to call the function with PUBLIC
+execution revoked. See [the pg_trgm privilege report](operations/pg-trgm-privileges.md) for the
+read-only checks on an existing database.

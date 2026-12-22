@@ -48,6 +48,7 @@ const STANDALONE_ROUTERS = [
 function isPharmacyProcedure(path: string) {
   return (
     path.startsWith('pharmacy') ||
+    path.startsWith('organizationAdmin.pharmacySettings.') ||
     path === 'organizationAdmin.roleAccess' ||
     path === 'organizationAdmin.setRoleSubRole'
   );
@@ -75,6 +76,24 @@ describe('every pharmacy procedure is explained by a sub-role or a reason', () =
     expect(procedures.length).toBeGreaterThan(500);
     expect(Object.keys(PHARMACY_PROCEDURE_GATES).sort()).toEqual(procedures);
   }, 120_000);
+
+  it('explains the support-session decision on each outflow draft and settings mutation', async () => {
+    const { pharmacyFinanceRouter } = await import('@/server/routers/pharmacy-finance');
+    const { procedureRefusesSupportSession } = await import('@/server/trpc');
+    for (const name of [
+      'postSupplierPaymentDraft',
+      'setSupplierPaymentLimit',
+      'cancelOutflowDraft',
+    ] as const) {
+      const procedure = pharmacyFinanceRouter._def.procedures[name] as unknown as Parameters<
+        typeof procedureRefusesSupportSession
+      >[0];
+      expect(
+        PHARMACY_PROCEDURE_GATES[`pharmacyFinance.${name}`].gate.includes('no support session'),
+        name
+      ).toBe(procedureRefusesSupportSession(procedure));
+    }
+  });
 
   it('names its gate, and either real description lines or a reason', () => {
     for (const [path, entry] of Object.entries(PHARMACY_PROCEDURE_GATES)) {
@@ -193,5 +212,17 @@ describe('DEV-959B: the gate each pharmacy procedure enforces matches the map', 
     expect(
       enforcedProcedureGate(denyByDefaultProcedure.query(resolve) as unknown as ProcedureLike)
     ).toEqual(['refused']);
+  });
+
+  it('reads an either-of gate as one token naming every alternative', async () => {
+    const { anyCapabilityProcedure } = await import('@/server/trpc');
+    const resolve = async () => null;
+    expect(
+      enforcedProcedureGate(
+        anyCapabilityProcedure(['pharmacy:safety', 'pharmacy:inventory']).mutation(
+          resolve
+        ) as unknown as ProcedureLike
+      )
+    ).toEqual(['pharmacy:inventory OR pharmacy:safety']);
   });
 });

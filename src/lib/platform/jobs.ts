@@ -13,7 +13,7 @@ import {
 } from '@/generated/prisma/client';
 import { claimJob, runClaimedJob, type JobResult } from './job-runner';
 import { endSupportSessions } from '@/lib/platform/capabilities';
-import { withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { withOrganizationDefaults, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { vercelProvisioningConfiguration } from '@/lib/platform/provisioning-config';
 import { CAMERA_EVIDENCE_CAPTURE_WINDOW_MS, cameraEvidenceDueSql } from '@/lib/cameras/evidence';
 import {
@@ -152,21 +152,15 @@ function vercelConfiguration() {
   return configuration;
 }
 
-/**
- * The two Vercel API groups the jobs call, loaded from their own entry points.
- * DEV-963: the package root declares every Vercel API (about 500 declaration
- * files) for the type check. `new Vercel(options).deployments` is exactly
- * `new Deployments(options)`, and likewise for `projects`.
- */
 async function vercelClient(bearerToken: string) {
-  const [{ Deployments }, { Projects }] = await Promise.all([
-    import('@vercel/sdk/sdk/deployments.js'),
-    import('@vercel/sdk/sdk/projects.js'),
-  ]);
-  return {
-    deployments: new Deployments({ bearerToken }),
-    projects: new Projects({ bearerToken }),
-  };
+  const { createVercelJobClient } = await import('./vercel-job-client');
+  return createVercelJobClient({ bearerToken });
+}
+
+// Vercel's reduced deployment view includes the state and ID but omits the host.
+function vercelDeploymentUrl(deployment: object) {
+  const host = 'url' in deployment ? deployment.url : null;
+  return typeof host === 'string' && host ? `https://${host}` : null;
 }
 
 async function dedicatedProvision(
@@ -206,7 +200,7 @@ async function dedicatedProvision(
     });
     const state = deployment.readyState;
     if (state === 'READY') {
-      const url = deployment.url ? `https://${deployment.url}` : null;
+      const url = vercelDeploymentUrl(deployment);
       await db.organizationDeployment.update({
         where: { id: deploymentRecord.id },
         data: {
@@ -299,7 +293,7 @@ async function dedicatedProvision(
     where: { id: deploymentRecord.id },
     data: {
       projectId: project.id,
-      url: deployment.url ? `https://${deployment.url}` : null,
+      url: vercelDeploymentUrl(deployment),
       health: {
         vercelDeploymentId: deployment.id,
         readyState: deployment.readyState,
@@ -735,11 +729,29 @@ async function purgeData(db: PrismaClient, job: PlatformJob): Promise<JobResult>
     );
   }
   const counts: Record<string, number> = {};
+  // Session credentials and delivery state are visible only in their tenant's scope.
+  await withOrganizationDefaults(db, organizationId, async (tenant) => {
+    const events =
+      await tenant.$executeRaw`DELETE FROM pharmacy_waha_events WHERE "organizationId"=${organizationId}`;
+    const attempts =
+      await tenant.$executeRaw`DELETE FROM pharmacy_waha_attempts WHERE "organizationId"=${organizationId}`;
+    const sessions =
+      await tenant.$executeRaw`DELETE FROM pharmacy_waha_sessions WHERE "organizationId"=${organizationId}`;
+    if (events) counts.pharmacy_waha_events = events;
+    if (attempts) counts.pharmacy_waha_attempts = attempts;
+    if (sessions) counts.pharmacy_waha_sessions = sessions;
+  });
   for (const table of plan.order) {
-    const count = await db.$executeRawUnsafe(
-      `DELETE FROM ${quoteIdentifier(table)} WHERE "organizationId" = $1`,
-      organizationId
-    );
+    const deleteRows = (tx: PrismaClient) =>
+      tx.$executeRawUnsafe(
+        `DELETE FROM ${quoteIdentifier(table)} WHERE "organizationId" = $1`,
+        organizationId
+      );
+    // The shop policy requires the named tenant as well as the purge marker.
+    const count =
+      table === 'pharmacy_shops'
+        ? await withOrganizationDefaults(db, organizationId, deleteRows)
+        : await deleteRows(db);
     if (count) counts[table] = count;
   }
   // Audit rows are only ever added, so the DELETE saw every row the record

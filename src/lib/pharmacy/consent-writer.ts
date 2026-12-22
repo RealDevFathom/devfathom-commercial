@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
+
 import {
   Prisma,
   type PatientConsentChannel,
@@ -14,7 +16,7 @@ export async function lockPatientConsent(db: ScopedDb, organizationId: string, p
     SELECT id FROM pharmacy_patients
     WHERE "organizationId" = ${organizationId} AND id = ${patientId} FOR UPDATE
   `);
-  if (rows.length !== 1) throw new Error('Patient unavailable in this workspace.');
+  if (rows.length !== 1) throw new TRPCError({ code: 'NOT_FOUND', message: 'Patient not found.' });
 }
 
 export async function lockCustomerConsent(
@@ -79,4 +81,32 @@ export async function writePatientConsent(
       revokedAt: input.granted ? null : now,
     },
   });
+}
+
+/**
+ * Channel-agnostic consent for one purpose. Versions are numbered per
+ * (purpose, channel), so they are never compared across channels: each
+ * channel's newest version is its current decision, and a refusal on any
+ * channel at or after the newest grant wins.
+ */
+export async function hasEffectiveConsent(
+  db: ScopedDb,
+  organizationId: string,
+  patientId: string,
+  purpose: PatientConsentPurpose
+): Promise<boolean> {
+  const current = await db.patientConsent.findMany({
+    where: { organizationId, patientId, purpose },
+    orderBy: [{ channel: 'asc' }, { version: 'desc' }, { id: 'asc' }],
+    distinct: ['channel'],
+    select: { channel: true, granted: true, revokedAt: true, recordedAt: true },
+  });
+  let grantedAt = -Infinity;
+  let refusedAt = -Infinity;
+  for (const decision of current) {
+    if (decision.granted && !decision.revokedAt)
+      grantedAt = Math.max(grantedAt, +decision.recordedAt);
+    else refusedAt = Math.max(refusedAt, +(decision.revokedAt ?? decision.recordedAt));
+  }
+  return grantedAt > refusedAt;
 }

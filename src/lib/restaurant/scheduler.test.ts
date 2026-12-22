@@ -27,6 +27,7 @@ import {
 // The binding >=8-way concurrency + exactly-once evidence lives in the DB
 // battery tests/restaurant-m7-scheduler-concurrency.test.ts.
 type Row = Record<string, unknown>;
+const FIELD_MAX_ATTEMPTS = Symbol('RestaurantJob.maxAttempts');
 
 function coerceNumber(value: unknown): number {
   return typeof value === 'number' ? value : 0;
@@ -53,10 +54,17 @@ function applyData(target: Row, data: Row): void {
 function matchWhere(row: Row, where: Row): boolean {
   for (const [key, condition] of Object.entries(where)) {
     if (condition && typeof condition === 'object' && !(condition instanceof Date)) {
-      const cond = condition as { lt?: Date; not?: unknown };
-      if ('lt' in cond) {
+      const cond = condition as { lt?: unknown; gte?: unknown; not?: unknown };
+      if ('gte' in cond) {
+        const compared = cond.gte === FIELD_MAX_ATTEMPTS ? row.maxAttempts : cond.gte;
+        if (coerceNumber(row[key]) < coerceNumber(compared)) return false;
+      } else if ('lt' in cond) {
+        if (cond.lt === FIELD_MAX_ATTEMPTS) {
+          if (coerceNumber(row[key]) >= coerceNumber(row.maxAttempts)) return false;
+          continue;
+        }
         const current = row[key] as Date | null | undefined;
-        if (!(current instanceof Date) || !(current < cond.lt!)) return false;
+        if (!(current instanceof Date) || !(current < (cond.lt as Date))) return false;
       } else if ('not' in cond) {
         if (row[key] === cond.not) return false;
       } else {
@@ -81,6 +89,7 @@ function createFakeDb(seed: Row[] = []) {
   }
 
   const restaurantJob = {
+    fields: { maxAttempts: FIELD_MAX_ATTEMPTS },
     findFirst: async ({ where }: { where: Row }) => {
       for (const row of jobs.values()) {
         if (where.idempotencyKey !== undefined && row.idempotencyKey !== where.idempotencyKey) {
@@ -178,57 +187,60 @@ function createFakeDb(seed: Row[] = []) {
 
 const T0 = new Date('2026-08-20T12:00:00.000Z');
 
-describe.each(['complete', 'fail', 'releaseClaim'] as const)('%s ownership validation', (operation) => {
-  it.each([
-    { workerId: undefined },
-    { workerId: null },
-    { workerId: 42 },
-    { workerId: '' },
-    { workerId: ' ' },
-    { attempt: undefined },
-    { attempt: null },
-    { attempt: 0 },
-    { attempt: 1.5 },
-    { claimToken: undefined },
-    { claimToken: null },
-    { claimToken: 42 },
-    { claimToken: '' },
-    { claimToken: ' ' },
-  ])('rejects malformed ownership %j before accessing the job', async (invalid) => {
-    const original = {
-      id: 'j1',
-      status: 'RUNNING',
-      attempts: 1,
-      maxAttempts: 5,
-      claimedAt: T0,
-      claimedBy: 'worker-a',
-      claimToken: 'claim-current',
-    };
-    const { db, jobs, executions } = createFakeDb([original]);
-    const find = vi.spyOn(db.restaurantJob, 'findUnique');
-    const update = vi.spyOn(db.restaurantJob, 'updateMany');
-    // Model incomplete or malformed ownership received at a runtime boundary.
-    const opts = {
-      workerId: 'worker-a',
-      attempt: 1,
-      claimToken: 'claim-current',
-      ...invalid,
-    } as unknown as SettleOptions;
+describe.each(['complete', 'fail', 'releaseClaim'] as const)(
+  '%s ownership validation',
+  (operation) => {
+    it.each([
+      { workerId: undefined },
+      { workerId: null },
+      { workerId: 42 },
+      { workerId: '' },
+      { workerId: ' ' },
+      { attempt: undefined },
+      { attempt: null },
+      { attempt: 0 },
+      { attempt: 1.5 },
+      { claimToken: undefined },
+      { claimToken: null },
+      { claimToken: 42 },
+      { claimToken: '' },
+      { claimToken: ' ' },
+    ])('rejects malformed ownership %j before accessing the job', async (invalid) => {
+      const original = {
+        id: 'j1',
+        status: 'RUNNING',
+        attempts: 1,
+        maxAttempts: 5,
+        claimedAt: T0,
+        claimedBy: 'worker-a',
+        claimToken: 'claim-current',
+      };
+      const { db, jobs, executions } = createFakeDb([original]);
+      const find = vi.spyOn(db.restaurantJob, 'findUnique');
+      const update = vi.spyOn(db.restaurantJob, 'updateMany');
+      // Model incomplete or malformed ownership received at a runtime boundary.
+      const opts = {
+        workerId: 'worker-a',
+        attempt: 1,
+        claimToken: 'claim-current',
+        ...invalid,
+      } as unknown as SettleOptions;
 
-    const settlement =
-      operation === 'complete'
-        ? complete(db, 'j1', opts)
-        : operation === 'fail'
-          ? fail(db, 'j1', new Error('boom'), opts)
-          : releaseClaim(db, 'j1', opts);
+      const settlement =
+        operation === 'complete'
+          ? complete(db, 'j1', opts)
+          : operation === 'fail'
+            ? fail(db, 'j1', new Error('boom'), opts)
+            : releaseClaim(db, 'j1', opts);
 
-    await expect(settlement).rejects.toMatchObject({ reason: 'INVALID' });
-    expect(find).not.toHaveBeenCalled();
-    expect(update).not.toHaveBeenCalled();
-    expect(jobs.get('j1')).toEqual(original);
-    expect(executions).toHaveLength(0);
-  });
-});
+      await expect(settlement).rejects.toMatchObject({ reason: 'INVALID' });
+      expect(find).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(jobs.get('j1')).toEqual(original);
+      expect(executions).toHaveLength(0);
+    });
+  }
+);
 
 describe('scheduler backoff', () => {
   it('is exponential from the base delay and capped', () => {
@@ -475,6 +487,28 @@ describe('recoverStaleJobs', () => {
     expect(jobs.get('fresh')).toMatchObject({
       status: 'RUNNING',
       claimToken: 'claim-current',
+    });
+  });
+
+  it('dead-letters a stale crash once its spent attempt exhausts the budget', async () => {
+    const stale = new Date(T0.getTime() - DEFAULT_LEASE_MS - 1_000);
+    const { db, jobs } = createFakeDb([
+      { id: 'exhausted', status: 'RUNNING', attempts: 3, maxAttempts: 3, claimedAt: stale },
+      { id: 'retryable', status: 'RUNNING', attempts: 2, maxAttempts: 3, claimedAt: stale },
+    ]);
+
+    expect(await recoverStaleJobs(db, { now: T0 })).toBe(2);
+    expect(jobs.get('exhausted')).toMatchObject({
+      status: 'DEAD',
+      claimedAt: null,
+      claimedBy: null,
+      claimToken: null,
+      lastError: 'Worker lease expired after the retry budget was exhausted.',
+    });
+    expect(jobs.get('retryable')).toMatchObject({
+      status: 'QUEUED',
+      nextAttemptAt: T0,
+      claimToken: null,
     });
   });
 

@@ -143,6 +143,38 @@ await build({
           loader: 'ts',
           resolveDir: root,
         }));
+        // Browser fixtures must never load the staged import's server actions.
+        builder.onResolve({ filter: /^\.\/staged-medicine-creation-actions$/ }, ({ importer }) =>
+          importer === path.join(root, 'src/components/pharmacy/staged-medicine-creation.tsx')
+            ? { path: 'staged-creation', namespace: 'pharmacy-fixture' }
+            : undefined
+        );
+        builder.onLoad({ filter: /^staged-creation$/, namespace: 'pharmacy-fixture' }, () => ({
+          contents: `
+            async function blocked() { throw new Error('Fixture cannot run staged medicine actions.'); }
+            export {
+              blocked as readNotCreatedStagedRows,
+              blocked as requestStagedMedicineCreation,
+              blocked as runStagedMedicineCreationStep
+            };
+          `,
+        }));
+        // The ledger fixture has no postings. Reject any other data instead of simulating valuation.
+        builder.onResolve({ filter: /^@\/lib\/pharmacy\/finance-reports$/ }, ({ importer }) =>
+          importer === path.join(root, 'src/app/(app)/pharmacy/finance/ledger-reports.tsx')
+            ? { path: 'empty-ledger', namespace: 'pharmacy-fixture' }
+            : undefined
+        );
+        builder.onLoad({ filter: /^empty-ledger$/, namespace: 'pharmacy-fixture' }, () => ({
+          contents: `
+            export function postedInventoryValue(rows, unallocatedMinor) {
+              if (!Array.isArray(rows) || rows.length !== 0 || unallocatedMinor !== 0n) {
+                throw new Error('Expected the empty DEV-1001 ledger fixture.');
+              }
+              return unallocatedMinor;
+            }
+          `,
+        }));
         builder.onResolve({ filter: /^@\/lib\/pharmacy\/voucher-controls$/ }, () => ({
           path: 'voucher-constants',
           namespace: 'fixture',
@@ -179,7 +211,7 @@ await build({
                   : name === 'entitlements'
                     ? "export const useEntitlements=()=>({vertical:'RESTAURANT',modules:[],enabledModules:['restaurant-core','restaurant-menu','restaurant-pos','restaurant-workforce','restaurant-loyalty','restaurant-catering','hr','administration'],limits:{},seatLimit:100,activeSeats:2});"
                     : name === 'next-link'
-                      ? 'export default function Link(props){return <a {...props}/>;}'
+                      ? 'export default function Link({prefetch, ...props}){return <a {...props}/>;}'
                       : name === 'session'
                         ? "export const signOut=async()=>{};export const useSession=()=>({data:{user:{id:'fixture-user',organizationId:'fixture-org',role:'ADMIN',name:'Fixture Owner'}},status:'authenticated'});"
                         : "export const unstable_rethrow=()=>{};export const redirect=()=>{throw Error('Fixture navigation blocked')};export const useRouter=()=>({refresh(){},push(){},replace(){}});export const useSearchParams=()=>new URLSearchParams(location.search);export const usePathname=()=>'/fixture';",
@@ -617,6 +649,28 @@ if (
 )
   process.exitCode = 1;
 
+async function assertTabsFit(page, screen) {
+  // A clipped tab strip can pass the document-wide overflow check.
+  const tabsFit = await page.getByRole('tablist').evaluate((list) => {
+    const panel = list.parentElement.getBoundingClientRect();
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    return (
+      tabs.length > 0 &&
+      tabs.every((tab) => {
+        const rect = tab.getBoundingClientRect();
+        return (
+          rect.left >= panel.left &&
+          rect.right <= panel.right &&
+          rect.height >= 44 &&
+          rect.width >= 44 &&
+          tab.scrollWidth <= tab.clientWidth + 1
+        );
+      })
+    );
+  });
+  assert.ok(tabsFit, `${screen}: tabs must fit their panel and retain 44px targets.`);
+}
+
 async function chooseBranch(page, trigger) {
   if (phase === 'before') {
     await trigger.selectOption('branch-a');
@@ -624,6 +678,12 @@ async function chooseBranch(page, trigger) {
   }
   await trigger.click();
   await page.getByRole('listbox').locator('[role="option"][data-value="branch-a"]').click();
+}
+
+// Resolve the browser's accessible name. Visible option text alone can hide a missing label.
+async function expectNamedField(page, name) {
+  const field = page.getByRole('combobox', { name, exact: true });
+  await field.waitFor({ state: 'visible', timeout: 3000 });
 }
 
 async function prepareScreen(page, screen) {
@@ -702,8 +762,10 @@ async function prepareScreen(page, screen) {
     });
     await page.getByRole('combobox').first().waitFor();
   }
-  if (screen === 'workspace-clients')
+  if (screen === 'workspace-clients') {
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    if (phase === 'after') await assertTabsFit(page, screen);
+  }
   if (screen === 'workspace-settings')
     await page.getByRole('button', { name: 'New Token', exact: true }).click();
   if (screen === 'restaurant-terminal') {
@@ -712,8 +774,30 @@ async function prepareScreen(page, screen) {
     await page.getByRole('combobox').first().waitFor();
     await page.getByRole('combobox').first().scrollIntoViewIfNeeded();
   }
-  if (screen === 'workspace-hr')
+  if (screen === 'workspace-hr') {
+    if (phase === 'after') {
+      // The final tab wraps onto a second row at 375px. It must fit before focus can scroll it.
+      const list = page.getByRole('tablist');
+      const lastTab = list.getByRole('tab', { name: 'Resignations', exact: true });
+      assert.ok(
+        await list.evaluate(
+          (tabs) =>
+            tabs.scrollWidth <= tabs.parentElement.clientWidth + 1 &&
+            tabs.scrollHeight <= tabs.clientHeight + 1
+        ),
+        'HR tabs must fit the panel without clipping the second row.'
+      );
+      await list.getByRole('tab', { name: 'Calendar', exact: true }).focus();
+      await page.keyboard.press('ArrowRight');
+      assert.ok(await lastTab.evaluate((tab) => tab === document.activeElement));
+      await page.keyboard.press('Enter');
+      await page.getByRole('tab', { name: 'Resignations', selected: true }).waitFor();
+      await list.getByRole('tab', { name: 'Leave', exact: true }).click();
+      await page.getByRole('button', { name: 'Request Leave', exact: true }).click();
+      await expectNamedField(page, 'Type');
+    }
     await page.getByRole('tab', { name: 'Balances', exact: true }).click();
+  }
   if (screen === 'workspace-reviews')
     await page.getByRole('button', { name: /November review cycle/ }).click();
   if (screen === 'workspace-email')
@@ -742,4 +826,16 @@ async function prepareScreen(page, screen) {
       .click();
   if (screen === 'hotel-meal-plans')
     await page.getByRole('checkbox', { name: 'Breakfast', exact: true }).check();
+  if (phase === 'after') {
+    const expectedNames = {
+      'workspace-audit': ['Category', 'Operation', 'Source', 'Outcome'],
+      'workspace-chat': ['Type'],
+      'workspace-clients': ['Status'],
+      'workspace-email': ['From'],
+      'workspace-hr': ['Member', 'Year'],
+      'workspace-notes': ['Note visibility'],
+      'workspace-reviews': ['Subject', 'Reviewer'],
+    };
+    for (const name of expectedNames[screen] ?? []) await expectNamedField(page, name);
+  }
 }

@@ -20,6 +20,12 @@ function row(accountCode: string, currency: string, closingMinor: string) {
 }
 
 describe('projectLiquidityKpi', () => {
+  it('includes the fixed provider refund liability in cash coverage', () => {
+    expect(
+      projectLiquidityKpi([row('BANK', 'PKR', '800'), row('CARD_REFUNDS_PAYABLE', 'PKR', '-400')])
+        .currencies[0]
+    ).toMatchObject({ denominatorMinor: '400', ratio: '800/400' });
+  });
   it('divides CASH + BANK by credit-positive AP + goods-received accrual with exact strings', () => {
     const kpi = projectLiquidityKpi([
       row('CASH', 'PKR', '15000'),
@@ -37,6 +43,7 @@ describe('projectLiquidityKpi', () => {
         bankMinor: '5000',
         accountsPayableMinor: '6000',
         goodsReceivedAccrualMinor: '2000',
+        providerRefundLiabilityMinor: '0',
         numeratorMinor: '20000',
         denominatorMinor: '8000',
         ratio: '20000/8000',
@@ -180,14 +187,17 @@ describe('liquidityKpiCsv', () => {
     });
     const lines = csv.split('\r\n');
     expect(lines).toHaveLength(3);
+    expect(lines[0]).not.toContain('_minor');
     expect(lines[0]).toBe(
-      '"evidence_scope","branch_id","cutoff_exclusive_utc","retrieved_at_utc","recorded_currency","cash_minor","bank_minor","accounts_payable_minor","goods_received_accrual_minor","numerator_minor","denominator_minor","ratio_exact","ratio_truncated_4dp","status","flags"'
+      '"Source","Branch","Through (before, UTC)","Report read at (UTC)","Currency","Cash in hand","Cash in bank","Accounts payable","Goods received, not yet billed","Card refunds payable","Cash and bank total","Amounts owed total","Coverage (exact)","Coverage (4 decimals)","Status","Warnings"'
     );
     expect(lines[1]).toContain(`"'=HYPERLINK(""x"")  branch"`);
-    expect(lines[1]).toContain('"PKR"');
+    expect(lines[1]).toContain(`"PKR","'-1.00","0.00","0.50"`);
     expect(lines[1]).toContain(`"'-100/50"`);
-    expect(lines[1]).toContain(`"'-2.0000","AVAILABLE","NEGATIVE_CASH"`);
-    expect(lines[2]).toContain('"USD","7","0","0","0","7","0","","","NO_RECORDED_LIABILITIES",""');
+    expect(lines[1]).toContain(`"'-2.0000","Available","Cash in hand is below zero"`);
+    expect(lines[2]).toContain(
+      '"USD","0.07","0.00","0.00","0.00","0.00","0.07","0.00","","","Not available: nothing owed",""'
+    );
   });
 
   it('emits only the header for an empty projection', () => {

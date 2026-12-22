@@ -70,7 +70,8 @@ export const deliveryAddressesRoute = connectedReadRoute({
     const addresses = await listDeliveryAddresses(
       ctx.db,
       ctx.organizationId,
-      parsed.data.customerId
+      parsed.data.customerId,
+      [ctx.device.branchId]
     );
     return NextResponse.json({
       addresses: addresses.map((address) => ({

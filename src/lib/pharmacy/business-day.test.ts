@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { formatReceiptIssuedAt } from './counter-receipt';
 import {
@@ -85,6 +85,99 @@ describe('DEV-958A the business day of an instant on a branch clock', () => {
     expect(pharmacyBusinessDayOffset(LATE, -30, AT_0030)).toBe('2026-10-02');
     expect(pharmacyBusinessDayOffset(LATE, 1, AT_0030)).toBe('2026-11-02');
     expect(pharmacyBusinessDayOffset(DEFAULT, 1, AT_0030)).toBe('2026-11-03');
+  });
+});
+
+describe('business window boundaries', () => {
+  it.each([
+    {
+      rule: 'starts at 03:00 when New York skips 02:00',
+      clock: { timeZone: 'America/New_York', dayEnd: 2 },
+      day: '2026-03-08',
+      start: '2026-03-08T07:00:00.000Z',
+      end: '2026-03-09T06:00:00.000Z',
+    },
+    {
+      rule: 'starts at the first 01:00 when New York repeats the hour',
+      clock: { timeZone: 'America/New_York', dayEnd: 1 },
+      day: '2026-11-01',
+      start: '2026-11-01T05:00:00.000Z',
+      end: '2026-11-02T06:00:00.000Z',
+    },
+    {
+      rule: 'starts at 02:30 when Lord Howe skips half an hour',
+      clock: { timeZone: 'Australia/Lord_Howe', dayEnd: 2 },
+      day: '2026-10-04',
+      start: '2026-10-03T15:30:00.000Z',
+      end: '2026-10-04T15:00:00.000Z',
+    },
+    {
+      rule: 'keeps the 05:00 cutoff in UTC for an invalid zone',
+      clock: { timeZone: 'Invalid/Zone', dayEnd: 5 },
+      day: '2026-12-31',
+      start: '2026-12-31T05:00:00.000Z',
+      end: '2027-01-01T05:00:00.000Z',
+    },
+  ])('$rule', ({ clock, day, start, end }) => {
+    const { from, to } = pharmacyBusinessDayRange(day, day, clock);
+    expect(from.toISOString()).toBe(start);
+    expect(to.toISOString()).toBe(end);
+    expect(pharmacyBusinessDay(clock, new Date(from.getTime() - 1))).toBe(
+      shiftPharmacyDay(day, -1)
+    );
+    expect(pharmacyBusinessDay(clock, from)).toBe(day);
+    expect(pharmacyBusinessDay(clock, new Date(to.getTime() - 1))).toBe(day);
+    expect(pharmacyBusinessDay(clock, to)).toBe(shiftPharmacyDay(day, 1));
+  });
+
+  it('reuses formatters while finding both non-midnight boundaries', () => {
+    const formatter = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      pharmacyBusinessDayRange('2026-06-01', '2026-06-30', {
+        timeZone: 'Asia/Kathmandu',
+        dayEnd: 5,
+      });
+      // Allow zone validation and setup at each end, but no new formatter per search step.
+      expect(formatter.mock.calls.length).toBeLessThanOrEqual(6);
+    } finally {
+      formatter.mockRestore();
+    }
+  });
+});
+
+describe('accepted date limits', () => {
+  describe.each([0, 5])('at hour %i in UTC', (dayEnd) => {
+    const clock = { timeZone: 'UTC', dayEnd };
+    const time = `T0${dayEnd}:00:00.000Z`;
+
+    it.each([
+      { day: '0001-01-01', previous: null, next: '0001-01-02' },
+      { day: '0099-12-31', previous: '0099-12-30', next: '0100-01-01' },
+      { day: '9999-12-31', previous: '9999-12-30', next: '+010000-01-01' },
+    ])('books exactly the instants in the window for $day', ({ day, previous, next }) => {
+      const { from, to } = pharmacyBusinessDayRange(day, day, clock);
+      expect(from.toISOString()).toBe(day + time);
+      expect(to.toISOString()).toBe(next + time);
+      expect(pharmacyBusinessDay(clock, from)).toBe(day);
+      expect(pharmacyBusinessDay(clock, new Date(to.getTime() - 1))).toBe(day);
+
+      // Outside years 1–9999 only exclusion matters, since those dates cannot be closed.
+      const before = pharmacyBusinessDay(clock, new Date(from.getTime() - 1));
+      if (previous === null) expect(before).not.toBe(day);
+      else expect(before).toBe(previous);
+      const after = pharmacyBusinessDay(clock, to);
+      if (next === '+010000-01-01') expect(after).not.toBe(day);
+      else expect(after).toBe(next);
+    });
+  });
+
+  it('keeps year 99 at midnight when a later change moves the cutoff to 05:00', () => {
+    const clock = { timeZone: 'UTC', dayEnd: [{ from: '2026-11-20', hour: 5 }] };
+    expect(pharmacyBusinessDayRange('0099-12-31', '0099-12-31', clock)).toEqual({
+      from: new Date('0099-12-31T00:00:00.000Z'),
+      to: new Date('0100-01-01T00:00:00.000Z'),
+    });
+    expect(pharmacyBusinessDay(clock, new Date('0099-12-31T01:00:00.000Z'))).toBe('0099-12-31');
   });
 });
 
@@ -208,13 +301,19 @@ describe('DEV-958A a change of the hour keeps every earlier day as it was', () =
     // 05:30 on 20 Nov: 20 Nov. 00:30 on 21 Nov: still 20 Nov.
     expect(pharmacyBusinessDay(raised, at('2026-11-20T00:30:00.000Z'))).toBe('2026-11-20');
     expect(pharmacyBusinessDay(raised, at('2026-11-20T19:30:00.000Z'))).toBe('2026-11-20');
-    for (const clock of [raised, loweredAgain])
+    for (const clock of [raised, loweredAgain]) {
+      const ranges = new Map<string, ReturnType<typeof pharmacyBusinessDayRange>>();
       for (let hour = 0; hour < 24 * 20; hour += 5) {
         const instant = new Date(Date.parse('2026-11-12T00:15:00.000Z') + hour * 3_600_000);
         const day = pharmacyBusinessDay(clock, instant);
-        const range = pharmacyBusinessDayRange(day, day, clock);
+        let range = ranges.get(day);
+        if (!range) {
+          range = pharmacyBusinessDayRange(day, day, clock);
+          ranges.set(day, range);
+        }
         expect(instant >= range.from && instant < range.to).toBe(true);
       }
+    }
     expect(pharmacyDayEndHourOn(raised, '2026-11-19')).toBe(0);
     expect(pharmacyDayEndHourOn(raised, '2026-11-20')).toBe(5);
   });

@@ -354,8 +354,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         const names = result.waitingComposers.map(
           (composer) =>
             operatorsRef.current.find((operator) => operator.staffProfileId === composer)
-              ?.displayName ??
-            (composer ? 'another operator' : 'an unverified composer')
+              ?.displayName ?? (composer ? 'another operator' : 'an unverified composer')
         );
         setNotice({
           tone: 'warning',

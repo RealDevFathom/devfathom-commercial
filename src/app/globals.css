@@ -663,6 +663,7 @@
   --surface-sunken: #f1f1ee;
   --surface-raised: #ffffff;
   --surface-inverse: #111110;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
 
   --text-strong: #111110;
   --text-body: #333330;
@@ -792,6 +793,7 @@
   --surface-sunken: #181817;
   --surface-raised: #2c2c29;
   --surface-inverse: #f7f7f4;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
   --text-strong: #f7f7f4;
   --text-body: #dfdfda;
   --text-muted: #aaa9a3;
@@ -800,7 +802,7 @@
   --text-on-accent: #ffffff;
   --border-subtle: #343431;
   --border-default: #44443f;
-  --border-strong: #5e5d57;
+  --border-strong: #807f78;
   --accent-brand: #ff745d;
   --accent-brand-hover: #ff8b78;
   --accent-quiet: #48231d;
@@ -1249,8 +1251,11 @@
   }
 
   .platform-workspace :is(input, select, textarea, [data-select-field-trigger]) {
+    /* The border-border-default utility wins over this component layer.
+       Give both paths the same field boundary without changing card borders. */
+    --border-default: var(--input);
     min-height: 44px;
-    border-color: var(--border-default);
+    border-color: var(--input);
     border-radius: var(--radius-sm);
     background: var(--surface-card);
     color: var(--text-strong);
@@ -1372,7 +1377,7 @@
   min-block-size: 48px;
   inline-size: 100%;
   min-inline-size: 0;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--input);
   border-radius: var(--radius-sm);
   background: var(--surface-card);
   color: var(--text-strong);
@@ -1485,6 +1490,11 @@
 :focus-visible {
   outline: 3px solid var(--ring);
   outline-offset: 3px;
+}
+
+/* Keep the focus outline inside the scrollable Select popup’s rounded corners. */
+[data-slot='select-item']:focus-visible {
+  outline-offset: -5px;
 }
 
 @media (forced-colors: active) {

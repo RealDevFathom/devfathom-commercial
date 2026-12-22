@@ -1,7 +1,9 @@
 import 'server-only';
 
+import { cashRefundScope, isCashRefundSignal, isCashRefundMetric } from './reports/finance-totals';
 import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { PHARMACY_METRIC_CONTRACT, readPharmacyOwnerCommandCentre } from './reports';
 import {
@@ -103,6 +105,21 @@ function renderValue(key: MetricKey, value: number | null): string {
   return moneyKeys.has(key) ? `PKR ${(value / 100).toFixed(2)}` : String(value);
 }
 
+// Prior captures may have been composed with wider permissions. Rebuild the
+// history list from known numeric fields, never the captured text or its labels.
+// A list of prior branch-days cannot stand in for a selected period total.
+export function financeDigestHistory(metrics: unknown) {
+  if (!Array.isArray(metrics)) return '';
+  return DIGEST_METRIC_KEYS.flatMap((key) => {
+    if (isCashRefundMetric(key)) return [];
+    const stored = metrics.find((row) => row?.key === key);
+    const label = PHARMACY_METRIC_CONTRACT.find((metric) => metric.key === key)?.label;
+    return stored && label && (stored.value === null || Number.isSafeInteger(stored.value))
+      ? [`${label}: ${renderValue(key, stored.value)}`]
+      : [];
+  }).join('\n');
+}
+
 /** A WhatsApp guard failure must never block the in-app digest capture. */
 function safeWhatsAppBody(briefings: OwnerBriefing[]): string | null {
   try {
@@ -137,8 +154,17 @@ export async function composeOwnerDigest(
     to: input.businessDate,
     ...pharmacyBranchDayEndsField([{ id: input.branchId, dayEnd: input.dayEnd }]),
   };
-  const [report, anomalies, renewals] = await Promise.all([
-    readPharmacyOwnerCommandCentre(db, { ...filters, timeZone: input.timeZone }),
+  const scope = await cashRefundScope(
+    db,
+    { organizationId: input.organizationId, actorId: input.userId },
+    filters.branchIds
+  );
+  const read = (bounds: typeof filters & { timeZone?: string | null }) =>
+    scope === undefined
+      ? readPharmacyOwnerCommandCentre(db, bounds)
+      : readPharmacyOwnerCommandCentre(db, bounds, undefined, undefined, scope);
+  const [report, signals, renewals] = await Promise.all([
+    read({ ...filters, timeZone: input.timeZone }),
     // The same workspace-day window the scheduled refresh stored the signals under.
     readPharmacyAnomalySignals(db, { ...filters, timeZone: input.timeZone }),
     // Additive line: an unreadable reminder never blocks the digest itself.
@@ -148,6 +174,8 @@ export async function composeOwnerDigest(
       timeZone: input.timeZone,
     }).catch((): RenewalReminder[] => []),
   ]);
+  const anomalies =
+    scope === undefined ? signals : signals.filter((row) => !isCashRefundSignal(row));
   const config = ownerBriefingConfig();
   const cadences: OwnerBriefingCadence[] = isWeeklyBriefingDay(input.businessDate, config)
     ? ['DAILY', 'WEEKLY']
@@ -166,7 +194,7 @@ export async function composeOwnerDigest(
     const [ledger, demand] = await Promise.all([
       cadence === 'DAILY'
         ? Promise.resolve(report)
-        : readPharmacyOwnerCommandCentre(db, {
+        : read({
             branchIds: [input.branchId],
             from: window.from,
             to: window.to,
@@ -181,7 +209,11 @@ export async function composeOwnerDigest(
   const metrics = DIGEST_METRIC_KEYS.map((key) => {
     const contract = contracts.get(key);
     if (!contract) throw new Error(`RPT-01 metric contract missing: ${key}.`);
-    return { ...contract, key, value: report.metrics[key] };
+    return {
+      ...contract,
+      key,
+      value: scope?.length === 0 && isCashRefundMetric(key) ? null : report.metrics[key],
+    };
   });
   return {
     ...input,
@@ -322,7 +354,16 @@ async function readAuthorizedDigestSetting(db: ScopedDb, id: string, organizatio
     can(subject, 'reports:operational', undefined, { db, source: 'SYSTEM', now: at }),
     can(subject, 'reports:financial', undefined, { db, source: 'SYSTEM', now: at }),
   ]);
-  return operational && financial ? setting : null;
+  if (!operational || !financial) return null;
+  // The person must still reach this branch: role and report capabilities say what they may
+  // see, branch reach says where.
+  const reaches = await reachesBranch(
+    db,
+    { organizationId, actorId: setting.userId },
+    setting.branchId,
+    SWITCHED_PATH_REACH
+  );
+  return reaches ? setting : null;
 }
 
 class DigestAuthorityChanged extends Error {}

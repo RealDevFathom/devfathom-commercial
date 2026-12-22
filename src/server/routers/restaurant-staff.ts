@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
-import { router, capabilityProcedure, protectedProcedure } from '../trpc';
+import { router, capabilityProcedure, protectedProcedure, type TRPCContext } from '../trpc';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { annotateAudit } from '../audit';
 import { StaffProfileError } from '@/lib/restaurant/staff';
 import { can, subjectFromSession, type Action } from '@/lib/abac';
-import { appUrl, sendEmail, templates } from '@/lib/email';
+import { sendEmail, templates } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { emailSchema } from '@/lib/email-address';
 import {
   EmptyDepartmentCatalogError,
@@ -30,7 +32,12 @@ import {
 } from '@/lib/restaurant/credential-lifecycle';
 import { CredentialPolicyError } from '@/lib/restaurant/operator-credentials';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator';
-import { pinResetDenial } from '@/lib/pharmacy/own-pin';
+import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
+import {
+  currentPasswordInput,
+  requirePasswordReauthentication,
+} from '@/lib/password-reauthentication';
+import { pinResetDenial, requireMemberPinReset } from '@/lib/pharmacy/own-pin';
 import {
   assertMayRemoveLogin,
   guardTerminalOnlyApprovers,
@@ -59,6 +66,8 @@ import {
   assertAuthorizedStaffProfile,
   assertOrganizationWide,
   assertStaffProfileExists,
+  assertStaffRelinkAllowed,
+  lockCredentialProfile,
   denyStaffBranchAccess,
   resolveStaffBranchAuthorization,
 } from '@/lib/restaurant/staff-branch-authorization';
@@ -193,12 +202,108 @@ async function assertMaySetLinkedCredential(
   if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
 }
 
-async function linkedUserOf(db: ScopedDb, staffProfileId: string): Promise<string | null> {
-  const profile = await db.restaurantStaffProfile.findUnique({
-    where: { id: staffProfileId },
-    select: { userId: true },
+type CredentialChange =
+  | { operation: 'set'; type: 'PIN' | 'BADGE'; secret: string; confirmPin?: string }
+  | { operation: 'revoke'; type: 'PIN' | 'BADGE'; credentialId: string; selfOnly?: boolean };
+
+async function changeStaffCredential<T>(
+  ctx: TRPCContext,
+  staffProfileId: string,
+  deviceId: string | null | undefined,
+  currentPassword: string | undefined,
+  change: CredentialChange,
+  write: (db: ScopedDb) => Promise<T>
+): Promise<T> {
+  const actorId = ctx.session!.user.id;
+  const organizationId = ctx.entitlements.organizationId;
+  if (
+    ctx.support ||
+    ctx.session?.user.isSupportSession ||
+    ctx.session?.user.organizationId !== organizationId
+  )
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'A tenant member must manage this credential.',
+    });
+  return ctx.db.$transaction(async (tx) => {
+    const db = tx as unknown as ScopedDb;
+    const profile = await lockCredentialProfile(db, organizationId, staffProfileId);
+    const targetId = profile.userId;
+    annotateAudit(ctx, { metadata: { staffProfileId, forUserId: targetId, byUserId: actorId } });
+    if (change.operation === 'revoke' && change.selfOnly && targetId !== actorId)
+      denyStaffBranchAccess();
+    if (!targetId) return write(db);
+    const self = actorId === targetId;
+    if (change.type === 'PIN' && deviceId == null)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          self || change.operation === 'revoke'
+            ? 'Manage this approval PIN in Settings under Your PIN.'
+            : 'Only the member can set their approval PIN. Use Settings, Your PIN to reset it.',
+      });
+    if (!currentPassword)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Re-enter your current account password.',
+      });
+    if (self)
+      await requirePasswordReauthentication(db, {
+        organizationId,
+        userId: actorId,
+        password: currentPassword,
+        purpose: 'pharmacy-pin',
+      });
+    else
+      await requireMemberPinReset(db, {
+        organizationId,
+        actorId,
+        targetId,
+        currentPassword,
+        scope: 'terminal',
+      });
+    if (change.operation === 'set') {
+      if (profile.status !== 'ACTIVE')
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'This staff profile is not active.' });
+      if (change.type === 'PIN') {
+        const person = await db.user.findFirst({
+          where: { id: targetId, organizationId },
+          select: { phone: true },
+        });
+        const problem = ownPinProblem(change.secret, change.confirmPin ?? '', {
+          phone: person?.phone,
+        });
+        if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
+      }
+    }
+    const notify =
+      !self &&
+      (change.operation === 'set' ||
+        (await db.restaurantOperatorCredential.findFirst({
+          where: { id: change.credentialId, revokedAt: null },
+          select: { id: true },
+        })));
+    const result = await write(db);
+    if (notify) {
+      const revoked = change.operation === 'revoke';
+      await tx.notification.create({
+        data: {
+          organizationId,
+          userId: targetId,
+          type: revoked ? 'operator_credential_reset' : 'operator_credential_changed',
+          title: revoked
+            ? 'Your restaurant credential was revoked'
+            : 'Your restaurant credential changed',
+          message: revoked
+            ? 'A staff manager revoked your restaurant operator credential.'
+            : 'A staff manager issued or rotated your restaurant operator credential.',
+          entityType: 'User',
+          entityId: actorId,
+        },
+      });
+    }
+    return result;
   });
-  return profile?.userId ?? null;
 }
 
 type InviteActor = Parameters<typeof subjectFromSession>[0];
@@ -321,7 +426,7 @@ export const restaurantStaffRouter = router({
    * operator seat the tenant chose to add — and refusing the repair at the
    * operator cap would strand the administrator in the very 403 loop this fixes.
    */
-  provisionMyProfile: staffProcedure.mutation(async ({ ctx }) => {
+  provisionMyProfile: staffProcedure.meta(refuseSupportSession).mutation(async ({ ctx }) => {
     const user = ctx.session!.user;
     const organizationId = workspaceOrganizationId(ctx);
     if (user.role !== 'ADMIN' || organizationId !== user.organizationId) {
@@ -502,6 +607,7 @@ export const restaurantStaffRouter = router({
     }),
 
   create: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -573,6 +679,7 @@ export const restaurantStaffRouter = router({
    * set their password. Same branch rules as `create`.
    */
   invite: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         displayName: z.string().trim().min(1).max(200),
@@ -619,6 +726,10 @@ export const restaurantStaffRouter = router({
           'EMPLOYEE'
         );
 
+        const inviteOrigin = await tenantInviteOrigin(ctx.db, organizationId);
+        if (!inviteOrigin) {
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: INVITE_HOST_UNAVAILABLE });
+        }
         const { user, token, staff } = await ctx.db.$transaction(async (tx) => {
           const invitation = await createMemberInvitation(tx, {
             organizationId,
@@ -667,7 +778,7 @@ export const restaurantStaffRouter = router({
           },
         });
 
-        const inviteUrl = `${appUrl()}/invite/${token}`;
+        const inviteUrl = `${inviteOrigin}/invite/${token}`;
         // Best-effort send, as `team.inviteMember`: the inviter still gets the
         // link to share by hand when delivery fails.
         const mail = templates.inviteMember({
@@ -685,8 +796,8 @@ export const restaurantStaffRouter = router({
             html: mail.html,
             text: mail.text,
           });
-        } catch (err) {
-          console.error('[restaurantStaff.invite] invite email failed for', input.email, err);
+        } catch {
+          console.error('[restaurantStaff.invite] invite email failed.');
         }
 
         return { staffProfileId: staff.id, userId: user.id, inviteUrl };
@@ -699,6 +810,7 @@ export const restaurantStaffRouter = router({
     }),
 
   update: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -743,9 +855,12 @@ export const restaurantStaffRouter = router({
             actorUserId: ctx.session!.user.id,
             staffProfileId: id,
           });
-        const staff = await guarded(ctx, 'restaurantStaff.update', (db) =>
-          updateStaffProfileWithinCommercialLimit(db, ctx.entitlements.limits, id, patch)
-        );
+        const staff = await guarded(ctx, 'restaurantStaff.update', async (db) => {
+          if (patch.userId !== undefined) {
+            await assertStaffRelinkAllowed(db, workspaceOrganizationId(ctx), id, patch.userId);
+          }
+          return updateStaffProfileWithinCommercialLimit(db, ctx.entitlements.limits, id, patch);
+        });
         annotateAudit(ctx, {
           targetType: 'RestaurantStaffProfile',
           targetId: staff.id,
@@ -761,6 +876,7 @@ export const restaurantStaffRouter = router({
   // Deactivate / reactivate / archive. Status gates operator sign-in (C5,
   // enforced at the terminal in L3); it does not itself revoke credentials.
   setStatus: staffProcedure
+    .meta(refuseSupportSession)
     .input(z.object({ id: z.string(), status: STAFF_STATUS }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -822,12 +938,70 @@ export const restaurantStaffRouter = router({
       });
     }),
 
+  myTerminalCredentials: protectedProcedure.query(({ ctx }) =>
+    ctx.db.restaurantOperatorCredential.findMany({
+      where: {
+        organizationId: workspaceOrganizationId(ctx),
+        staffProfile: { userId: ctx.session!.user.id },
+        revokedAt: null,
+        OR: [{ type: 'BADGE' }, { deviceId: { not: null } }],
+      },
+      select: { id: true, type: true, device: { select: { name: true } }, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+    })
+  ),
+
+  revokeMyTerminalCredential: protectedProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z.strictObject({
+        credentialId: z.string(),
+        currentPassword: currentPasswordInput,
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      annotateAudit(ctx, {
+        skipInput: true,
+        targetType: 'RestaurantOperatorCredential',
+        targetId: input.credentialId,
+      });
+      const existing = await ctx.db.restaurantOperatorCredential.findFirst({
+        where: {
+          id: input.credentialId,
+          organizationId: workspaceOrganizationId(ctx),
+          staffProfile: { userId: ctx.session!.user.id },
+          OR: [{ type: 'BADGE' }, { deviceId: { not: null } }],
+        },
+        select: { type: true, deviceId: true, staffProfileId: true },
+      });
+      if (!existing) denyStaffBranchAccess();
+      return changeStaffCredential(
+        ctx,
+        existing.staffProfileId,
+        existing.deviceId,
+        input.currentPassword,
+        {
+          operation: 'revoke',
+          type: existing.type,
+          credentialId: input.credentialId,
+          selfOnly: true,
+        },
+        async (db) => {
+          const result = await revokeOperatorCredential(db, input);
+          return { id: result.id, revokedAt: result.revokedAt };
+        }
+      );
+    }),
+
   issueCredential: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         staffProfileId: z.string(),
         type: CREDENTIAL_TYPE,
         secret: z.string().min(1),
+        currentPassword: currentPasswordInput.optional(),
+        confirmPin: z.string().max(16).optional(),
         deviceId: z.string().nullable().optional(),
       })
     )
@@ -851,12 +1025,19 @@ export const restaurantStaffRouter = router({
           if (!device) denyStaffBranchAccess();
           assertAuthorizedBranch(authorization, device.branchId);
         }
-        await assertMaySetLinkedCredential(
-          ctx.db,
-          ctx.session!.user.id,
-          await linkedUserOf(ctx.db, input.staffProfileId)
+        const credential = await changeStaffCredential(
+          ctx,
+          input.staffProfileId,
+          input.deviceId,
+          input.currentPassword,
+          {
+            operation: 'set',
+            type: input.type,
+            secret: input.secret,
+            confirmPin: input.confirmPin,
+          },
+          (db) => issueOperatorCredential(db, input)
         );
-        const credential = await issueOperatorCredential(ctx.db, input);
         annotateAudit(ctx, {
           skipInput: true,
           targetType: 'RestaurantOperatorCredential',
@@ -882,7 +1063,15 @@ export const restaurantStaffRouter = router({
     }),
 
   rotateCredential: staffProcedure
-    .input(z.object({ credentialId: z.string(), secret: z.string().min(1) }))
+    .meta(refuseSupportSession)
+    .input(
+      z.object({
+        credentialId: z.string(),
+        currentPassword: currentPasswordInput.optional(),
+        confirmPin: z.string().max(16).optional(),
+        secret: z.string().min(1),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       annotateAudit(ctx, { skipInput: true });
       try {
@@ -893,7 +1082,12 @@ export const restaurantStaffRouter = router({
         );
         const existing = await ctx.db.restaurantOperatorCredential.findUnique({
           where: { id: input.credentialId },
-          select: { staffProfileId: true, deviceId: true, device: { select: { branchId: true } } },
+          select: {
+            type: true,
+            staffProfileId: true,
+            deviceId: true,
+            device: { select: { branchId: true } },
+          },
         });
         if (!existing) denyStaffBranchAccess();
         await assertAuthorizedStaffProfile(ctx.db, authorization, existing.staffProfileId);
@@ -902,12 +1096,19 @@ export const restaurantStaffRouter = router({
           if (!existing.device) denyStaffBranchAccess();
           assertAuthorizedBranch(authorization, existing.device.branchId);
         }
-        await assertMaySetLinkedCredential(
-          ctx.db,
-          ctx.session!.user.id,
-          await linkedUserOf(ctx.db, existing.staffProfileId)
+        const credential = await changeStaffCredential(
+          ctx,
+          existing.staffProfileId,
+          existing.deviceId,
+          input.currentPassword,
+          {
+            operation: 'set',
+            type: existing.type,
+            secret: input.secret,
+            confirmPin: input.confirmPin,
+          },
+          (db) => rotateOperatorCredential(db, input)
         );
-        const credential = await rotateOperatorCredential(ctx.db, input);
         annotateAudit(ctx, {
           skipInput: true,
           targetType: 'RestaurantOperatorCredential',
@@ -926,7 +1127,8 @@ export const restaurantStaffRouter = router({
     }),
 
   revokeCredential: staffProcedure
-    .input(z.object({ credentialId: z.string() }))
+    .meta(refuseSupportSession)
+    .input(z.object({ credentialId: z.string(), currentPassword: currentPasswordInput.optional() }))
     .mutation(async ({ ctx, input }) => {
       // Uniform C4 treatment for credential-bearing mutations: skip raw-input
       // capture (the credential id is still recorded below as the audit target).
@@ -939,7 +1141,12 @@ export const restaurantStaffRouter = router({
         );
         const existing = await ctx.db.restaurantOperatorCredential.findUnique({
           where: { id: input.credentialId },
-          select: { staffProfileId: true, deviceId: true, device: { select: { branchId: true } } },
+          select: {
+            type: true,
+            staffProfileId: true,
+            deviceId: true,
+            device: { select: { branchId: true } },
+          },
         });
         if (!existing) denyStaffBranchAccess();
         await assertAuthorizedStaffProfile(ctx.db, authorization, existing.staffProfileId);
@@ -948,7 +1155,14 @@ export const restaurantStaffRouter = router({
           if (!existing.device) denyStaffBranchAccess();
           assertAuthorizedBranch(authorization, existing.device.branchId);
         }
-        const credential = await revokeOperatorCredential(ctx.db, input);
+        const credential = await changeStaffCredential(
+          ctx,
+          existing.staffProfileId,
+          existing.deviceId,
+          input.currentPassword,
+          { operation: 'revoke', type: existing.type, credentialId: input.credentialId },
+          (db) => revokeOperatorCredential(db, input)
+        );
         annotateAudit(ctx, {
           skipInput: true,
           targetType: 'RestaurantOperatorCredential',
@@ -978,7 +1192,7 @@ export const restaurantStaffRouter = router({
     .input(z.object({ activeOnly: z.boolean().default(false) }).strict())
     .query(({ ctx, input }) => listJobRoles(ctx.db, { activeOnly: input.activeOnly })),
 
-  seedDefaultJobRoles: staffProcedure.mutation(async ({ ctx }) => {
+  seedDefaultJobRoles: staffProcedure.meta(refuseSupportSession).mutation(async ({ ctx }) => {
     assertOrganizationWide(
       await resolveStaffBranchAuthorization(
         ctx.db,
@@ -1000,6 +1214,7 @@ export const restaurantStaffRouter = router({
   }),
 
   createJobRole: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1032,6 +1247,7 @@ export const restaurantStaffRouter = router({
     }),
 
   updateJobRole: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1067,6 +1283,7 @@ export const restaurantStaffRouter = router({
     }),
 
   setJobRoleCapabilities: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1121,6 +1338,7 @@ export const restaurantStaffRouter = router({
    * person's roles at another branch.
    */
   setStaffJobRoles: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1171,6 +1389,7 @@ export const restaurantStaffRouter = router({
    * failed override never leaves the role half of the operator's intent applied.
    */
   setStaffAccess: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1261,6 +1480,7 @@ export const restaurantStaffRouter = router({
    * itself is untouched and keeps granting it to everyone else who holds it.
    */
   setStaffCapabilityOverride: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -1307,6 +1527,7 @@ export const restaurantStaffRouter = router({
 
   /** Remove an override so the person falls back to what their roles grant. */
   clearStaffCapabilityOverride: staffProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({

@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { lockCustomerConsent } from './consent-writer';
+import { hasEffectiveConsent, lockCustomerConsent } from './consent-writer';
 import { customerPointsBalance, PharmacyLoyaltyError } from './customer-loyalty';
 
 export const LOYALTY_MEMBERSHIP_REASON_MIN = 3;
@@ -43,16 +43,7 @@ export async function setLoyaltyMembership(
   if (before === input.active)
     return { customer, before, after: before, pointsBalance, changed: false as const };
   if (input.active) {
-    const consent = await db.patientConsent.findFirst({
-      where: {
-        organizationId: scope.organizationId,
-        patientId: customer.patientId,
-        purpose: 'LOYALTY',
-      },
-      orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-      select: { granted: true, revokedAt: true },
-    });
-    if (!consent?.granted || consent.revokedAt)
+    if (!(await hasEffectiveConsent(db, scope.organizationId, customer.patientId, 'LOYALTY')))
       throw new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED');
   }
   const updated = await db.pharmacyCustomer.updateMany({

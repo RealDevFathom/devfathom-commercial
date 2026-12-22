@@ -20,12 +20,15 @@
 import type { CounterQuota } from './counter-command-queue';
 import {
   lotSaleUnitOptions,
+  markUnsellableSaleUnits,
+  misSizedLotSaleUnits,
   saleUnitOptions,
   type PackLevelNode,
   type SaleUnitOption,
 } from './counter-pricing';
 import type { CounterRuntimeState, StoredCounterSnapshot } from './counter-offline-runtime';
 import type { PharmacyOfflineSnapshotKind } from './offline-action-matrix';
+import { isMisSizedLot, type LotSizingPackLevel } from './pack-conversion';
 
 /** The kinds a cash sale needs (OFF-02 matrix, CASH_OTC_SALE). */
 export const OFFLINE_SALE_SNAPSHOT_KINDS: readonly PharmacyOfflineSnapshotKind[] = [
@@ -112,8 +115,31 @@ function packNodes(presentation: CatalogPresentation): PackLevelNode[] {
  * own frozen conversion (sealed pack and loose unit). The server checks each one against
  * the stored pack setup at replay (assertSaleUnitConversion).
  */
-function offlineSaleUnits(presentation: CatalogPresentation, lot: PricedLot): SaleUnitOption[] {
+function offlineSaleUnits(
+  presentation: CatalogPresentation,
+  lot: PricedLot,
+  nowMs: number
+): SaleUnitOption[] {
   const nodes = packNodes(presentation);
+  // The same mis-sized lot check the online counter and the server's allocator apply.
+  if (
+    isMisSizedLot({
+      packLevels: datedPackNodes(presentation),
+      packLevelId: lot.packLevelId,
+      unitsPerPack: lot.unitsPerPack,
+      at: new Date(nowMs),
+    })
+  ) {
+    try {
+      return misSizedLotSaleUnits({
+        packLevelId: lot.packLevelId,
+        levelLabel: nodes.find((node) => node.id === lot.packLevelId)?.level ?? 'PACK',
+        unitsPerPack: lot.unitsPerPack,
+      });
+    } catch {
+      return [];
+    }
+  }
   try {
     return saleUnitOptions({
       packLevels: nodes,
@@ -132,6 +158,52 @@ function offlineSaleUnits(presentation: CatalogPresentation, lot: PricedLot): Sa
       return [];
     }
   }
+}
+
+/**
+ * T3e review 3: how many of `option` this counter may still sell from `row`'s lot, by the
+ * rule the server's allocator applies (`saleLineLotFits`). An offline line names its lot,
+ * so only that lot counts: a mis-sized lot (its loose unit is listed `MIS_SIZED_LOT`) gives
+ * only its own sealed pack at the frozen size, never loose units. Zero for a unit that
+ * cannot be sold.
+ */
+export function offlineSaleUnitsLeft(
+  row: Pick<OfflineSaleRow, 'packLevelId' | 'unitsPerPack' | 'unitsLeft' | 'saleUnits'>,
+  option: Pick<SaleUnitOption, 'packLevelId' | 'canonicalUnitsPerSaleUnit' | 'notSellableReason'>
+): number {
+  if (option.notSellableReason || !Number.isSafeInteger(row.unitsLeft) || row.unitsLeft <= 0)
+    return 0;
+  const misSized = row.saleUnits.some((unit) => unit.notSellableCode === 'MIS_SIZED_LOT');
+  if (
+    misSized &&
+    (option.packLevelId !== row.packLevelId ||
+      option.canonicalUnitsPerSaleUnit !== row.unitsPerPack)
+  )
+    return 0;
+  return Math.floor(row.unitsLeft / option.canonicalUnitsPerSaleUnit);
+}
+
+/** The signed pack levels with their version window, so a closed version is read as closed. */
+function datedPackNodes(presentation: CatalogPresentation): LotSizingPackLevel[] {
+  const levels: unknown[] = Array.isArray(presentation.packLevels) ? presentation.packLevels : [];
+  const date = (value: unknown) => {
+    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(ms) ? new Date(ms) : undefined;
+  };
+  return packNodes(presentation).map((node) => {
+    const raw = levels.find((entry) => isRecord(entry) && entry.id === node.id) as
+      Record<string, unknown> | undefined;
+    return {
+      ...node,
+      ...(date(raw?.effectiveFrom) ? { effectiveFrom: date(raw?.effectiveFrom) } : {}),
+      ...(raw?.effectiveTo === null
+        ? { effectiveTo: null }
+        : date(raw?.effectiveTo)
+          ? { effectiveTo: date(raw?.effectiveTo) }
+          : {}),
+      ...(typeof raw?.versionGroupId === 'string' ? { versionGroupId: raw.versionGroupId } : {}),
+    };
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -166,9 +238,9 @@ function pricedLots(payload: unknown): PricedLot[] {
 function usable(snapshot: StoredCounterSnapshot | undefined, nowMs: number): boolean {
   return Boolean(
     snapshot &&
-      snapshot.verified &&
-      Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
-      Date.parse(snapshot.envelope.expiresAt) > nowMs
+    snapshot.verified &&
+    Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
+    Date.parse(snapshot.envelope.expiresAt) > nowMs
   );
 }
 
@@ -271,7 +343,14 @@ function signedLotRows(
       packPriceMinor: lot.printedMrpMinor,
       roundingIncrementMinor:
         Number.isSafeInteger(rounding) && (rounding as number) > 0 ? (rounding as number) : null,
-      saleUnits: offlineSaleUnits(listed.presentation, lot),
+      saleUnits: markUnsellableSaleUnits(offlineSaleUnits(listed.presentation, lot, nowMs), {
+        printedMrpMinor: lot.printedMrpMinor,
+        unitsPerPack: lot.unitsPerPack,
+        roundingIncrementMinor:
+          Number.isSafeInteger(rounding) && (rounding as number) > 0
+            ? (rounding as number)
+            : undefined,
+      }),
       batchNumber: typeof lot.batchNumber === 'string' && lot.batchNumber ? lot.batchNumber : null,
       unitsLeft,
       expiresAt: lot.receivedExpiresAt!,
@@ -291,6 +370,7 @@ export function searchOfflineCatalogue<Row extends OfflineCatalogueRow>(
   query: string,
   limit = 20
 ): Row[] {
+  if (!Number.isInteger(limit) || limit < 0) return [];
   const needle = query.trim().toLocaleLowerCase();
   if (needle.length < 2) return [];
   return rows

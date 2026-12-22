@@ -428,25 +428,25 @@ suite('DEV-956 whole-bill discount on PostgreSQL', () => {
         })
       )
     ).rejects.toMatchObject({ reason: 'DISCOUNT_ABOVE_MAXIMUM' });
-    // Room: line A min(150 cap, 50 + 150 above cost) = 150; line B min(166, 233) = 166.
+    // Room: line A min(150 cap, 50 + 150 above cost) = 150; line B min(167, 233) = 167.
     const refused = await tenant((db) =>
+      applyBillDiscount(db, scope, {
+        saleId: f.sale.id,
+        request: { kind: 'AMOUNT', minor: 318 },
+        approval,
+      })
+    );
+    expect(refused).toMatchObject({ status: 'REFUSED', reason: 'ABOVE_LIMIT', capacityMinor: 317 });
+    expect((await lines(f.sale.id)).map((line) => line.discountMinor)).toEqual([0, 0, 10]);
+    await tenant((db) =>
       applyBillDiscount(db, scope, {
         saleId: f.sale.id,
         request: { kind: 'AMOUNT', minor: 317 },
         approval,
       })
     );
-    expect(refused).toMatchObject({ status: 'REFUSED', reason: 'ABOVE_LIMIT', capacityMinor: 316 });
-    expect((await lines(f.sale.id)).map((line) => line.discountMinor)).toEqual([0, 0, 10]);
-    await tenant((db) =>
-      applyBillDiscount(db, scope, {
-        saleId: f.sale.id,
-        request: { kind: 'AMOUNT', minor: 316 },
-        approval,
-      })
-    );
     const full = await lines(f.sale.id);
-    expect(full.map((line) => line.billDiscountMinor)).toEqual([150, 166, 0]);
+    expect(full.map((line) => line.billDiscountMinor)).toEqual([150, 167, 0]);
     // Within line A each lot takes its part by its room above cost (50 and 150): 37.5 and 112.5.
     const snapshot = Object.values(full[0]!.billAllocationDiscounts as Record<string, number>);
     expect(snapshot.sort((x, y) => x - y)).toEqual([38, 112]);
@@ -455,7 +455,7 @@ suite('DEV-956 whole-bill discount on PostgreSQL', () => {
     await expect(
       tenant((db) =>
         db.$executeRaw(
-          Prisma.sql`UPDATE pharmacy_sale_lines SET "billAllocationDiscounts" = '{"no-such-allocation": 166}'::jsonb
+          Prisma.sql`UPDATE pharmacy_sale_lines SET "billAllocationDiscounts" = '{"no-such-allocation": 167}'::jsonb
             WHERE id = ${full[1]!.id}`
         )
       )

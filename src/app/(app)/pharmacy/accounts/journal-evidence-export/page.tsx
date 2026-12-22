@@ -2,16 +2,18 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   journalEvidenceCoverage,
   type JournalEvidencePage,
 } from '@/lib/pharmacy/accounts/journal-evidence-export';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
@@ -81,9 +83,13 @@ export default async function JournalEvidenceExportPage({
     hasModule(ctx.entitlements, 'pharmacy-reports') &&
     (
       await Promise.all(
-        (['admin:access', 'reports:operational', 'reports:financial'] as const).map((action) =>
-          can(subject, action, undefined, authzOptions)
-        )
+        (
+          [
+            subject.role === 'ADMIN' ? 'admin:access' : 'finance:read',
+            'reports:operational',
+            'reports:financial',
+          ] as const
+        ).map((action) => can(subject, action, undefined, authzOptions))
       )
     ).every(Boolean);
   if (!allowed || !ctx) {
@@ -104,7 +110,13 @@ export default async function JournalEvidenceExportPage({
   let branches: Array<{ id: string; name: string }> = [];
   let readFailed = false;
   try {
+    // Only the branches this person reaches, for the picker and for the branch check below.
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
+    });
     ({ branches } = await pharmacyReportsRouter.createCaller(ctx).branches());
+    branches = branches.filter((branch) => reaches(branch.id));
   } catch {
     readFailed = true;
   }
@@ -164,6 +176,16 @@ export default async function JournalEvidenceExportPage({
   }
 
   const coverage = evidence ? journalEvidenceCoverage(evidence) : null;
+  const firstShown = coverage ? (coverage.page - 1) * coverage.pageCap + 1 : 0;
+  const lastShown = coverage ? firstShown + coverage.rowsOnPage - 1 : 0;
+  const hasNextPage = !!coverage && lastShown < coverage.totalEntryCount;
+  const pageHref = (target: number) =>
+    `${ROUTE}?${new URLSearchParams({
+      branch: branchId ?? '',
+      from: fromText ?? '',
+      to: toText ?? '',
+      page: String(target),
+    })}`;
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -237,9 +259,35 @@ export default async function JournalEvidenceExportPage({
         <SectionCard title={screenCopy.journalExport.entriesOnThisPage}>
           <div className="space-y-3 text-sm">
             <p role="status" className="font-semibold text-text-strong">
-              {coverage.pageCoverage === 'partial' ? 'Some entries are missing' : 'Page ready'}{' '}
+              {coverage.pageCoverage === 'page-complete'
+                ? 'Page ready'
+                : coverage.rowsOnPage === 0
+                  ? `There are no entries on this page. The window has ${coverage.totalEntryCount}.`
+                  : `Showing ${firstShown} to ${lastShown} of ${coverage.totalEntryCount}.${
+                      hasNextPage ? ` Go to page ${coverage.page + 1} for the rest.` : ''
+                    }`}{' '}
               {screenCopy.journalExport.otherActivityMayNotBeIncluded}
             </p>
+            {coverage.page > 1 || hasNextPage ? (
+              <nav aria-label="Pages" className="flex flex-wrap gap-3">
+                {coverage.page > 1 && (
+                  <Link
+                    className={buttonVariants({ variant: 'secondary', className: 'min-h-11' })}
+                    href={pageHref(coverage.page - 1)}
+                  >
+                    Previous
+                  </Link>
+                )}
+                {hasNextPage && (
+                  <Link
+                    className={buttonVariants({ variant: 'secondary', className: 'min-h-11' })}
+                    href={pageHref(coverage.page + 1)}
+                  >
+                    Next
+                  </Link>
+                )}
+              </nav>
+            ) : null}
             <ReportDetails>
               <p className="text-text-muted">
                 {screenCopy.journalExport.page2}

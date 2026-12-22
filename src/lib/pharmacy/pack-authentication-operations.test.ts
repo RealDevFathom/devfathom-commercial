@@ -8,9 +8,7 @@ import { readPackAuthenticationFlags } from './pack-authentication-operations';
 
 function capture() {
   const scans = vi.fn().mockResolvedValue([]);
-  const components = vi
-    .fn()
-    .mockResolvedValue([{ medicineId: 'med_1' }, { medicineId: 'med_2' }]);
+  const components = vi.fn().mockResolvedValue([{ medicineId: 'med_1' }, { medicineId: 'med_2' }]);
   const db = {
     pharmacyPackAuthenticationScan: { findMany: scans },
     medicineStrengthComponent: { findMany: components },
@@ -56,7 +54,10 @@ describe('DEV-256 pack authentication flag report filters', () => {
   it('reads as unavailable, not unfiltered, when a supplier is selected', async () => {
     const { db, scans, components } = capture();
     await expect(
-      readPackAuthenticationFlags(db, ['branch_1'], { organizationId: 'org_1', supplierId: 'sup_1' })
+      readPackAuthenticationFlags(db, ['branch_1'], {
+        organizationId: 'org_1',
+        supplierId: 'sup_1',
+      })
     ).resolves.toBeNull();
     expect(scans).not.toHaveBeenCalled();
     expect(components).not.toHaveBeenCalled();

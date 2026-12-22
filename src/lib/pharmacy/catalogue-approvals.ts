@@ -3,7 +3,8 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import type { Prisma } from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
+import { lockStockRowsFrom } from './stock-lock-order';
 import { PharmacyProductClassError, validateRetailFields } from './product-class';
 import { isSoloPharmacyOwner } from './solo-owner';
 import { verifyOwnerExportPin } from './owner-data-export-pin';
@@ -20,6 +21,7 @@ const nullableText = (max: number) => z.string().trim().max(max).nullable().opti
 export const catalogueChanges = z
   .object({
     productName: z.string().trim().min(1).max(300).optional(),
+    wholePackOnly: z.boolean().optional(),
     brandName: nullableText(300),
     manufacturer: nullableText(300),
     marketingAuthorizationHolder: nullableText(300),
@@ -40,7 +42,7 @@ export const catalogueChanges = z
   .strict()
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
-    'Supply at least one catalogue edit.'
+    'Supply at least one catalog edit.'
   )
   .refine(
     ({ minimumStorageTemperatureC: minimum, maximumStorageTemperatureC: maximum }) =>
@@ -218,7 +220,7 @@ function validatedChanges(
   if (!parsed.success)
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: parsed.error.issues[0]?.message ?? 'Invalid catalogue edit.',
+      message: parsed.error.issues[0]?.message ?? 'Invalid catalog edit.',
     });
   const changes = parsed.data;
   try {
@@ -250,16 +252,17 @@ function validatedChanges(
 }
 
 export const STALE_EDIT_MESSAGE =
-  'This edit is out of date: the catalogue item changed after it was submitted. Reject it and submit a new edit.';
+  'This edit is out of date: the catalog item changed after it was submitted. Reject it and submit a new edit.';
 
 /**
  * Pending edits, each marked `stale` when the item has changed since the edit was
  * submitted (for example because another edit on it was approved). A stale edit
  * can only be rejected; approving it is refused on the server.
  */
+export const pendingCatalogueEdits = { status: 'PENDING' } as const;
 export async function listPendingCatalogueEdits(db: ScopedDb) {
   const edits = await db.pharmacyCatalogueEdit.findMany({
-    where: { status: 'PENDING' },
+    where: pendingCatalogueEdits,
     include: {
       medicine: { select: { productName: true, updatedAt: true } },
       editor: { select: { name: true } },
@@ -333,7 +336,7 @@ export async function listPendingCatalogueEdits(db: ScopedDb) {
   }));
 }
 
-function commandIds(operation: string | undefined, changes: unknown) {
+export function commandIds(operation: string | undefined, changes: unknown) {
   const input =
     operation && operation !== 'UPDATE_MEDICINE' && changes && typeof changes === 'object'
       ? (changes as { json?: Record<string, unknown> }).json
@@ -360,47 +363,47 @@ export async function submitCatalogueEdit(
   rawChanges: unknown,
   options: { reusePendingWarehouseTemperatures?: boolean } = {}
 ) {
-  // Warehouse scan submissions run inside one tenant transaction. Wait for a concurrent
-  // submission before reading the medicine version and its outstanding proposal.
-  if (options.reusePendingWarehouseTemperatures) {
-    const key = JSON.stringify([
-      'warehouse-product-temperatures',
-      scope.organizationId,
-      scope.actorId,
-      medicineId,
-    ]);
-    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
-  }
-  const medicine = await db.medicine.findFirst({
-    where: { id: medicineId, organizationId: scope.organizationId },
-  });
-  if (!medicine)
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'Catalogue item not found.',
-    });
-  const changes = validatedChanges(medicine, rawChanges);
-  if (options.reusePendingWarehouseTemperatures) {
-    const previous = await db.pharmacyCatalogueEdit.findFirst({
-      where: {
-        organizationId: scope.organizationId,
+  return db.$transaction(async (tx) => {
+    // Warehouse scan retries take the request lock before the medicine row lock.
+    if (options.reusePendingWarehouseTemperatures) {
+      const key = JSON.stringify([
+        'warehouse-product-temperatures',
+        scope.organizationId,
+        scope.actorId,
         medicineId,
-        editorId: scope.actorId,
+      ]);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    }
+    // Serialize proposals for the same item so simultaneous retries cannot
+    // both see an empty queue. Never reuse another editor's request.
+    await lockStockRowsFrom(
+      tx,
+      scope.organizationId,
+      Prisma.sql`SELECT ${medicineId}::text AS "medicineId"`,
+      { medicine: 'update' }
+    );
+    const medicine = await tx.medicine.findFirst({
+      where: { id: medicineId, organizationId: scope.organizationId },
+    });
+    if (!medicine)
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'Catalog item not found.',
+      });
+    const changes = validatedChanges(medicine, rawChanges) as Prisma.InputJsonObject;
+    const target = { medicineId, editorId: scope.actorId, expectedUpdatedAt: medicine.updatedAt };
+    const pending = await tx.pharmacyCatalogueEdit.findFirst({
+      where: {
+        ...target,
+        organizationId: scope.organizationId,
         operation: 'UPDATE_MEDICINE',
         status: 'PENDING',
-        expectedUpdatedAt: medicine.updatedAt,
-        changes: { equals: changes as Prisma.InputJsonObject },
+        changes: { equals: changes },
       },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    if (previous) return previous;
-  }
-  return db.pharmacyCatalogueEdit.create({
-    data: {
-      medicineId,
-      editorId: scope.actorId,
-      changes: changes as Prisma.InputJsonObject,
-      expectedUpdatedAt: medicine.updatedAt,
-    },
+    if (pending) return pending;
+    return tx.pharmacyCatalogueEdit.create({ data: { ...target, changes } });
   });
 }
 
@@ -449,12 +452,12 @@ export async function decideCatalogueEdit(
     if (!proposal)
       throw new TRPCError({
         code: 'NOT_FOUND',
-        message: 'Catalogue edit not found.',
+        message: 'Catalog edit not found.',
       });
     if (proposal.status !== 'PENDING')
       throw new TRPCError({
         code: 'CONFLICT',
-        message: 'Catalogue edit already reviewed.',
+        message: 'Catalog edit already reviewed.',
       });
     const solo =
       input.decision === 'APPROVE' &&
@@ -490,7 +493,7 @@ export async function decideCatalogueEdit(
     if (claimed.count !== 1)
       throw new TRPCError({
         code: 'CONFLICT',
-        message: 'Catalogue edit already reviewed.',
+        message: 'Catalog edit already reviewed.',
       });
     let staleEdits = 0;
     const medicineId = proposal.medicineId;
@@ -503,7 +506,7 @@ export async function decideCatalogueEdit(
       )
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'Unsupported catalogue edit.',
+          message: 'Unsupported catalog edit.',
         });
       await applyCommand(scoped, proposal.operation, proposal.changes, proposal.editorId);
       await recordCatalogueApproval(
@@ -521,7 +524,7 @@ export async function decideCatalogueEdit(
       if (!medicine)
         throw new TRPCError({
           code: 'NOT_FOUND',
-          message: 'Catalogue item not found.',
+          message: 'Catalog item not found.',
         });
       const changes =
         proposal.operation === 'UPDATE_MEDICINE'
@@ -541,7 +544,7 @@ export async function decideCatalogueEdit(
         if (!applyCommand)
           throw new TRPCError({
             code: 'BAD_REQUEST',
-            message: 'Unsupported catalogue edit.',
+            message: 'Unsupported catalog edit.',
           });
         await applyCommand(scoped, proposal.operation, proposal.changes, proposal.editorId);
       }

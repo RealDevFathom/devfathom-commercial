@@ -11,6 +11,9 @@ import {
   journalEntryLookupRouter,
   type JournalEntryLookupResult,
 } from '@/lib/pharmacy/accounts/journal-entry-lookup';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
+import { financeSourceLabel } from '@/lib/finance/source-labels';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { BranchSelect, loadBranchOptions } from '../branch-picker';
 import { createTRPCContext } from '@/server/trpc';
@@ -228,7 +231,10 @@ export default async function JournalEntryLookupPage({
       ) : (
         <EntryDetail
           result={state}
-          branchId={displayValues.branchId!}
+          branchName={
+            branches.find((branch) => branch.id === displayValues.branchId)?.name ??
+            'Selected branch'
+          }
           windowLabel={window ? windowWords(window.from, window.to, timeZone) : ''}
           timeZone={timeZone}
         />
@@ -239,16 +245,23 @@ export default async function JournalEntryLookupPage({
 
 function EntryDetail({
   result,
-  branchId,
+  branchName,
   windowLabel,
   timeZone,
 }: {
   result: Extract<JournalEntryLookupResult, { status: 'FOUND' }>;
-  branchId: string;
+  branchName: string;
   windowLabel: string;
   timeZone: string | null | undefined;
 }) {
   const { entry } = result;
+  const currencyLabel = entry.currency === 'PKR' ? 'Rs' : entry.currency;
+  // The lookup caps the slice at 200 signed 32-bit line amounts, so even the totals are safe integers.
+  const money = (minor: string) => {
+    const amount = Number(minor);
+    if (!/^-?\d+$/.test(minor) || !Number.isSafeInteger(amount)) return '—';
+    return `${amount < 0 ? '-' : ''}${currencyLabel} ${formatMinor(Math.abs(amount))}`;
+  };
   return (
     <SectionCard title="Authorized branch slice" titleLevel={2}>
       <ReportDetails>
@@ -259,18 +272,12 @@ function EntryDetail({
       </ReportDetails>
       <dl className="mb-5 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <div>
-          <dt className="font-mono text-xs uppercase text-text-muted">Entry</dt>
-          <dd className="break-all">{entry.id}</dd>
-        </div>
-        <div>
           <dt className="font-mono text-xs uppercase text-text-muted">Source</dt>
-          <dd className="break-all">
-            {entry.sourceKind} · {entry.sourceId}
-          </dd>
+          <dd>{financeSourceLabel(entry.sourceKind)}</dd>
         </div>
         <div>
-          <dt className="font-mono text-xs uppercase text-text-muted">Reverses entry</dt>
-          <dd className="break-all">{entry.reversesEntryId ?? 'None'}</dd>
+          <dt className="font-mono text-xs uppercase text-text-muted">Reverses another entry</dt>
+          <dd>{entry.reversesEntryId ? 'Yes' : 'No'}</dd>
         </div>
         <div>
           <dt className="font-mono text-xs uppercase text-text-muted">Occurred</dt>
@@ -278,7 +285,7 @@ function EntryDetail({
         </div>
         <div>
           <dt className="font-mono text-xs uppercase text-text-muted">Branch</dt>
-          <dd className="break-all">{branchId}</dd>
+          <dd>{branchName}</dd>
         </div>
         <div>
           <dt className="font-mono text-xs uppercase text-text-muted">Searched window</dt>
@@ -289,23 +296,28 @@ function EntryDetail({
           <dd>{entry.currency}</dd>
         </div>
       </dl>
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="Journal entry lines"
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full min-w-2xl text-sm">
           <thead>
             <tr className="border-b border-border-default font-mono text-xs uppercase text-text-muted">
               <th className="p-3 text-left">Line</th>
               <th className="p-3 text-left">Account</th>
               <th className="p-3 text-left">Side</th>
-              <th className="p-3 text-right">Amount (minor)</th>
+              <th className="p-3 text-right">Amount</th>
             </tr>
           </thead>
           <tbody>
-            {entry.lines.map((line) => (
+            {entry.lines.map((line, index) => (
               <tr className="border-b border-border-subtle" key={line.id}>
-                <td className="p-3 break-all">{line.id}</td>
-                <td className="p-3">{line.accountCode}</td>
+                <td className="p-3">{index + 1}</td>
+                <td className="p-3">{financeAccountLabel(line.accountCode)}</td>
                 <td className="p-3">{line.side}</td>
-                <td className="p-3 text-right tabular-nums">{line.amountMinor}</td>
+                <td className="p-3 text-right tabular-nums">{money(line.amountMinor)}</td>
               </tr>
             ))}
           </tbody>
@@ -315,7 +327,8 @@ function EntryDetail({
                 Branch-slice debit / credit / signed difference
               </td>
               <td className="p-3 text-right tabular-nums">
-                {entry.debitMinor} / {entry.creditMinor} / {entry.differenceMinor}
+                {money(entry.debitMinor)} / {money(entry.creditMinor)} /{' '}
+                {money(entry.differenceMinor)}
               </td>
             </tr>
           </tfoot>

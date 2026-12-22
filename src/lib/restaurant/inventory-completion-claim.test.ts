@@ -42,6 +42,18 @@ function makeDb() {
     };
 
   const db: Record<string, unknown> = {
+    $executeRaw: vi.fn(async (query: Prisma.Sql) => {
+      const activeIds = query.sql.includes('FROM restaurant_stock_locations')
+        ? ['loc_a', 'loc_b']
+        : query.sql.includes('FROM restaurant_stock_items')
+          ? ['item_1', 'item_2']
+          : null;
+      if (!activeIds) throw new Error('Unexpected stock posting lock query');
+      // The final binding is the subset that must be active. This fixture has
+      // active rows for every location and item referenced by the movements.
+      const ids = query.values.slice(0, -1);
+      return ids.filter((id) => typeof id === 'string' && activeIds.includes(id)).length;
+    }),
     restaurantStockCount: {
       findUnique: vi.fn(() =>
         gatedRead(() => ({

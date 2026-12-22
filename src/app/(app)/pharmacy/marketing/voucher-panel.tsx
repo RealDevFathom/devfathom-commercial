@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -12,6 +13,8 @@ import {
 } from '@/lib/pharmacy/voucher-controls';
 import { workspaceTimezone } from '@/lib/timezone';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { VOUCHER_PRINT_FOOTER } from '@/lib/pharmacy/voucher-scope';
+import { VoucherThermalPreview } from './voucher-thermal-preview';
 import { MarketingActionForm } from './action-form';
 
 const control =
@@ -22,6 +25,7 @@ export type VoucherPanelVoucher = {
   code: string;
   name: string;
   discountMinor: number;
+  eligibleCategories?: readonly string[];
   maxUses: number;
   usedCount: number;
   validUntil: Date | string;
@@ -54,24 +58,52 @@ function lastDayLabel(validUntil: Date | string, timeZone: string) {
   }).format(lastDay);
 }
 
+function thermalSlip(voucher: VoucherPanelVoucher, lastDay: string) {
+  // Require the exact saved scope. Issuance defaults and promotional copy are not evidence.
+  const categories = voucher.eligibleCategories;
+  if (
+    !Array.isArray(categories) ||
+    categories.length !== 1 ||
+    categories[0] !== 'NON_DRUG' ||
+    typeof voucher.code !== 'string' ||
+    !/^[A-Za-z0-9-]{3,40}$/.test(voucher.code) ||
+    !Number.isSafeInteger(voucher.discountMinor) ||
+    voucher.discountMinor <= 0
+  )
+    return null;
+
+  return [
+    'DISCOUNT VOUCHER',
+    voucher.code,
+    `PKR ${formatMinor(voucher.discountMinor)} off`,
+    'One non-drug item only',
+    `Last day: ${lastDay}`,
+    VOUCHER_PRINT_FOOTER,
+  ].join('\n');
+}
+
 /**
  * DEV-780: the owner issues vouchers here and sees how many uses each has left. Every rule
  * (value caps, second approver, expiry window, use limit, non-drug items only) is enforced by
  * the server when the voucher is issued and again when a cashier redeems it.
  */
 export function VoucherPanel({
+  approvalKind,
   branchId,
   vouchers,
   approvers,
   unavailable,
   timeZone,
 }: {
+  approvalKind: OwnApprovalKind;
   branchId: string;
   vouchers: VoucherPanelVoucher[] | null;
   approvers: VoucherApprover[];
   unavailable: boolean;
   timeZone?: string;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const zone = workspaceTimezone(timeZone);
   const today = pharmacyCalendarDay(zone);
   const lastAllowedDay = shiftDay(today, VOUCHER_MAX_VALIDITY_DAYS - 1);
@@ -92,6 +124,7 @@ export function VoucherPanel({
         <MarketingActionForm
           branchId={branchId}
           operation="voucher-issue"
+          approvalKind={approvalKind}
           label="Issue voucher"
           timeZone={zone}
           disabled={unavailable}
@@ -115,7 +148,7 @@ export function VoucherPanel({
               <Input className="mt-1 min-h-11" name="name" required maxLength={100} />
             </label>
             <label className="block text-sm">
-              Value per use (Rs)
+              Value per use (PKR)
               <Input
                 className="mt-1 min-h-11"
                 name="discountRupees"
@@ -179,11 +212,12 @@ export function VoucherPanel({
           <fieldset className="space-y-3 rounded-md border border-border-subtle p-4">
             <legend className="px-1 text-sm font-medium">Approval above the value cap</legend>
             <p className="text-sm text-text-muted">
-              Needed when one use is worth more than Rs {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
-              all uses together are worth more than Rs {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}.{' '}
+              Needed when one use is worth more than PKR {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
+              all uses together are worth more than PKR {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}
+              .{' '}
               {selfOnly
-                ? 'You are the only approver, so re-enter your own PIN; the approval is recorded.'
-                : 'A different manager or owner approves with their own PIN.'}
+                ? `You are the only approver, so re-enter your own ${secret}; the approval is recorded.`
+                : `A different manager or owner approves with their own ${secret}.`}
             </p>
             {approvers.length ? (
               <div className="grid gap-4 sm:grid-cols-2">
@@ -203,15 +237,20 @@ export function VoucherPanel({
                   </StudioSelect>
                 </label>
                 <label className="block text-sm">
-                  Approver PIN
+                  Approver {secret}
                   <Input
                     className="mt-1 min-h-11"
                     name="approverPin"
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
-                    pattern="\d{4,8}"
-                    maxLength={8}
+                    pattern={approval.pattern}
+                    maxLength={approval.maxLength}
+                    title={
+                      approvalKind === 'CODE'
+                        ? 'Enter the approver’s current 6-digit code from their authenticator app.'
+                        : approval.description
+                    }
                   />
                 </label>
               </div>
@@ -244,7 +283,7 @@ export function VoucherPanel({
                 <tr>
                   <th className="p-3">Code</th>
                   <th className="p-3">Name</th>
-                  <th className="p-3 text-right">Value (Rs)</th>
+                  <th className="p-3 text-right">Value (PKR)</th>
                   <th className="p-3 text-right">Uses</th>
                   <th className="p-3">Last day</th>
                   <th className="p-3">Status</th>
@@ -254,6 +293,12 @@ export function VoucherPanel({
               <tbody>
                 {vouchers.map((voucher) => {
                   const state = voucherState(voucher);
+                  const expiresAt = new Date(voucher.validUntil).getTime();
+                  const lastDay = Number.isFinite(expiresAt)
+                    ? lastDayLabel(voucher.validUntil, zone)
+                    : null;
+                  const slip =
+                    state.status === 'active' && lastDay ? thermalSlip(voucher, lastDay) : null;
                   return (
                     <tr
                       key={voucher.id}
@@ -268,7 +313,7 @@ export function VoucherPanel({
                         {voucher.usedCount} of {voucher.maxUses}
                       </td>
                       <td className="whitespace-nowrap p-3 font-mono text-xs">
-                        {lastDayLabel(voucher.validUntil, zone)}
+                        {lastDay ?? 'Unavailable'}
                       </td>
                       <td className="p-3">
                         <StatusPill status={state.status} label={state.label} />
@@ -295,6 +340,18 @@ export function VoucherPanel({
                                 {voucher.messages.print}
                               </p>
                             </div>
+                            {state.status === 'active' &&
+                              (slip ? (
+                                <VoucherThermalPreview
+                                  key={slip}
+                                  slip={slip}
+                                  expiresAt={expiresAt}
+                                />
+                              ) : (
+                                <p className="text-sm text-text-muted">
+                                  Thermal preview unavailable. Check saved voucher details.
+                                </p>
+                              ))}
                             {state.label !== 'Revoked' && (
                               <MarketingActionForm
                                 branchId={branchId}

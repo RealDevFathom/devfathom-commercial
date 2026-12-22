@@ -5,7 +5,10 @@ import {
   formatWorkspaceDateTime,
   ianaTimezone,
   isIanaTimezone,
+  pharmacyShopTimezone,
   workspaceDateRange,
+  workspaceInstantFromInput,
+  workspaceMinuteInput,
   workspaceTimezone,
   workspaceToday,
   workspaceZoneLabel,
@@ -129,6 +132,39 @@ describe('workspace picker instants', () => {
       '2026-05-01T09:30:00Z'
     );
   });
+
+  it('chooses the earlier instant for a fresh London fall-back minute', () => {
+    const zone = 'Europe/London';
+    const original = '2026-10-25T00:30:00Z';
+    const displayed = workspaceMinuteInput(original, zone);
+    expect(displayed).toBe('2026-10-25T01:30');
+    expect(workspaceInstantFromInput(displayed, zone)).toBe(original);
+  });
+
+  it.each(['2026-10-25T00:30:00Z', '2026-10-25T01:30:42.123Z'])(
+    'keeps the exact stored London instant %s if its picker value is unchanged',
+    (original) => {
+      const zone = 'Europe/London';
+      const displayed = workspaceMinuteInput(original, zone);
+      expect(displayed).toBe('2026-10-25T01:30');
+      expect(workspaceInstantFromInput(displayed, zone, original)).toBe(original);
+      expect(workspaceInstantFromInput('2026-10-25T01:31', zone, original)).toBe(
+        '2026-10-25T00:31:00Z'
+      );
+    }
+  );
+
+  it('keeps Karachi conversions the same with or without the original instant', () => {
+    const zone = 'Asia/Karachi';
+    const original = '2026-10-24T20:30:00Z';
+    const displayed = workspaceMinuteInput(original, zone);
+    expect(displayed).toBe('2026-10-25T01:30');
+    expect(workspaceInstantFromInput(displayed, zone)).toBe(original);
+    expect(workspaceInstantFromInput(displayed, zone, original)).toBe(original);
+    expect(workspaceInstantFromInput('2026-10-25T01:31', zone, original)).toBe(
+      '2026-10-24T20:31:00Z'
+    );
+  });
 });
 
 describe('workspaceDateOffset', () => {
@@ -140,5 +176,21 @@ describe('workspaceDateOffset', () => {
     expect(workspaceDateOffset('Europe/London', -179, now)).toBe('2025-12-31');
     expect(workspaceDateOffset('Europe/London', -90, now)).toBe('2026-03-30');
     expect(workspaceDateOffset(undefined, 1, now)).toBe('2026-06-28');
+  });
+});
+
+describe('pharmacyShopTimezone', () => {
+  it('falls back to Asia/Karachi for null, undefined and an empty string', () => {
+    expect(pharmacyShopTimezone(null)).toBe('Asia/Karachi');
+    expect(pharmacyShopTimezone(undefined)).toBe('Asia/Karachi');
+    expect(pharmacyShopTimezone('')).toBe('Asia/Karachi');
+  });
+
+  it('keeps a stored zone, and an empty string shows the same time as null', () => {
+    expect(pharmacyShopTimezone('Europe/London')).toBe('Europe/London');
+    expect(formatWorkspaceDateTime(instant, pharmacyShopTimezone(''))).toBe(
+      formatWorkspaceDateTime(instant, pharmacyShopTimezone(null))
+    );
+    expect(formatWorkspaceDateTime(instant, pharmacyShopTimezone(''))).toMatch(/PKT$/);
   });
 });

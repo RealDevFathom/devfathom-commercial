@@ -229,9 +229,9 @@ export function selectRecoveryLine<T extends RecoveryCandidateLine>(
 /** Owner-facing definitions for the DEV-79 lost-sales recovery report. */
 export const LOST_SALES_RECOVERY_DEFINITIONS = {
   estimatedLost:
-    'Sum of recorded estimated values on explicit POS-10 demand events captured in the selected branches and inclusive UTC dates. Events without an estimate add nothing and are counted separately.',
+    'Sum of estimated values for requests staff recorded at the counter during the selected business days at each branch. Unreviewed automatic search misses and stock holds are excluded. Events without an estimate add nothing and are counted separately.',
   recovered:
-    'Net value (gross less discount) of the receipted sale line each event was linked to: a back-in-stock recovery within the configured window after the notice, or a recorded alternate.',
+    'Each completed sale line counts once at its net value (gross less discount). Credit goes to the earliest eligible linked request at that branch across all reporting periods. The link comes from a back-in-stock recovery within the configured window after the notice or a recorded alternate.',
   net: 'Estimated lost less recovered. An estimate, not a realized loss.',
   salt: 'Ingredients of the requested item. A combination item counts under each salt, so salt rows overlap.',
   distributor:

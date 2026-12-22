@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   allocateCentralReceipt,
@@ -7,6 +8,7 @@ import {
   createSuggestedTransferDraft,
   createCentralPurchaseOrder,
 } from './central-purchasing';
+import { draftCentralTransfer } from './central-transfer-planning';
 
 const scope = { organizationId: 'org_chain', actorId: 'user_branch' };
 
@@ -99,7 +101,63 @@ describe('INV-10 central purchasing access', () => {
 });
 
 describe('growth #746 suggested transfer draft', () => {
-  it('creates an ALLOCATED draft and never approves it', async () => {
+  const confirmation = {
+    medicineId: 'medicine_1',
+    fromBranchId: 'branch_a',
+    toBranchId: 'branch_b',
+    destinationStockLocationId: 'shelf_b',
+    windowDays: 30,
+    policy: {
+      shortageCoverDays: 3,
+      targetCoverDays: 10,
+      surplusReserveDays: 10,
+      minimumShelfLifeDays: 30,
+    },
+    fingerprint: 'a'.repeat(64),
+  };
+
+  it('rejects a branch purchaser before taking any stock lock', async () => {
+    const $queryRaw = vi.fn();
+    await expect(
+      draftCentralTransfer(fakeDb({ $queryRaw }), scope, confirmation)
+    ).rejects.toMatchObject({
+      reason: 'FORBIDDEN',
+    });
+    expect($queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('locks only the tenant medicine before rechecking for a competing draft', async () => {
+    const events: string[] = [];
+    const db = fakeDb({
+      pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
+      $queryRaw: async (query: Prisma.Sql) => {
+        expect(query.sql).toContain('stock_lock:medicine');
+        expect(query.sql).toContain('WHERE "organizationId" = ?');
+        expect(query.values).toEqual([scope.organizationId, confirmation.medicineId]);
+        expect(query.sql).toMatch(/ORDER BY "id" COLLATE "C"\s+FOR NO KEY UPDATE/);
+        events.push('locked');
+        return [{ id: confirmation.medicineId }];
+      },
+      medicine: {
+        findFirst: async () => {
+          events.push('medicine');
+          return { coldChain: false };
+        },
+      },
+      pharmacyInterbranchTransfer: {
+        findFirst: async () => {
+          events.push('outstanding');
+          return { id: 'competing-draft' };
+        },
+      },
+    });
+    await expect(draftCentralTransfer(db, scope, confirmation)).rejects.toMatchObject({
+      reason: 'INVALID_ALLOCATION',
+    });
+    expect(events).toEqual(['locked', 'medicine', 'outstanding']);
+  });
+
+  it('creates only a DRAFT request requiring allocation and approval', async () => {
     let created: Record<string, unknown> | undefined;
     const db = fakeDb({
       pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
@@ -112,7 +170,7 @@ describe('growth #746 suggested transfer draft', () => {
         },
         findFirstOrThrow: async () => ({
           id: 'draft',
-          status: 'ALLOCATED',
+          status: 'DRAFT',
           approvedById: null,
           lines: [{ id: 'line' }],
         }),
@@ -141,8 +199,8 @@ describe('growth #746 suggested transfer draft', () => {
       ],
     });
 
-    expect(created).not.toHaveProperty('status', 'APPROVED');
-    expect(draft).toMatchObject({ status: 'ALLOCATED', approvedById: null });
+    expect(created).toHaveProperty('status', 'DRAFT');
+    expect(draft).toMatchObject({ status: 'DRAFT', approvedById: null });
   });
 
   it('rejects a suggestion whose source lot is not bound to its medicine and source branch', async () => {

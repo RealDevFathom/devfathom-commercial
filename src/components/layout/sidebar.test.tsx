@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntitlementsProvider } from '@/components/entitlements-provider';
 import type { EntitlementView } from '@/lib/module-catalog';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
-import { Sidebar, TopNavigation } from './sidebar';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
+import { Sidebar, TopNavigation, visibleNavigation } from './sidebar';
 
 const useSessionMock = vi.hoisted(() =>
   vi.fn(() => ({ data: { user: { role: 'ADMIN', name: 'Test operator' } } }))
@@ -35,9 +36,16 @@ const railQuery = vi.hoisted(() => ({
 }));
 
 vi.mock('next/link', () => ({
-  default: ({ href, children, onClick, ...props }: React.ComponentProps<'a'>) => (
+  default: ({
+    href,
+    children,
+    onClick,
+    scroll,
+    ...props
+  }: React.ComponentProps<'a'> & { scroll?: boolean }) => (
     <a
       href={String(href)}
+      data-preserve-scroll={scroll === false || undefined}
       {...props}
       onClick={(event) => {
         event.preventDefault();
@@ -115,7 +123,7 @@ const enabledModules = [
   'audit',
 ];
 
-function restaurantLinks(role = 'ADMIN') {
+function restaurantLinks(role = 'ADMIN', granted = ['restaurant-core']) {
   vi.mocked(useSessionMock).mockReturnValue({ data: { user: { role, name: 'Test operator' } } });
   render(
     <EntitlementsProvider
@@ -124,7 +132,7 @@ function restaurantLinks(role = 'ADMIN') {
         vertical: 'RESTAURANT',
         seatLimit: 10,
         activeSeats: 1,
-        enabledModules: ['restaurant-core'],
+        enabledModules: granted,
         modules: [],
         limits: {},
       }}
@@ -132,7 +140,7 @@ function restaurantLinks(role = 'ADMIN') {
       <TopNavigation />
     </EntitlementsProvider>
   );
-  return screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+  return screen.getAllByRole('link', { hidden: true }).map((link) => link.getAttribute('href'));
 }
 
 function links(vertical?: EntitlementView['vertical'], granted: string[] = enabledModules) {
@@ -202,6 +210,85 @@ describe('TopNavigation vertical visibility', () => {
   });
 });
 
+describe('Restaurant desktop navigation groups', () => {
+  const modules = [
+    'restaurant-core',
+    'restaurant-pos',
+    'restaurant-menu',
+    'restaurant-inventory',
+    'restaurant-purchasing',
+    'restaurant-sop',
+    'restaurant-loyalty',
+    'restaurant-insights',
+    'restaurant-integrations',
+    'notes',
+  ];
+
+  beforeEach(() => {
+    usePathnameMock.mockReturnValue('/restaurant/inventory/items');
+  });
+
+  it.each(['ADMIN', 'MEMBER'])(
+    'groups every admitted destination once for %s without changing permissions',
+    (role) => {
+      const hrefs = restaurantLinks(role, modules);
+      const expected = visibleNavigation(
+        { vertical: 'RESTAURANT', enabledModules: modules },
+        role
+      ).map((item) => item.href);
+      expect(hrefs.sort()).toEqual(expected.sort());
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+      const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+      expect(nav).toHaveClass('flex-wrap');
+      expect(nav).not.toHaveClass('overflow-x-auto');
+      const triggers = within(nav).getAllByRole('button');
+      expect(triggers.map((button) => button.textContent)).toEqual([
+        'Sell',
+        'Stock',
+        'Reports',
+        'Settings',
+      ]);
+      // Buy has one admitted page, so the page opens directly.
+      expect(within(nav).getByRole('link', { name: 'Purchasing' }).parentElement).toBe(nav);
+      for (const trigger of triggers) expect(trigger).toHaveClass('min-h-11');
+      for (const link of within(nav).getAllByRole('link', { hidden: true })) {
+        expect(link).toHaveClass('min-h-11');
+        expect(link).toHaveAttribute('data-preserve-scroll', 'true');
+      }
+      fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+      expect(within(nav).getByRole('list', { name: 'Settings' })).toHaveTextContent('Notes');
+    }
+  );
+
+  it('marks the active group and destination and returns focus on Escape', () => {
+    restaurantLinks('ADMIN', modules);
+    const trigger = screen.getByRole('button', { name: 'Stock' });
+    expect(trigger).toHaveAttribute('data-active', 'true');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const inventory = screen.getByRole('link', { name: 'Inventory' });
+    expect(inventory).toHaveAttribute('href', '/restaurant/inventory');
+    expect(screen.getAllByRole('link', { current: 'page', hidden: true })).toEqual([inventory]);
+    inventory.focus();
+    fireEvent.keyDown(inventory, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('omits empty groups and module-disabled destinations', () => {
+    const hrefs = restaurantLinks();
+    expect(screen.queryByRole('button', { name: 'Stock' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+    expect(hrefs).not.toContain('/restaurant/purchasing');
+    expect(hrefs).not.toContain('/restaurant/inventory');
+    expect(hrefs).not.toContain('/restaurant/insights');
+    expect(screen.getByRole('link', { name: 'Reports' })).toHaveAttribute(
+      'href',
+      '/restaurant/reports'
+    );
+  });
+});
+
 describe.each(['ltr', 'rtl'])('%s mobile drawer placement', (dir) => {
   it('anchors the visible sidebar and its inner border to the workspace direction', () => {
     render(
@@ -226,6 +313,42 @@ describe.each(['ltr', 'rtl'])('%s mobile drawer placement', (dir) => {
     expect(sidebar).toHaveClass('fixed', 'start-0', 'border-e');
     expect(sidebar).not.toHaveClass('left-0', 'right-0', 'border-l', 'border-r');
   });
+});
+
+describe('Restaurant drawer accessibility', () => {
+  it.each([false, true])(
+    'keeps a single named landmark with named links (collapsed: %s)',
+    (collapsed) => {
+      useSessionMock.mockReturnValue({ data: { user: { role: 'ADMIN', name: 'Test operator' } } });
+      usePathnameMock.mockReturnValue('/pos');
+      render(
+        <EntitlementsProvider
+          value={{
+            organizationId: 'org-1',
+            vertical: 'RESTAURANT',
+            seatLimit: 10,
+            activeSeats: 1,
+            enabledModules: ['restaurant-core', 'restaurant-pos'],
+            modules: [],
+            limits: {},
+          }}
+        >
+          <Sidebar collapsible={false} collapsed={collapsed} />
+        </EntitlementsProvider>
+      );
+      const drawer = screen.getByRole('navigation');
+      expect(drawer.tagName).toBe('NAV');
+      expect(drawer).toHaveAccessibleName('Main navigation');
+      const pos = within(drawer).getByRole('link', { name: 'Point of sale', current: 'page' });
+      expect(pos).toHaveAttribute('href', '/pos');
+      expect(within(drawer).getByRole('link', { name: 'Kitchen display' })).toHaveAttribute(
+        'href',
+        '/kds'
+      );
+      expect(drawer.querySelector('[class*="text-sidebar-foreground/"]')).toBeNull();
+      expect(within(drawer).getByText('TO')).toHaveClass('bg-muted', 'text-foreground');
+    }
+  );
 });
 
 describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface) => {
@@ -419,6 +542,31 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     }
   });
 
+  it.each([
+    { role: 'EMPLOYEE', capabilities: ['admin:access'] },
+    { role: 'ADMIN', capabilities: [] },
+  ])('offers Counter computers to an authorized $role', ({ role, capabilities }) => {
+    renderNavigation({ role, capabilities });
+    expect(screen.getByRole('link', { name: /Counter computers$/ })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/counters'
+    );
+  });
+
+  it('hides Counter computers from a cashier without admin:access', () => {
+    renderNavigation({ role: 'EMPLOYEE', capabilities: ['pharmacy:counter'] });
+    expect(screen.queryByRole('link', { name: /Counter computers$/ })).not.toBeInTheDocument();
+  });
+
+  it('hides Counter computers without the counter module even with admin:access', () => {
+    renderNavigation({
+      role: 'EMPLOYEE',
+      capabilities: ['admin:access'],
+      granted: pharmacyModules.filter((key) => key !== 'pharmacy-counter'),
+    });
+    expect(screen.queryByRole('link', { name: /Counter computers$/ })).not.toBeInTheDocument();
+  });
+
   it('offers a Pharmacist granted pharmacy:close the Day close destination (DEV-127)', () => {
     renderNavigation({
       role: 'MEMBER',
@@ -428,6 +576,20 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
       'href',
       '/pharmacy/counter/close'
     );
+  });
+
+  it('offers a holder of pharmacy:orders the Customer orders destination, and a non-holder not', () => {
+    renderNavigation({ role: 'MEMBER', capabilities: ['pharmacy:orders'] });
+    expect(screen.getByRole('link', { name: /Customer orders$/ })).toHaveAttribute(
+      'href',
+      '/pharmacy/orders'
+    );
+    cleanup();
+    renderNavigation({
+      role: 'MEMBER',
+      capabilities: ['pharmacy:counter', 'pharmacy:inventory', 'pharmacy:procurement'],
+    });
+    expect(screen.queryByRole('link', { name: /Customer orders$/ })).not.toBeInTheDocument();
   });
 
   it('offers a catalogue reviewer the Medicine catalog destination, and a cashier not (DEV-19)', () => {
@@ -465,6 +627,10 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
   it('offers the Finance role template the Reports destination it can open (DEV-519)', () => {
     const finance = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'finance')!;
     renderNavigation({ role: 'MEMBER', capabilities: [...finance.capabilities] });
+    expect(screen.getByRole('link', { name: (name) => name.endsWith('Finance') })).toHaveAttribute(
+      'href',
+      '/pharmacy/finance'
+    );
     expect(screen.getByRole('link', { name: /Reports & Insights$/ })).toHaveAttribute(
       'href',
       '/pharmacy/reports'
@@ -678,6 +844,32 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     expect(currentLinks()[0]).toHaveAttribute('href', '/pharmacy/reports');
   });
 
+  it('names the workspace for the pharmacy and keeps every shell word at 12px or more (QA pack 12)', () => {
+    renderNavigation({ granted: everyModule, capabilities: everyCapability });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Pharmacy workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Company workspace')).not.toBeInTheDocument();
+      const root = screen.getByRole('navigation', { name: 'Main navigation' });
+      expect(root.innerHTML).not.toMatch(/text-\[(?:9|10|11)px\]/);
+    }
+    // The entry that opens reports is named as the reports page names itself.
+    expect(
+      screen.getByRole('link', { name: (name) => name.endsWith(pharmacyReportsMenuName) })
+    ).toHaveAttribute('href', '/pharmacy/reports');
+  });
+
+  it('keeps the company wording and the 9px caption in other workspaces (QA pack 12)', () => {
+    renderNavigation({
+      vertical: 'AGENCY',
+      granted: ['dashboard', 'projects'],
+      capabilities: [],
+    });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Company workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Pharmacy workspace')).not.toBeInTheDocument();
+    }
+  });
+
   it('labels destinations with icons and names, never numeric prefixes (DEV-497)', () => {
     renderNavigation({ granted: everyModule, capabilities: everyCapability });
     const nav = screen.getByRole('navigation', {
@@ -770,6 +962,22 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
   const panel = (label: string) =>
     document.getElementById(menu(label).getAttribute('aria-controls')!)!;
 
+  it('preserves scroll for direct links and links inside the pharmacy menus', () => {
+    for (const link of within(renderBar()).getAllByRole('link', { hidden: true })) {
+      expect(link).toHaveAttribute('data-preserve-scroll', 'true');
+    }
+  });
+
+  it('gives every menu-bar entry a 44px touch target (QA pack 12)', () => {
+    const nav = renderBar();
+    const entries = [...within(nav).getAllByRole('button'), ...within(nav).getAllByRole('link')];
+    expect(entries.length).toBeGreaterThan(5);
+    for (const entry of entries) {
+      expect(entry).toHaveClass('min-h-11');
+      expect(entry).not.toHaveClass('h-9');
+    }
+  });
+
   it('groups an owner’s destinations into a handful of task menus that wrap, not scroll', () => {
     const nav = renderBar();
     expect(
@@ -828,17 +1036,24 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
       granted: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-procurement', 'pharmacy-finance'],
     });
     // DEV-931: a cashier confirms vouchers with their own PIN, so "Your PIN" is theirs too;
-    // it joins Settings in the one menu a cashier has.
+    // it joins Settings. A cashier holds `pharmacy:orders`, so Customer orders joins the
+    // counter in the Sell menu.
     expect(
       within(nav)
         .getAllByRole('button')
         .map((button) => button.textContent)
-    ).toEqual(['Settings']);
+    ).toEqual(['Sell', 'Settings']);
     expect(
       within(nav)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href'))
-    ).toEqual(['/dashboard', '/pharmacy/counter', '/pharmacy/settings/pin', '/settings']);
+    ).toEqual([
+      '/dashboard',
+      '/pharmacy/counter',
+      '/pharmacy/orders',
+      '/pharmacy/settings/pin',
+      '/settings',
+    ]);
     expect(within(panel('Settings')).getByRole('link', { name: 'Your PIN' })).toHaveAttribute(
       'href',
       '/pharmacy/settings/pin'

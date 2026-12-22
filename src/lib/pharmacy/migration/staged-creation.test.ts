@@ -328,10 +328,10 @@ describe('DEV-1002 a row never stops the rest of its file', () => {
 
   it('gives the person a plain reason and the next step', () => {
     expect(notCreatedReason(refusal('23514'))).toBe(
-      'A value in this row is not accepted by the catalogue. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
+      'A value in this row is not accepted by the catalog. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
     );
     expect(notCreatedReason(refusal('22P02'))).toMatch(
-      /^A cell in this row has characters the catalogue cannot store\. Correct the row/
+      /^A cell in this row has characters the catalog cannot store\. Correct the row/
     );
     expect(notCreatedReason(refusal('54000'))).toMatch(/^A cell in this row is too long/);
     expect(notCreatedReason(refusal('22003'))).toMatch(/^A number in this row is too large/);
@@ -365,14 +365,14 @@ describe('DEV-1002 a row never stops the rest of its file', () => {
 
   it('stops a step, recording nothing, when many rows share one cause', () => {
     expect(STAGED_SYSTEMIC_REFUSALS).toBe(25);
-    expect(refusalCause(refusal('23503'))).toBe('a value is not accepted by the catalogue');
+    expect(refusalCause(refusal('23503'))).toBe('a value is not accepted by the catalog');
     expect(refusalCause(refusal('23505'))).toBe(
-      'a code or barcode is already used in your catalogue'
+      'a code or barcode is already used in your catalog'
     );
     const stop = new StagedCreationSystemicRefusal(refusal('23503'), 26);
     expect(stop.rows).toBe(26);
     expect(stop.message).toBe(
-      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalogue. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.'
+      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalog. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.'
     );
     expect(stop.message).not.toMatch(/Nothing was changed|—/);
   });

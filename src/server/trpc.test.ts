@@ -52,6 +52,7 @@ vi.mock('@/lib/abac', async () => {
 
 import {
   adminProcedure,
+  anyCapabilityProcedure,
   capabilityProcedure,
   contextualCapabilityProcedure,
   createTRPCContext,
@@ -60,8 +61,10 @@ import {
   entitlementIndependentHistoryProcedure,
   hrProcedure,
   protectedProcedure,
+  publicProcedure,
   router,
 } from './trpc';
+import { restaurantStaffRouter } from './routers/restaurant-staff';
 import type { TRPCContext } from './trpc';
 
 describe('createTRPCContext request actor resolution', () => {
@@ -95,6 +98,76 @@ describe('createTRPCContext request actor resolution', () => {
       code: 'NOT_FOUND',
       message: 'Workspace not found.',
     });
+  });
+});
+
+describe('preview request queue', () => {
+  it.each([
+    { previous: null, fails: false },
+    { previous: 'original', fails: true },
+  ])(
+    'isolates a sibling while nested reads share the preview branch (fails=$fails)',
+    async ({ previous, fails }) => {
+      let branch = previous;
+      const db = {
+        async $queryRaw(sql: TemplateStringsArray, value: string) {
+          if (sql[0].includes("current_setting('app.current_branch_id', true)")) {
+            return [{ previous: branch }];
+          }
+          expect(sql.join('?')).toContain("set_config('app.current_branch_id', ?, true)");
+          branch = value;
+          return [];
+        },
+      } as unknown as TRPCContext['db'];
+      mocks.resolveTenantActor.mockResolvedValueOnce({ organization: { id: 'org-1' } });
+      const context = await createTRPCContext({ db, serializeBranchReads: true });
+      const bound = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const reader = router({ read: publicProcedure.query(() => branch) });
+      const caller = router({
+        sibling: reader,
+        preview: publicProcedure.query(async ({ ctx }) => {
+          await ctx.db.$queryRaw`SELECT set_config('app.current_branch_id', ${'temporary'}, true)`;
+          bound.resolve();
+          await resume.promise;
+          expect(await reader.createCaller(ctx).read()).toBe('temporary');
+          if (fails) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Preview failed' });
+          return 'ok';
+        }),
+      }).createCaller(context);
+
+      const preview = caller.preview();
+      await Promise.race([bound.promise, preview]);
+      const sibling = caller.sibling.read();
+      resume.resolve();
+      await Promise.all([
+        fails
+          ? expect(preview).rejects.toThrow('Preview failed')
+          : expect(preview).resolves.toBe('ok'),
+        expect(sibling).resolves.toBe(previous ?? ''),
+      ]);
+      expect(branch).toBe(previous ?? '');
+    }
+  );
+
+  it.each(['capture', 'restore'])('blocks later reads if branch %s fails', async (step) => {
+    const $queryRaw = vi.fn().mockResolvedValue([{ previous: null }]);
+    if (step === 'restore') $queryRaw.mockResolvedValueOnce([{ previous: null }]);
+    $queryRaw.mockRejectedValueOnce(new Error('Database failure'));
+    mocks.resolveTenantActor.mockResolvedValueOnce({ organization: { id: 'org-1' } });
+    const context = await createTRPCContext({
+      db: { $queryRaw } as unknown as TRPCContext['db'],
+      serializeBranchReads: true,
+    });
+    const sibling = vi.fn(() => 'ok');
+    const caller = router({
+      preview: publicProcedure.query(() => 'ok'),
+      sibling: publicProcedure.query(sibling),
+    }).createCaller(context);
+
+    await expect(caller.preview()).rejects.toThrow('Database failure');
+    await expect(caller.sibling()).rejects.toThrow('Could not restore the transaction branch.');
+    expect(sibling).not.toHaveBeenCalled();
   });
 });
 
@@ -132,6 +205,7 @@ const probe = router({
 });
 
 const demoProbe = router({
+  restaurantStaff: restaurantStaffRouter,
   webhooks: router({
     list: protectedProcedure.query(() => 'blocked'),
     create: adminProcedure.mutation(() => 'blocked'),
@@ -282,6 +356,14 @@ describe('central demo procedure isolation', () => {
   });
 
   it.each([
+    [
+      'self-service terminal credential revocation',
+      (caller: ReturnType<typeof demoProbe.createCaller>) =>
+        caller.restaurantStaff.revokeMyTerminalCredential({
+          credentialId: 'synthetic-badge',
+          currentPassword: 'synthetic-password',
+        }),
+    ],
     [
       'blocked integration read',
       (caller: ReturnType<typeof demoProbe.createCaller>) => caller.webhooks.list(),
@@ -459,19 +541,21 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
         errorCode: code,
         action: `${denial === 'license' ? 'projects' : 'restaurantCameras'}.issueStreamGrant`,
         input: { cameraId: input.cameraId, previousGrantId: '[REDACTED]' },
-        metadata: { reason: 'camera verification', grant: 'ordinary business grant', count: 2 },
+        metadata: { reason: 'camera verification', grant: '[REDACTED]', count: 2 },
       });
       expect(JSON.stringify(row)).not.toContain(input.previousGrantId);
+      expect(JSON.stringify(row)).not.toContain('ordinary business grant');
     }
   );
 
-  it('redacts exact nested identifier keys without changing unrelated grant metadata', async () => {
+  it('redacts every camera grant identifier, nested or exact, keeping unrelated labels', async () => {
     const { toAuditJson } = await vi.importActual<typeof import('./audit')>('./audit');
     const value = {
       previousGrantId: 'synthetic',
       nested: [{ PREVIOUSGRANTID: 'synthetic' }],
       grant: 'business',
       grantId: 'ordinary-id',
+      liveGrantIds: ['grant-a'],
       previousGrantIdentifier: 'label',
       cameraId: 'camera-a',
       password: 'synthetic-password',
@@ -480,8 +564,12 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
       ...value,
       previousGrantId: '[REDACTED]',
       nested: [{ PREVIOUSGRANTID: '[REDACTED]' }],
+      grant: '[REDACTED]',
+      grantId: '[REDACTED]',
+      liveGrantIds: '[REDACTED]',
       password: '[REDACTED]',
     });
+    expect(JSON.stringify(toAuditJson(value))).not.toContain('ordinary-id');
     expect(value.previousGrantId).toBe('synthetic');
   });
 
@@ -502,5 +590,46 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
     });
     expect(JSON.stringify(out)).not.toContain('synthetic-secret');
     expect(JSON.stringify(out)).not.toContain('10.0.0.5');
+  });
+});
+
+describe('P09 anyCapabilityProcedure admits either action, and refuses only when none allows', () => {
+  const either = router({
+    write: anyCapabilityProcedure(['pharmacy:inventory', 'pharmacy:safety'])
+      .input(z.object({}).optional())
+      .mutation(() => 'ok'),
+  });
+  const caller = () =>
+    either.createCaller(
+      contextFor({ id: 'user_3', role: 'EMPLOYEE', department: 'LEADERSHIP', status: 'ACTIVE' })
+    );
+  const asked: unknown[] = [];
+  const allowOnly = (allowed: string | null) =>
+    mocks.can.mockImplementation(async (...args: unknown[]) => {
+      asked.push(args[1]);
+      return args[1] === allowed;
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    asked.length = 0;
+    mocks.hasModule.mockReturnValue(true);
+  });
+
+  it.each(['pharmacy:inventory', 'pharmacy:safety'])(
+    'admits a caller holding only %s',
+    async (action) => {
+      allowOnly(action);
+      await expect(caller().write({})).resolves.toBe('ok');
+    }
+  );
+
+  it('refuses a caller holding neither, after asking about both', async () => {
+    allowOnly(null);
+    await expect(caller().write({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission for this action.',
+    });
+    expect(asked).toEqual(['pharmacy:inventory', 'pharmacy:safety']);
   });
 });

@@ -189,7 +189,7 @@ test.describe('medicine import Studio visual QA', () => {
           await page.goto(reviewUrl);
           await setTheme(page, theme);
           const panel = page.getByRole('heading', {
-            name: 'Create catalogue medicines from this file',
+            name: 'Create catalog medicines from this file',
           });
           await panel.scrollIntoViewIfNeeded();
           await expect(page.getByText('All medicines created')).toBeVisible();

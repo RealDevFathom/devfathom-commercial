@@ -44,6 +44,8 @@ const laterGrants = new Set([
   'finance:manage',
   'pharmacy:procurement-approve',
   'pharmacy:catalogue-edit',
+  // DEV-958: backfilled by 20261208000700_pharmacy_shift_close_permission.
+  'pharmacy:shift-close',
   ...(PHARMACY_SOP_TEMPLATE_GRANTS['owner-operator'] ?? []),
 ]);
 const template = {

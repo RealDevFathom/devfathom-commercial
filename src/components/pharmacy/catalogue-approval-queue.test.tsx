@@ -1,22 +1,33 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+type DecisionSuccess = (
+  result?: { id: string; status: string; staleEdits: number },
+  input?: unknown,
+  operation?: string
+) => Promise<void>;
 const m = vi.hoisted(() => ({
   queue: {
     data: [] as unknown[],
     isPending: false,
+    refetch: vi.fn(),
     error: null as null | { message: string },
   },
   search: {
-    data: [{ id: 'medicine', productName: 'Fixture lotion' }],
+    data: [] as { id: string; productName: string; wholePackOnly: boolean; updatedAt: Date }[],
     isFetching: false,
     error: null,
   },
   access: {
+    isPending: false,
+    isFetching: false,
+    refetch: vi.fn(),
+    error: null as null | { message: string },
     data: { canEdit: true, canDecide: true, ownerPinApproval: false, isOwner: false } as
       | undefined
       | { canEdit: boolean; canDecide: boolean; ownerPinApproval: boolean; isOwner: boolean },
   },
+  queueOptions: undefined as undefined | { enabled?: boolean; retry?: boolean },
   selfApproval: {
     data: { canSelfApprove: false, reviewers: [] as string[] } as
       undefined | { canSelfApprove: boolean; reviewers: string[] },
@@ -25,10 +36,16 @@ const m = vi.hoisted(() => ({
   selfApprovalOptions: undefined as undefined | { enabled?: boolean },
   approvalMode: { data: { required: false } as undefined | { required: boolean } },
   invalidateSelfApproval: vi.fn(),
-  decide: { mutate: vi.fn(), isPending: false, error: null as null | { message: string } },
+  decide: {
+    mutate: vi.fn(),
+    isPending: false,
+    variables: { editId: 'edit' },
+    error: null as null | { message: string },
+  },
   propose: { mutate: vi.fn(), isPending: false, error: null, isSuccess: false },
-  onSuccess: undefined as
-    undefined | ((result?: { id: string; status: string; staleEdits: number }) => Promise<void>),
+  onProposed: undefined as undefined | (() => Promise<void>),
+  invalidateSearch: vi.fn(),
+  onSuccess: undefined as undefined | DecisionSuccess,
   onError: undefined as undefined | (() => void),
   invalidate: vi.fn(),
 }));
@@ -37,12 +54,18 @@ vi.mock('@/lib/trpc', () => ({
     approvalAuthenticator: { mode: { useQuery: () => m.approvalMode } },
     useUtils: () => ({
       pharmacyMedicine: {
+        search: { invalidate: m.invalidateSearch },
         catalogueEdits: { invalidate: m.invalidate },
         catalogueSelfApproval: { invalidate: m.invalidateSelfApproval },
       },
     }),
     pharmacyMedicine: {
-      catalogueEdits: { useQuery: () => m.queue },
+      catalogueEdits: {
+        useQuery: (_input: undefined, options: { enabled?: boolean; retry?: boolean }) => {
+          m.queueOptions = options;
+          return m.queue;
+        },
+      },
       catalogueQueueAccess: { useQuery: () => m.access },
       catalogueSelfApproval: {
         useQuery: (_input: undefined, options: { enabled?: boolean }) => {
@@ -52,16 +75,18 @@ vi.mock('@/lib/trpc', () => ({
       },
       search: { useQuery: () => m.search },
       decideCatalogueEdit: {
-        useMutation: (options: {
-          onSuccess: (result?: { id: string; status: string; staleEdits: number }) => Promise<void>;
-          onError: () => void;
-        }) => {
+        useMutation: (options: { onSuccess: DecisionSuccess; onError: () => void }) => {
           m.onSuccess = options.onSuccess;
           m.onError = options.onError;
           return m.decide;
         },
       },
-      proposeCatalogueEdit: { useMutation: () => m.propose },
+      proposeCatalogueEdit: {
+        useMutation: (options: { onSuccess: () => Promise<void> }) => {
+          m.onProposed = options.onSuccess;
+          return m.propose;
+        },
+      },
     },
   },
 }));
@@ -74,6 +99,16 @@ beforeEach(() => {
   m.approvalMode.data = { required: false };
   m.queue.isPending = false;
   m.queue.error = null;
+  m.search.data = [
+    { id: 'medicine', productName: 'Fixture lotion', wholePackOnly: false, updatedAt: new Date(0) },
+    { id: 'second', productName: 'Fixture tablets', wholePackOnly: true, updatedAt: new Date(0) },
+  ];
+  m.search.isFetching = false;
+  m.propose.isPending = false;
+  m.queueOptions = undefined;
+  m.access.isPending = false;
+  m.access.isFetching = false;
+  m.access.error = null;
   m.decide.isPending = false;
   m.decide.error = null;
   m.selfApproval.data = { canSelfApprove: false, reviewers: [] };
@@ -83,6 +118,7 @@ beforeEach(() => {
   m.queue.data = [
     {
       id: 'edit',
+      medicineId: 'medicine',
       operation: 'UPDATE_MEDICINE',
       medicine: { productName: 'Fixture lotion' },
       editor: { name: 'Editor' },
@@ -91,28 +127,30 @@ beforeEach(() => {
     },
   ];
 });
-describe('DEV-19 catalogue queue permissions', () => {
+describe('DEV-19 catalog queue permissions', () => {
   it('hides the decision controls from an editor without the review permission and says why', () => {
     m.access.data = { canEdit: true, canDecide: false, ownerPinApproval: false, isOwner: false };
     render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true, retry: false });
     expect(screen.getByRole('heading', { name: 'Fixture lotion' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reject edit' })).toBeNull();
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
-    expect(screen.getByRole('note')).toHaveTextContent('needs the catalogue review permission');
+    expect(screen.getByRole('note')).toHaveTextContent('needs the catalog review permission');
     expect(screen.getByRole('button', { name: 'Submit edit for review' })).toBeVisible();
   });
   it('does not tell the owner to ask the owner when another member reviews', () => {
     m.access.data = { canEdit: true, canDecide: false, ownerPinApproval: false, isOwner: true };
     render(<CatalogueApprovalQueue />);
     const note = screen.getByRole('note');
-    expect(note).toHaveTextContent('Another member holds the catalogue review permission');
+    expect(note).toHaveTextContent('Another member holds the catalog review permission');
     expect(note).not.toHaveTextContent('Ask the owner');
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
   });
   it('lets a reviewer who cannot edit decide without offering the edit form', () => {
     m.access.data = { canEdit: false, canDecide: true, ownerPinApproval: false, isOwner: false };
     render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
     expect(screen.getByRole('button', { name: 'Approve edit' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Reject edit' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
@@ -120,12 +158,63 @@ describe('DEV-19 catalogue queue permissions', () => {
   });
   it('offers no controls until the permissions are known', () => {
     m.access.data = undefined;
-    render(<CatalogueApprovalQueue />);
+    m.access.isPending = true;
+    const view = render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(screen.getByRole('status')).toHaveTextContent('Checking catalog permission');
+    expect(screen.queryByRole('article')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    m.access.isPending = false;
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+  it.each([
+    { canEdit: false, canDecide: false, ownerPinApproval: false, isOwner: false },
+    { canEdit: false, canDecide: true, ownerPinApproval: true, isOwner: true },
+  ])(
+    'requires reviewer or editor access even when ownerPinApproval=$ownerPinApproval',
+    (access) => {
+      m.access.data = access;
+      m.queue.isPending = true;
+      render(<CatalogueApprovalQueue />);
+      expect(m.queueOptions).toMatchObject({ enabled: false });
+      expect(m.selfApprovalOptions).toMatchObject({ enabled: false });
+      expect(screen.getByText(/Your role cannot open the catalog queue/)).toBeVisible();
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('article')).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+    }
+  );
+  it('keeps focus during a background refresh but hides cached edits if access fails', () => {
+    m.access.data = { canEdit: true, canDecide: true, ownerPinApproval: true, isOwner: true };
+    const view = render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
+    expect(screen.getByText('Reviewed lotion')).toBeVisible();
+    const pin = screen.getByLabelText('Solo owner PIN (for self-approval)');
+    pin.focus();
+    m.access.isFetching = true;
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
+    expect(pin).toHaveFocus();
+    m.access.isFetching = false;
+    m.access.error = { message: 'Cannot check catalog permission.' };
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(m.selfApprovalOptions).toMatchObject({ enabled: false });
+    expect(screen.getByRole('alert')).toHaveTextContent('Cannot check catalog permission.');
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(m.access.refetch).toHaveBeenCalledOnce();
+    expect(m.queue.refetch).not.toHaveBeenCalled();
   });
 });
-describe('DEV-766 catalogue approval queue', () => {
+describe('DEV-766 catalog approval queue', () => {
   it('shows the item, editor and proposed changes with a visible pending status', () => {
     render(<CatalogueApprovalQueue />);
     expect(screen.getByRole('heading', { name: 'Fixture lotion' })).toBeVisible();
@@ -139,7 +228,7 @@ describe('DEV-766 catalogue approval queue', () => {
     expect(screen.getByRole('button', { name: 'Submit edit for review' })).toBeDisabled();
     fireEvent.change(
       selectFieldControl(
-        screen.getByLabelText('Catalogue item', {
+        screen.getByLabelText('Catalog item', {
           selector: ':not([data-select-field-native][aria-hidden="true"])',
         })
       ),
@@ -281,7 +370,7 @@ describe('DEV-766 catalogue approval queue', () => {
       'Pending review'
     );
   });
-  it('shows every queued catalogue price in rupees with two decimals, never paisa (DEV-722)', () => {
+  it('shows every queued catalog price in rupees with two decimals, never paisa (DEV-722)', () => {
     m.queue.data = [
       {
         id: 'retail-edit',
@@ -375,22 +464,149 @@ describe('DEV-766 catalogue approval queue', () => {
     expect(m.invalidate).toHaveBeenCalledOnce();
   });
   it('distinguishes loading, empty and permission-denied states', () => {
+    const cached = m.queue.data;
     m.queue.data = [];
     m.queue.isPending = true;
     const view = render(<CatalogueApprovalQueue />);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading catalogue edits');
-    expect(screen.queryByText('No catalogue edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading catalog edits');
+    expect(screen.queryByText('No catalog edits are awaiting review.')).not.toBeInTheDocument();
     m.queue.isPending = false;
     view.rerender(<CatalogueApprovalQueue />);
-    expect(screen.getByText('No catalogue edits are awaiting review.')).toBeVisible();
+    expect(screen.getByText('No catalog edits are awaiting review.')).toBeVisible();
     m.queue.error = {
-      message: 'Catalogue administration permission required.',
+      message: 'Catalog administration permission required.',
     };
+    m.queue.data = cached;
     view.rerender(<CatalogueApprovalQueue />);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Catalogue administration permission required.'
+      'Catalog administration permission required.'
     );
-    expect(screen.queryByText('No catalogue edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No catalog edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(m.queue.refetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Counter pack rule proposals', () => {
+  const submit = () => screen.getByRole('button', { name: 'Submit edit for review' });
+  const picker = (name: string) => selectFieldControl(screen.getByRole('combobox', { name }));
+  const chooseItem = (value: string) =>
+    fireEvent.change(picker('Catalog item'), { target: { value } });
+  const chooseRule = (value: string) =>
+    fireEvent.change(picker('Proposed counter pack rule'), { target: { value } });
+
+  it.each([
+    {
+      medicineId: 'medicine',
+      current: 'Allow loose units when eligible',
+      proposed: 'Whole packs only',
+      wholePackOnly: true,
+    },
+    {
+      medicineId: 'second',
+      current: 'Whole packs only',
+      proposed: 'Allow loose units when eligible',
+      wholePackOnly: false,
+    },
+  ])(
+    'requires an explicit change to $proposed and sends only that rule for review',
+    async ({ medicineId, current, proposed, wholePackOnly }) => {
+      const view = render(<CatalogueApprovalQueue />);
+      chooseItem(medicineId);
+      expect(screen.getByText(`Current counter pack rule: ${current}`)).toBeVisible();
+      expect(picker('Proposed counter pack rule')).toHaveValue('');
+      expect(submit()).toBeDisabled();
+      chooseRule(String(wholePackOnly));
+      fireEvent.click(submit());
+      expect(m.propose.mutate).toHaveBeenCalledExactlyOnceWith({
+        medicineId,
+        changes: { wholePackOnly },
+      });
+      expect(m.decide.mutate).not.toHaveBeenCalled();
+      await act(async () => {
+        await m.onProposed?.();
+      });
+      expect(picker('Catalog item')).toHaveValue('');
+      expect(submit()).toBeDisabled();
+      m.queue.data = [
+        {
+          id: 'rule',
+          operation: 'UPDATE_MEDICINE',
+          medicineId,
+          medicine: { productName: 'Fixture item' },
+          editor: { name: 'Editor' },
+          changes: { wholePackOnly },
+          targets: [],
+        },
+      ];
+      view.rerender(<CatalogueApprovalQueue />);
+      expect(screen.getByText('Counter pack rule')).toBeVisible();
+      expect(screen.getByText(proposed)).toBeVisible();
+      chooseItem(medicineId);
+      expect(picker('Proposed counter pack rule')).toHaveValue('');
+      expect(picker('Proposed counter pack rule')).toBeDisabled();
+      expect(screen.getByText(/pack rule change is already awaiting review/)).toBeVisible();
+    }
+  );
+
+  it('clears both draft fields when the editor changes the item or the search', () => {
+    render(<CatalogueApprovalQueue />);
+    chooseItem('medicine');
+    chooseRule('true');
+    fireEvent.change(screen.getByLabelText('Proposed product name'), {
+      target: { value: 'Different name' },
+    });
+    chooseItem('second');
+    expect(screen.getByLabelText('Proposed product name')).toHaveValue('');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
+    chooseRule('false');
+    fireEvent.change(screen.getByLabelText('Find catalog item to edit'), {
+      target: { value: 'Fixture' },
+    });
+    chooseItem('second');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
+    expect(m.propose.mutate).not.toHaveBeenCalled();
+  });
+
+  it('blocks pending and stale form submissions and refreshes approved items', async () => {
+    const view = render(<CatalogueApprovalQueue />);
+    chooseItem('medicine');
+    chooseRule('true');
+    const button = submit();
+    const form = button.closest('form')!;
+    const blocked = () => {
+      view.rerender(<CatalogueApprovalQueue />);
+      expect(button).toBeDisabled();
+      fireEvent.submit(form);
+      expect(m.propose.mutate).not.toHaveBeenCalled();
+    };
+    m.propose.isPending = true;
+    blocked();
+    m.propose.isPending = false;
+    m.search.isFetching = true;
+    blocked();
+    m.search.isFetching = false;
+    m.decide.isPending = true;
+    blocked();
+    m.decide.isPending = false;
+    await act(async () => {
+      await m.onSuccess?.(
+        { id: 'edit', status: 'APPROVED', staleEdits: 0 },
+        undefined,
+        'UPDATE_MEDICINE'
+      );
+    });
+    expect(m.invalidateSearch).toHaveBeenCalledOnce();
+    m.search.data = m.search.data.map((item) => ({ ...item, updatedAt: new Date(1) }));
+    blocked();
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose the item again');
+    chooseItem('medicine');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
   });
 });
 
@@ -476,7 +692,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     m.selfApproval.data = { canSelfApprove: false, reviewers: [] };
     render(<CatalogueApprovalQueue />);
     expect(screen.getByRole('note')).toHaveTextContent(
-      'Nobody else can approve it yet. Give another member the catalogue review permission'
+      'Nobody else can approve it yet. Give another member the catalog review permission'
     );
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
@@ -519,7 +735,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     m.access.data = { canEdit: true, canDecide: true, ownerPinApproval: true, isOwner: true };
     render(<CatalogueApprovalQueue />);
     expect(screen.getByLabelText('Solo owner PIN (for self-approval)')).toHaveAccessibleDescription(
-      'Nobody holds the catalogue review permission, so you approve as the owner with your own PIN.'
+      'Nobody holds the catalog review permission, so you approve as the owner with your own PIN.'
     );
   });
 
@@ -532,11 +748,11 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
     m.selfApproval.error = {
-      message: 'Approving catalogue edits needs the catalogue review permission.',
+      message: 'Approving catalog edits needs the catalog review permission.',
     };
     view.rerender(<CatalogueApprovalQueue />);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Approving catalogue edits needs the catalogue review permission.'
+      'Approving catalog edits needs the catalog review permission.'
     );
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
   });
@@ -596,7 +812,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     render(<CatalogueApprovalQueue />);
     expect(
       screen.getByText(
-        'Edits stay pending until a catalogue reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.'
+        'Edits stay pending until a catalog reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.'
       )
     ).toBeVisible();
     const code = screen.getByLabelText('Your approval code (for self-approval)');
@@ -621,7 +837,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     expect(
       screen.getByLabelText('Your approval code (for self-approval)')
     ).toHaveAccessibleDescription(
-      'Nobody holds the catalogue review permission, so you approve as the owner with the current 6-digit code from your authenticator app.'
+      'Nobody holds the catalog review permission, so you approve as the owner with the current 6-digit code from your authenticator app.'
     );
   });
 

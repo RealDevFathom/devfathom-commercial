@@ -1,3 +1,4 @@
+import { lateOfflineCash } from './late-offline-cash';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -18,11 +19,18 @@ import {
   manualConfirmerNames,
   movementsByOtherThanOperator,
   PharmacySettlementError,
+  requirePharmacyDayStarted,
   saleTotalMinor,
   type DrawerMovement,
 } from './settlement';
 
-export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, businessDate: Date) {
+export async function readPharmacyClose(
+  db: ScopedDb,
+  scope: LedgerScope,
+  businessDate: Date,
+  now: Date = new Date()
+) {
+  await requirePharmacyDayStarted(db, scope, businessDate, now);
   await lockPharmacyDay(db, scope, businessDate);
   const where = { organizationId: scope.organizationId, branchId: scope.branchId, businessDate };
   const branch = await db.pharmacyBranch.findFirst({
@@ -60,7 +68,16 @@ export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, busine
     }),
     db.pharmacyTender.findMany({
       where,
-      select: { id: true, type: true, amountMinor: true, confirmedById: true },
+      select: {
+        id: true,
+        type: true,
+        amountMinor: true,
+        confirmedById: true,
+        provider: true,
+        providerRef: true,
+        paymentPhoto: { select: { id: true } },
+        approvalCode: true,
+      },
     }),
     // DEV-623: unpaid bills hold their stock whatever their date, so the close
     // warns about every OPEN or HELD bill left in the branch.
@@ -69,6 +86,8 @@ export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, busine
         organizationId: scope.organizationId,
         branchId: scope.branchId,
         status: { in: ['OPEN', 'HELD'] },
+        // A bill with no lines holds no stock (a refused first line leaves one behind).
+        lines: { some: {} },
       },
       select: { status: true },
     }),
@@ -114,6 +133,7 @@ export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, busine
         branch.cashShiftVarianceToleranceMinor ?? 0
       )
     : null;
+  const lateCash = await lateOfflineCash(db, scope, { recordedDay: businessDate });
   const rows = drawers.map((d) => ({
     ...(d.cashShifts && dayShifts
       ? {
@@ -159,6 +179,7 @@ export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, busine
       .digest('hex');
   }
   return {
+    ...(lateCash.length ? { lateOfflineCash: lateCash } : {}),
     branchName: branch.name,
     businessDate,
     drawers: rows,

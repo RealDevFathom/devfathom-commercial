@@ -65,7 +65,16 @@ digest=${checksum_line%% *}
 [[ "$digest" =~ ^[a-f0-9]{64}$ && "$checksum_line" == "$digest  $filename" ]] ||
   fail 'checksum sidecar must contain only the SHA-256 and expected dump basename'
 (cd "$work_dir" && sha256sum --check --status "$filename.sha256") || fail 'SHA-256 mismatch'
-pg_restore --list "$work_dir/$filename" > /dev/null
+# An intact dump/sidecar pair can still belong to another database. Require exactly
+# one matching dbname in the C-locale archive listing before creating anything.
+pg_restore --list "$work_dir/$filename" | awk -v expected="$PGDATABASE" '
+  /^;[[:blank:]]+dbname:/ {
+    fields++
+    sub(/^;[[:blank:]]+dbname:/, "")
+    if ($0 == " " expected) matches++
+  }
+  END { exit !(fields == 1 && matches == 1) }
+' || fail 'cannot verify archive source against PGDATABASE'
 
 # CREATE DATABASE must succeed atomically; an existing target is never eligible.
 createdb --no-password --maintenance-db="$PGDATABASE" --template=template0 -- "$target"

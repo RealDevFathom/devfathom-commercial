@@ -65,7 +65,11 @@ describe('expiry advisor query scope', () => {
     expect(sql.values.filter((value) => value === 'sup_1')).toHaveLength(2);
 
     queryRaw.mockClear();
-    await readExpiryAdvice(db, { organizationId: 'org_scope_1', branchIds: ['branch_scope_1'] }, AT);
+    await readExpiryAdvice(
+      db,
+      { organizationId: 'org_scope_1', branchIds: ['branch_scope_1'] },
+      AT
+    );
     const unfiltered = queryRaw.mock.calls[0]![0] as Prisma.Sql;
     expect(unfiltered.text).not.toContain('dim_');
   });

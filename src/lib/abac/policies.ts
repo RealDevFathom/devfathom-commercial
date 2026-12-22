@@ -18,6 +18,7 @@ export { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 
 export const ALL_ACTIONS = [
+  'camera:playback', // Recorded video only. Live viewing and export are separate.
   'admin:access', // the legacy "is this person an admin" gate
   'hr:access', // HR console: people-ops surfaces
   'team:view', // read the team directory
@@ -74,6 +75,9 @@ export const ALL_ACTIONS = [
   'menu:import', // R-lane WHA-194: OCR menu import — upload, review queue, confirmed catalog import
   'pharmacy:counter',
   'pharmacy:close',
+  // DEV-958: close a cash shift (a count, a variance note, a manager's approval). Separate from
+  // `pharmacy:close`, which closes the day. Branch reach and the counter or manager gate still apply.
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
   // PUR-02: approve and send a purchase order. Separate from raising one, so the
@@ -90,6 +94,8 @@ export const ALL_ACTIONS = [
   'pharmacy:orders', // MKT-03/05: staff acceptance and fulfilment of customer proposals
   // DEV-66: give a counter discount (up to the owner's maximum) without a manager's PIN.
   'pharmacy:discount',
+  // OW1: work at every branch, like the owner. Exact-grant-only; only the owner gives it.
+  'pharmacy:all-branches',
   // H1-01: hospitality capabilities use explicit organization-role grants.
   // Property scope is enforced separately by the consuming procedures.
   'hotel:reservations',
@@ -141,6 +147,7 @@ export const RESOURCE_CONSTRAINTS: Partial<Record<Action, Policy>> = {
 
 export const POLICIES: Record<Action, Policy[]> = {
   // ── Coarse role gates (back the tRPC procedures) ──────────────────────────
+  'camera:playback': [],
   'admin:access': [isAdmin],
   'hr:access': [isHrOrAdmin],
   'finance:manage': [], // Only a persisted grant or the active system Owner can change pharmacy accounts.
@@ -260,6 +267,7 @@ export const POLICIES: Record<Action, Policy[]> = {
   'menu:import': [],
   'pharmacy:counter': [],
   'pharmacy:close': [],
+  'pharmacy:shift-close': [],
   'pharmacy:manage': [],
   // Tenant administrators without an assigned organization role retain the
   // purchasing and Goods-in access they had before pharmacy capabilities became
@@ -293,6 +301,9 @@ export const POLICIES: Record<Action, Policy[]> = {
   // role (the Cashier included) by its exact name; no wildcard and no static policy
   // grants it, so nobody skips the manager's approval unless the owner chose them.
   'pharmacy:discount': [],
+  // OW1: no static policy grants it, not even admin:access. Only the owner's exact grant
+  // (`branch-reach.ts` treats the owner's own identity as all-branches without it).
+  'pharmacy:all-branches': [],
 
   // H1-01: no static agency-role policy grants hospitality capabilities.
   // Explicit capabilities and wildcards use the existing customDecision path.

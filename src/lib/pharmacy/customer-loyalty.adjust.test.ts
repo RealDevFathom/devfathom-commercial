@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./consent-writer', () => ({ lockCustomerConsent: vi.fn(async () => undefined) }));
+vi.mock('@/lib/tenancy/scoped-db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/tenancy/scoped-db')>()),
+  withTenantDb: vi.fn(),
+}));
 
 import { lockCustomerConsent } from './consent-writer';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import {
   adjustLoyaltyPoints,
   listLoyaltyRedemptions,
   loyaltyAdjustmentDay,
   readLoyaltyLiability,
+  readLoyaltyLiabilitySnapshot,
   restoreRefundedLoyaltyPoints,
 } from './customer-loyalty';
 
@@ -630,5 +636,32 @@ describe('DEV-881 adjustment day', () => {
     expect(loyaltyAdjustmentDay(new Date('2026-11-16T18:59:59.999Z')).from).toEqual(
       new Date('2026-11-15T19:00:00.000Z')
     );
+  });
+});
+
+describe('P35 points liability snapshot', () => {
+  it('reads the whole report in its own REPEATABLE READ tenant transaction', async () => {
+    const tx = {
+      $queryRaw: unbound(),
+      pharmacyLoyaltyProgramVersion: { findFirst: vi.fn().mockResolvedValue(null) },
+      pharmacyLoyaltyPointsEntry: {
+        groupBy: vi.fn().mockResolvedValue([]),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+    };
+    vi.mocked(withTenantDb).mockImplementation(async (_organizationId, run) => run(tx as never));
+    await expect(readLoyaltyLiabilitySnapshot('org-a', 'owner-a')).resolves.toEqual({
+      pointValueMinor: 100,
+      points: 0,
+      customers: 0,
+      liabilityMinor: 0,
+      branches: [],
+    });
+    expect(withTenantDb).toHaveBeenCalledWith('org-a', expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+      timeout: 60_000,
+      userId: 'owner-a',
+    });
+    expect(tx.pharmacyLoyaltyPointsEntry.groupBy).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,14 +4,25 @@
  */
 
 const STAGED_LIST_BASE =
-  'These rows come from your old system and are waiting for review. They are not in the medicine catalogue or in stock yet, so they cannot be sold. Next: open a medicine to check its name, quantity and prices against your old records.';
+  'These rows come from your old system and are waiting for review. They are not in the medicine catalog or in stock yet, so they cannot be sold. Next: open a medicine to check its name, quantity and prices against your old records.';
 const STAGED_NEXT_CAN_CREATE =
-  ' When the list looks right, use “Create medicines” below to add them to your catalogue. Stock is not added by this step.';
+  ' When the list looks right, use “Create medicines” below to add them to your catalog. Stock is not added by this step.';
 const STAGED_NEXT_OTHERS =
-  ' Adding them to the catalogue is done by a catalogue editor or reviewer. Ask one of them to do it. Stock is not added by that step.';
+  ' Adding them to the catalog is done by a catalog editor or reviewer. Ask one of them to do it. Stock is not added by that step.';
 
-/** Intro for the staged list; the next step depends on who can create medicines. */
-export function stagedListIntro(canCreate: boolean): string {
+/** Where staff load stock once the medicines exist. */
+export const STAGED_STOCK_STEP = {
+  href: '/pharmacy/inventory/import',
+  label: 'Import opening stock',
+} as const;
+
+/**
+ * Intro for the staged list; the next step depends on who can create medicines. Once the
+ * medicines have been created the list no longer says they are waiting, it says stock is next.
+ */
+export function stagedListIntro(canCreate: boolean, createdCount = 0): string {
+  if (createdCount > 0)
+    return `${createdCount.toLocaleString('en-US')} ${createdCount === 1 ? 'medicine' : 'medicines'} created; stock not added yet.`;
   return STAGED_LIST_BASE + (canCreate ? STAGED_NEXT_CAN_CREATE : STAGED_NEXT_OTHERS);
 }
 

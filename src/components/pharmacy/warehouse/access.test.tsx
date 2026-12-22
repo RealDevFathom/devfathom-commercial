@@ -38,23 +38,22 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const disposal = {
+  id: 'hold',
+  productName: 'Cold medicine',
+  quantityUnits: 10,
+  remainingDisposalUnits: 6,
+  status: 'DISPOSE',
+  binCode: 'FR',
+  batchNumber: '007',
+  reason: 'Excursion',
+};
+
 it('opens only assigned quality work and never reads operational queues for a safety-only reviewer', () => {
   api.sites.mockReturnValue({
     data: [{ id: 'assigned', name: 'Assigned branch', accessMode: 'quality' }],
   });
-  api.quality.mockReturnValue({
-    data: [
-      {
-        id: 'hold',
-        productName: 'Cold medicine',
-        quantityUnits: 2,
-        status: 'DISPOSE',
-        binCode: 'FR',
-        batchNumber: '007',
-        reason: 'Excursion',
-      },
-    ],
-  });
+  api.quality.mockReturnValue({ data: [disposal] });
   render(<WarehouseWorkspace initialBranchId="not-assigned" />);
   expect(api.quality).toHaveBeenCalledWith({ branchId: 'assigned' });
   expect(screen.getByRole('heading', { name: 'Quality review queue' })).toBeVisible();
@@ -83,6 +82,30 @@ it('keeps warehouse workflow navigation for an inventory operator and owner conf
     expect(screen.getByRole('button', { name: label })).toBeVisible();
   }
 });
+
+it.each([6, 0])(
+  'offers inventory operators a witnessed write-off only while units remain (%i of 10)',
+  (remainingDisposalUnits) => {
+    api.sites.mockReturnValue({
+      data: [{ id: 'branch', name: 'Branch', accessMode: 'inventory' }],
+    });
+    api.setup.mockReturnValue({ data: { canReview: false } });
+    api.overview.mockReturnValue({ data: undefined });
+    api.quality.mockReturnValue({ data: [{ ...disposal, remainingDisposalUnits }] });
+    render(<WarehouseWorkspace />);
+    fireEvent.click(screen.getByRole('button', { name: 'Quality' }));
+
+    expect(screen.getByRole('heading', { name: /Cold medicine · 10 units/ })).toBeVisible();
+    const link = screen.queryByRole('link', { name: /witnessed write-off/i });
+    if (remainingDisposalUnits) {
+      expect(link).toHaveAttribute('href', '/pharmacy/inventory?branch=branch');
+      expect(screen.getByText('6 units remaining for witnessed write-off')).toBeVisible();
+    } else {
+      expect(link).not.toBeInTheDocument();
+      expect(screen.getByText('No units remaining for witnessed write-off')).toBeVisible();
+    }
+  }
+);
 
 it.each([true, false])(
   'opens approved holds in the supplier return picker only with return access (%s)',

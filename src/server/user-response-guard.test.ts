@@ -291,7 +291,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
     User: 1,
   },
   'src/lib/pharmacy/counter-line-approval.ts': { RestaurantOperatorCredential: 2, User: 3 },
-  'src/lib/pharmacy/customer-ordering.ts': { User: 1 },
   'src/lib/pharmacy/goods-receipt.ts': { RestaurantOperatorCredential: 1 },
   'src/lib/pharmacy/hosted-receipt-service.ts': { PharmacyHostedReceipt: 1 },
   'src/lib/pharmacy/offline-devices.ts': { PharmacyRegisteredDevice: 4 },
@@ -301,7 +300,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
   'src/lib/pharmacy/refund-authorization.ts': { RestaurantOperatorCredential: 1 },
   'src/lib/pharmacy/sop-adapter.ts': { User: 1 },
   'src/lib/pharmacy/supplier-action-links.ts': { PharmacySupplierActionLink: 2 },
-  'src/lib/pharmacy/voucher-controls.ts': { User: 1 },
   'src/lib/pharmacy/write-off-witness.ts': { RestaurantOperatorCredential: 1, User: 1 },
   'src/lib/platform/auth.ts': { PlatformSession: 3, PlatformUser: 1 },
   'src/lib/platform/commands.ts': {
@@ -320,7 +318,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
     RestaurantRegisteredDevice: 2,
   },
   'src/lib/restaurant/terminal-session.ts': { RestaurantTerminalSession: 6 },
-  'src/lib/restaurant/wallet/enrollment.ts': { WalletEnrollmentAttempt: 2 },
   'src/lib/sso.ts': { OrganizationIdentityConnection: 1, TenantSsoTicket: 1, User: 2 },
   'src/server/routers/email.ts': { MailboxOAuthState: 1 },
   'src/server/routers/invitations.ts': { Invitation: 1 },

@@ -12,6 +12,8 @@ import type { Action } from '@/lib/abac';
 export type ProcedureGateTag =
   /** `requireCapability(action)`: the caller must hold this one action. */
   | { kind: 'capability'; action: Action }
+  /** `requireAnyCapability(actions)`: the caller must hold at least one of these actions. */
+  | { kind: 'any-capability'; actions: readonly Action[] }
   /** `requireDeclaredCapabilities`: every action in `.meta({ capabilities })`, none refuses. */
   | { kind: 'declared' }
   /** `contextualCapabilityProcedure`: actions chosen from the context at run time. */
@@ -33,8 +35,9 @@ type ProcedureLike = {
 
 /**
  * The gate a built procedure enforces at procedure level, as sorted tokens: an action name
- * for each capability it requires, `contextual` for a run-time choice, `signed-in` for the
- * session check alone, and `refused` for a deny-by-default procedure with no annotation.
+ * for each capability it requires, `a OR b` (sorted) for an either-of gate, `contextual` for
+ * a run-time choice, `signed-in` for the session check alone, and `refused` for a
+ * deny-by-default procedure with no annotation.
  * An empty list means the procedure checks nothing before its resolver (a public one).
  */
 export function enforcedProcedureGate(procedure: ProcedureLike): string[] {
@@ -44,6 +47,7 @@ export function enforcedProcedureGate(procedure: ProcedureLike): string[] {
     const tag = (middleware as unknown as Record<symbol, ProcedureGateTag | undefined>)[GATE_TAG];
     if (!tag) continue;
     if (tag.kind === 'capability') tokens.add(tag.action);
+    else if (tag.kind === 'any-capability') tokens.add([...tag.actions].sort().join(' OR '));
     else if (tag.kind === 'declared') {
       const declared = procedure._def.meta?.capabilities ?? [];
       if (declared.length === 0) tokens.add('refused');

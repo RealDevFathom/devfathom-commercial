@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 
 import { BranchAssignmentsConsole } from '@/components/pharmacy/branch-assignments';
 import { OtherBranchAvailabilityConsole } from '@/components/pharmacy/other-branch-availability-setting';
+import { BranchCashMode } from '@/components/pharmacy/branch-cash-mode';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { pharmacyBranchAssignmentsRouter } from '@/server/routers/pharmacy-branch-assignments';
@@ -29,11 +31,7 @@ export default async function PharmacyBranchAssignmentsPage() {
           heading="Branch assignments"
           description="Choose which active members may work at each pharmacy branch."
         />
-        <SectionCard title="This page is not available to you" titleLevel={2}>
-          <p className="text-sm text-text-muted">
-            A workspace administrator assigns cashiers and pharmacists to branches.
-          </p>
-        </SectionCard>
+        <NoAccessCard what="Branch assignments" whoToAsk="a workspace administrator" />
       </div>
     );
   }
@@ -45,6 +43,7 @@ export default async function PharmacyBranchAssignmentsPage() {
         heading="Branch assignments"
         description="Assign an active pharmacy member to a branch, or remove an assignment. Administrators can still open every branch."
       />
+      <BranchCashMode />
       <SectionCard title="Who works at which branch" titleLevel={2}>
         <BranchAssignmentsConsole initial={initial} />
       </SectionCard>

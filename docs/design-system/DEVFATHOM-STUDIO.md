@@ -100,11 +100,16 @@ Do not dim a text token with an opacity modifier (`text-muted-foreground/60`); i
 on both themes. Use a semantic token (`text-success`) instead of a raw palette utility
 (`text-emerald-500`) for state figures.
 
-A tenant brand (`tenantBrandTokens` in `src/lib/tenant-brand.ts`) overrides `--primary` and
-`--accent-brand` inline, in both themes, with whatever colour the organization saved. Those values
-are not contrast-checked. Chrome text that must stay readable for every tenant (the account
-avatar initials and the dashboard eyebrow) uses `text-foreground` / `text-text-muted`, not
-`text-primary` / `text-accent-brand`.
+The workspace shell passes the resolved theme to `tenantBrandTokens` in
+`src/lib/tenant-brand.ts`. A saved primary colour overrides the primary family in light mode.
+Dark mode keeps Studio’s primary, hover and foreground colours so a dark tenant primary cannot
+hide links and actions. The sidebar and accent tokens still take the saved colours in both
+themes. Use `text-foreground` or `text-text-muted` for chrome text that must stay readable for
+every tenant, including avatar initials and dashboard eyebrows.
+
+Use `--input` for field borders and the unchecked switch track at full opacity. In dark mode,
+`--input` and `--border-strong` each reach 3:1 against the card, raised and muted surfaces.
+The strong border distinguishes disabled buttons and hovered controls.
 
 ### Semantic color tokens
 
@@ -318,9 +323,13 @@ Dashboard, so a new owner reaches setup in one click; once it is active, Onboard
 Settings. Each menu is a disclosure button in the same pill grammar, with plain labels and 16px icons, never numeric
 prefixes; a menu holding one destination renders as that destination. The menu holding the
 current page wears the active pill, and the page's own link carries `aria-current`. The bar wraps
-rather than scrolls, menus close on Escape, outside press and navigation, and the mobile drawer
+rather than scrolls, menus close on Escape, outside press and navigation, and the pharmacy mobile drawer
 uses the same menus as its section headings. Exactly one destination is current on every route:
 the longest route an entry claims, including routes an entry adopts (`activePrefixes`).
+
+Restaurant desktop navigation groups admitted destinations under Sell, Stock, Buy, Reports and
+Settings. Settings includes the remaining workspace links. Restaurant and pharmacy desktop links
+preserve workspace scroll. The restaurant mobile drawer keeps its existing groups.
 
 ## 7. Page recipes
 

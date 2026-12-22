@@ -11,6 +11,7 @@ import {
   type LifecycleAction,
   type OrganizationIdentityConnection,
   type OrganizationStatus,
+  type PlatformInvoice,
   type PlatformJob,
   type PrismaClient,
 } from '@/generated/prisma/client';
@@ -21,12 +22,17 @@ import { ActivationPreflightError, PlatformSecurityError } from '@/lib/platform/
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { verifyTotp } from '@/lib/totp';
-import { type ScopedDb, withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { type ScopedDb, withOrganizationDefaults, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { revokeOperatorSessions } from '@/lib/platform/capabilities';
 import type { DemoSeatIdentity } from '@/lib/platform/command-types';
 import { demoApproverEmail } from '@/lib/demo/approval';
 import { demoSharedDeploymentOrigin } from '@/lib/platform/activation-gates';
 import { emailSchema } from '@/lib/email-address';
+import {
+  lockPlatformOrganizationSeat,
+  occupiesSeat,
+  OrganizationSeatLimitError,
+} from '@/lib/organization-seat';
 import { organizationRolePermissionsSchema, replaceRolePermissions } from '@/lib/organization-role';
 import {
   AccessChangeError,
@@ -61,6 +67,7 @@ import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-c
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
 import { hasPlatformApproval } from '@/lib/pharmacy/platform-approval';
 import { pharmacyApprovalUnmetChecks } from '@/lib/platform/pharmacy-approval-queue';
+import { NOTIFICATION_LINK_ENTITY } from '@/lib/notification-link';
 import {
   confirmsUnmetChecks,
   PHARMACY_APPROVAL_NOTE_MAX_LENGTH,
@@ -1252,6 +1259,16 @@ async function bootstrapOrganization(
         userId: admin.id,
       },
     });
+    // Reserve a dormant shop in this transaction under tenant RLS. A retry
+    // must preserve both the database-generated key and any owner activation.
+    await withOrganizationDefaults(db, organization.id, (tenant) =>
+      tenant.pharmacyShop.upsert({
+        where: { organizationId: organization.id },
+        create: { organizationId: organization.id, enabled: false },
+        update: {},
+        select: { organizationId: true },
+      })
+    );
   }
   // §9 Step 6 — instantiate the vertical's role templates from the catalog.
   //
@@ -2121,6 +2138,33 @@ async function runCommand(
               unmetChecks: unmet.map((check) => check.key),
             }),
           },
+        });
+      }
+      // The approval row lock and already-approved check also guard the bell
+      // delivery. Persist it in this transaction so a retry cannot duplicate it
+      // and a rolled-back approval cannot announce that the pharmacy can sell.
+      const recipients = await db.user.findMany({
+        where: {
+          organizationId: input.id,
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          OR: [
+            { role: 'ADMIN' },
+            { organizationRole: { organizationId: input.id, key: 'owner', isSystem: true } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recipients.length > 0) {
+        await db.notification.createMany({
+          data: recipients.map(({ id: userId }) => ({
+            organizationId: input.id,
+            userId,
+            type: 'pharmacy_approved',
+            title: 'Pharmacy approved',
+            message: 'Your pharmacy is approved. You can start selling.',
+            entityType: NOTIFICATION_LINK_ENTITY,
+            entityId: '/pharmacy/counter',
+          })),
         });
       }
       const approval = {
@@ -3262,8 +3306,19 @@ async function runCommand(
         before.organizationId,
         [userId],
         'platform.organization.user',
-        () =>
-          db.user.update({
+        async () => {
+          // The earlier profile read cannot establish whether this member still holds a seat.
+          if (data.status && occupiesSeat(data.status)) {
+            try {
+              await lockPlatformOrganizationSeat(db, before.organizationId, userId);
+            } catch (error) {
+              if (error instanceof OrganizationSeatLimitError) {
+                throw new PlatformSecurityError(error.message, 409);
+              }
+              throw error;
+            }
+          }
+          return db.user.update({
             where: { id: userId },
             data: {
               ...data,
@@ -3272,7 +3327,8 @@ async function runCommand(
                   ? { increment: 1 }
                   : undefined,
             },
-          })
+          });
+        }
       );
       return {
         targetType: 'User',
@@ -3969,11 +4025,19 @@ async function runCommand(
           failureReason: optionalText.optional(),
         })
         .parse(payload);
-      const invoice = await db.platformInvoice.findUnique({
-        where: { id: input.invoiceId },
-        select: { id: true, organizationId: true, total: true },
-      });
+      // Serialize settlement for this invoice before inserting or summing payments.
+      const [invoice] = await db.$queryRaw<
+        Pick<PlatformInvoice, 'id' | 'organizationId' | 'currency' | 'total'>[]
+      >`
+        SELECT id, "organizationId", currency, total
+        FROM platform_invoices
+        WHERE id = ${input.invoiceId}
+        FOR NO KEY UPDATE
+      `;
       if (!invoice) throw new PlatformSecurityError('Invoice not found.', 400);
+      if (input.currency !== invoice.currency) {
+        throw new PlatformSecurityError('Payment currency must match the invoice currency.', 400);
+      }
       const saved = await db.platformPayment.create({
         data: {
           ...input,
@@ -3981,18 +4045,23 @@ async function runCommand(
           paidAt: input.status === 'SUCCEEDED' ? new Date() : null,
         },
       });
-      const paid = await db.platformPayment.aggregate({
-        where: { invoiceId: invoice.id, status: 'SUCCEEDED' },
-        _sum: { amount: true },
-      });
-      const paidAmount = Number(paid._sum.amount ?? 0);
-      await db.platformInvoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: paidAmount >= Number(invoice.total) ? 'PAID' : 'PARTIALLY_PAID',
-          paidAt: paidAmount >= Number(invoice.total) ? new Date() : null,
-        },
-      });
+      if (saved.status === 'SUCCEEDED' && saved.amount.gt(0)) {
+        // Historical payments in another currency cannot contribute to settlement either.
+        const { _sum } = await db.platformPayment.aggregate({
+          where: { invoiceId: invoice.id, currency: invoice.currency, status: 'SUCCEEDED' },
+          _sum: { amount: true },
+        });
+        if (_sum.amount?.gt(0)) {
+          const settledInFull = _sum.amount.gte(invoice.total);
+          await db.platformInvoice.update({
+            where: { id: invoice.id },
+            data: {
+              status: settledInFull ? 'PAID' : 'PARTIALLY_PAID',
+              paidAt: settledInFull ? saved.paidAt : null,
+            },
+          });
+        }
+      }
       return {
         targetType: 'PlatformPayment',
         targetId: saved.id,
@@ -4701,6 +4770,22 @@ async function runCommand(
         typeof input.value === 'object' &&
         !Array.isArray(input.value) &&
         Object.keys(input.value as Record<string, unknown>).length === 0;
+      if (existing?.sensitive && asRecord(existing.value)?.encrypted === '[REDACTED]') {
+        if (!input.sensitive) {
+          throw new PlatformSecurityError('Re-enter this value as a sensitive setting.', 400);
+        }
+        if (
+          emptyObject ||
+          input.value == null ||
+          (typeof input.value === 'string' && ['', '[REDACTED]'].includes(input.value.trim())) ||
+          asRecord(input.value)?.encrypted === '[REDACTED]'
+        ) {
+          throw new PlatformSecurityError(
+            'Re-enter the original value to repair this setting.',
+            400
+          );
+        }
+      }
       const storedValue =
         input.sensitive && existing?.sensitive && emptyObject
           ? existing.value === null

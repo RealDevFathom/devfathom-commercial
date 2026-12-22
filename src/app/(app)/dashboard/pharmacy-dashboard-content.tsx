@@ -19,6 +19,7 @@ import {
 
 import { useEntitlements } from '@/components/entitlements-provider';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -31,8 +32,13 @@ import {
   type PharmacyDashboardPreference,
 } from '@/lib/pharmacy/dashboard';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
+import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
+
+import { dashboardRefresh, OwnerCharts } from './owner-charts';
+import { TradingOverview } from './trading-overview';
+import { reportMoney } from '@/components/dashboard/business-chart';
 
 const definition = new Map(PHARMACY_WIDGET_REGISTRY.map((item) => [item.key, item]));
 type CommandQuery = {
@@ -40,16 +46,19 @@ type CommandQuery = {
     freshness: { asOf: string; source: string };
     permissions: { operational: boolean; financial: boolean };
     metrics: Record<string, number | null>;
+    /** All-branches view: the branches whose stock signals have never been worked out. */
+    signalsNotCalculatedBranchIds?: string[];
+    reorderByBranch?: Array<{ branchId: string; count: number | null }>;
   };
   error: { data?: { code?: string | null } | null } | null;
   isLoading: boolean;
   refetch: () => unknown;
 };
-const formatMetric = (key: string, value: number | null) =>
+const formatMetric = (key: string, value: number | null, currency?: string | null) =>
   value == null
     ? '—'
     : key.toLowerCase().includes('minor')
-      ? `PKR ${(value / 100).toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+      ? reportMoney(value, currency)
       : value.toLocaleString();
 
 /**
@@ -58,13 +67,33 @@ const formatMetric = (key: string, value: number | null) =>
  * owner reads as "nothing to reorder".
  */
 const UNCALCULATED_METRICS = new Set(['openStockSignals', 'recommendedOrders']);
-const metricValue = (key: string, value: number | null) =>
-  value == null && UNCALCULATED_METRICS.has(key) ? 'Not calculated yet' : formatMetric(key, value);
-const metricSub = (key: string, value: number | null, source: string | null | undefined) =>
+const metricValue = (key: string, value: number | null, currency?: string | null) =>
+  value == null && UNCALCULATED_METRICS.has(key)
+    ? 'Not calculated yet'
+    : formatMetric(key, value, currency);
+/**
+ * "286 at Gulberg; Johar Town not calculated yet": the count the evaluator does know, with the
+ * branches still to calculate named, so a partly worked-out view never reads as all-or-nothing.
+ */
+export function partialSignalsNote(
+  value: number,
+  calculated: readonly string[],
+  notCalculated: readonly string[]
+) {
+  return `${value.toLocaleString()} at ${calculated.join(', ')}; ${notCalculated.join(', ')} not calculated yet`;
+}
+const metricSub = (
+  key: string,
+  value: number | null,
+  source: string | null | undefined,
+  partial?: string | null
+) =>
   value != null
-    ? sourceLine(source)
+    ? UNCALCULATED_METRICS.has(key) && partial
+      ? partial
+      : sourceLine(source)
     : UNCALCULATED_METRICS.has(key)
-      ? 'Stock signals have not been worked out for this scope. Refresh them in Inventory.'
+      ? 'Stock signals have not been worked out for these branches yet. Refresh them in Inventory.'
       : 'No data recorded yet';
 
 // Only reached when the metric catalog has not delivered a label for a key.
@@ -79,6 +108,8 @@ function WidgetState({
   contracts,
   branchCount,
   metricsReady,
+  currency,
+  branchNames,
 }: {
   item: (typeof PHARMACY_WIDGET_REGISTRY)[number];
   query: CommandQuery;
@@ -91,6 +122,8 @@ function WidgetState({
   }>;
   branchCount: number;
   metricsReady: boolean;
+  currency?: string | null;
+  branchNames?: ReadonlyMap<string, string>;
 }) {
   // A command query that is still fetching — or disabled while its branches
   // load — has no data and no error yet. That is a loading state, not a
@@ -100,9 +133,13 @@ function WidgetState({
   const pending = query.isLoading || (!query.data && !query.error);
   if (pending || (item.key !== 'branches' && !metricsReady))
     return (
-      <div aria-label={`Loading ${item.label}`} role="status" className="space-y-3">
-        <Skeleton className="h-8 w-32" />
-        <Skeleton className="h-4 w-full" />
+      <div aria-label={`Loading ${item.label}`} role="status" className="grid gap-5 sm:grid-cols-2">
+        {(item.metrics.length ? item.metrics : [item.key]).map((key) => (
+          <div key={key} className="min-h-20 space-y-3">
+            <Skeleton className="h-8 w-32" />
+            <Skeleton className="h-4 w-full" />
+          </div>
+        ))}
       </div>
     );
   if (query.error) {
@@ -136,11 +173,23 @@ function WidgetState({
   if (item.key === 'branches')
     return (
       <Stat
-        label="Branches in scope"
+        label="Your branches"
         value={branchCount}
         sub="Choose a branch above to compare one location with the all-branch view."
       />
     );
+  const missing = query.data?.signalsNotCalculatedBranchIds ?? [];
+  const known = (query.data?.reorderByBranch ?? [])
+    .filter((entry) => entry.count !== null)
+    .map((entry) => branchNames?.get(entry.branchId) ?? 'one branch');
+  const partialFor = (value: number | null) =>
+    value != null && missing.length > 0 && known.length > 0
+      ? partialSignalsNote(
+          value,
+          known,
+          missing.map((id) => branchNames?.get(id) ?? 'one branch')
+        )
+      : null;
   const rows = item.metrics.map((key) => ({
     contract: contracts.find((metric) => metric.key === key),
     value: query.data?.metrics[key] ?? null,
@@ -151,8 +200,8 @@ function WidgetState({
         <Stat
           key={item.metrics[index]}
           label={contract?.label ?? humanizeMetricKey(item.metrics[index]!)}
-          value={metricValue(item.metrics[index]!, value)}
-          sub={metricSub(item.metrics[index]!, value, contract?.source)}
+          value={metricValue(item.metrics[index]!, value, currency)}
+          sub={metricSub(item.metrics[index]!, value, contract?.source, partialFor(value))}
         />
       ))}
     </div>
@@ -189,7 +238,7 @@ function AiAdviceCard({
       shown: true,
     },
     {
-      href: '/pharmacy/reports#expiry-advisor',
+      href: '/pharmacy/reports/operations#expiry-advisor',
       label: 'Expiry advice',
       detail: 'Stock likely to expire before it sells, ranked by value at risk.',
       icon: CalendarClock,
@@ -232,7 +281,9 @@ function AiAdviceCard({
 export function PharmacyDashboardContent({
   role,
   reportAccess,
+  organizationName = 'your pharmacy',
 }: {
+  organizationName?: string;
   role: string | null | undefined;
   /**
    * Whether the member holds `reports:operational`, read server-side by the page. `false` (a
@@ -246,7 +297,7 @@ export function PharmacyDashboardContent({
   const { enabledModules } = useEntitlements();
   if (reportAccess === false) return <PharmacyMemberHome />;
   return isModuleGranted('pharmacy-reports', enabledModules) ? (
-    <OwnerCommandCentre role={role} />
+    <OwnerCommandCentre role={role} organizationName={organizationName} />
   ) : (
     <ReportsNotInPackage role={role} />
   );
@@ -287,7 +338,7 @@ function ReportsNotInPackage({ role }: { role: string | null | undefined }) {
       <PageHeader
         eyebrow="Pharmacy workspace"
         heading="Owner command centre"
-        description="Live operational signals with visible source, freshness and permission boundaries."
+        description="Today’s trading, stock and outstanding work across your pharmacy."
       />
       <SectionCard
         eyebrow="Pharmacy Reports"
@@ -317,11 +368,25 @@ function ReportsNotInPackage({ role }: { role: string | null | undefined }) {
   );
 }
 
-function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
+function OwnerCommandCentre({
+  role,
+  organizationName,
+}: {
+  role: string | null | undefined;
+  organizationName: string;
+}) {
   const { enabledModules, timeZone } = useEntitlements();
   const utils = trpc.useUtils();
-  const branches = trpc.pharmacyReports.branches.useQuery(undefined, { retry: false });
-  const catalog = trpc.pharmacyReports.catalog.useQuery(undefined, { retry: false });
+  const independent = { retry: false, trpc: { context: { independentSection: true } } };
+  const branches = trpc.pharmacyReports.branches.useQuery({ dashboard: true }, independent);
+  const ownerScreen =
+    branches.data &&
+    'owner' in branches.data &&
+    (branches.data.owner || ('administrator' in branches.data && branches.data.administrator));
+  const catalog = trpc.pharmacyReports.catalog.useQuery(
+    undefined,
+    ownerScreen ? dashboardRefresh : independent
+  );
   const preferences = trpc.pharmacyReports.getPreferences.useQuery(undefined, { retry: false });
   const update = trpc.pharmacyReports.updatePreferences.useMutation();
   const [branchId, setBranchId] = useState('');
@@ -336,11 +401,21 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
     selected.map((branch) => branch.businessDayEndsAtHistory)
   );
   const today = pharmacyBusinessDay({ timeZone, dayEnd });
-  const input = { ...(branchId ? { branchId } : {}), from: today, to: today };
-  const command = trpc.pharmacyReports.commandCentre.useQuery(input, {
-    enabled: Boolean(branches.data?.branches.length),
-    retry: false,
-  }) as unknown as CommandQuery;
+  const input = {
+    dashboard: true as const,
+    ...(branchId ? { branchId } : {}),
+    from: today,
+    to: today,
+  };
+  const command = currentFinanceQuery(
+    trpc.pharmacyReports.commandCentre.useQuery(input, {
+      trpc: { context: { independentSection: true } },
+      ...(ownerScreen ? dashboardRefresh : {}),
+      ...financeQueryOptions,
+      enabled: Boolean(branches.data?.branches.length),
+      retry: false,
+    })
+  ) as unknown as CommandQuery;
   // DEV-95: a refused branch read is an access boundary, not an outage. Say so
   // plainly and offer no Retry that can only be refused again.
   const branchesDenied = ['FORBIDDEN', 'UNAUTHORIZED'].includes(branches.error?.data?.code ?? '');
@@ -383,56 +458,170 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
     setEditing(false);
   };
 
+  const editor =
+    editing && canEdit ? (
+      <SectionCard
+        eyebrow="Edit mode"
+        title="Widget layout"
+        titleLevel={2}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const next = pharmacyDashboardDefault(role);
+                draftRef.current = next;
+                setDraft(next);
+              }}
+            >
+              <RotateCcw aria-hidden />
+              Restore role default
+            </Button>
+            <Button disabled={update.isPending} onClick={() => void save()}>
+              <Save aria-hidden />
+              {update.isPending ? 'Saving…' : 'Save dashboard'}
+            </Button>
+          </>
+        }
+      >
+        <ul className="divide-y divide-border-subtle">
+          {draft.widgets.map((widget, index) => (
+            <li key={widget.key} className="flex flex-wrap items-center gap-2 py-3">
+              <span className="me-auto text-sm font-medium">
+                {definition.get(widget.key)?.label}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => patchWidget(index, { visible: !widget.visible })}
+              >
+                {widget.visible ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+                {widget.visible ? 'Hide' : 'Show'}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  patchWidget(index, { span: widget.span === 'wide' ? 'compact' : 'wide' })
+                }
+              >
+                {widget.span === 'wide' ? 'Wide' : 'Compact'}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={`Move ${definition.get(widget.key)?.label} up`}
+                disabled={index === 0}
+                onClick={() => move(index, -1)}
+              >
+                <ArrowUp aria-hidden />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={`Move ${definition.get(widget.key)?.label} down`}
+                disabled={index === draft.widgets.length - 1}
+                onClick={() => move(index, 1)}
+              >
+                <ArrowDown aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {update.error ? (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            Dashboard settings were not saved.
+          </p>
+        ) : null}
+      </SectionCard>
+    ) : null;
+  if (ownerScreen && branches.data?.branches.length && !branches.error) {
+    if (!catalog.data)
+      return (
+        <SectionCard title="Today’s pharmacy dashboard">
+          {catalog.error ? (
+            <Button variant="outline" onClick={() => void catalog.refetch()}>
+              Retry dashboard
+            </Button>
+          ) : (
+            <Skeleton aria-label="Loading dashboard" className="h-56" />
+          )}
+        </SectionCard>
+      );
+    return (
+      <>
+        <OwnerCharts
+          organizationName={organizationName}
+          branches={branches.data.branches}
+          branchId={branchId}
+          pick={setBranchId}
+          today={today}
+          timeZone={timeZone}
+          command={command}
+          catalog={catalog.data}
+          layout={layout}
+          edit={canEdit && !editing ? begin : undefined}
+          editor={editor}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="Pharmacy workspace"
         heading="Owner command centre"
-        description="Live operational signals with visible source, freshness and permission boundaries."
+        description="Today’s trading, stock and outstanding work across your pharmacy."
+        className="mb-0 gap-3 pb-4"
         actions={
-          canEdit ? (
-            <Button variant="outline" onClick={begin}>
-              <Pencil aria-hidden />
-              Edit dashboard
-            </Button>
-          ) : null
+          <>
+            <label className="flex min-w-0 items-center gap-2">
+              <span className="eyebrow">Branch</span>
+              <StudioSelect
+                aria-label="Dashboard branch"
+                value={branchId}
+                onChange={(event) => setBranchId(event.target.value)}
+                disabled={branches.isLoading || Boolean(branches.error)}
+                className="h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">All available</option>
+                {branches.data?.branches.map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </label>
+            {canEdit && (
+              <Button variant="outline" size="touch" onClick={begin}>
+                <Pencil aria-hidden />
+                Edit dashboard
+              </Button>
+            )}
+          </>
         }
       />
-      <SectionCard
-        eyebrow="Scope"
-        title="Today at a glance"
-        titleLevel={2}
-        actions={command.data ? <StatusPill status="Current" tone="success" /> : null}
-      >
-        <label className="block max-w-sm space-y-1.5">
-          <span className="eyebrow">Branch</span>
-          <StudioSelect
-            aria-label="Dashboard branch"
-            value={branchId}
-            onChange={(event) => setBranchId(event.target.value)}
-            disabled={branches.isLoading || Boolean(branches.error)}
-            className="h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <option value="">All available</option>
-            {branches.data?.branches.map((branch) => (
-              <option key={branch.id} value={branch.id}>
-                {branch.name}
-              </option>
-            ))}
-          </StudioSelect>
-        </label>
-        <p className="mt-3 font-mono text-xs text-text-muted">
-          {command.data
-            ? `As of ${new Date(command.data.freshness.asOf).toLocaleString()} · ${command.data.freshness.source}`
-            : branchesDenied
-              ? 'Branch reports are outside your access.'
-              : branches.error
-                ? 'Branches could not be loaded.'
-                : branches.data?.branches.length === 0
-                  ? 'Waiting for a reportable branch.'
-                  : 'Loading today’s figures…'}
-        </p>
-      </SectionCard>
+      <p className="font-mono text-xs text-text-muted">
+        {command.data
+          ? `As of ${formatWorkspaceDateTime(command.data.freshness.asOf, timeZone)} · ${command.data.freshness.source}`
+          : branchesDenied
+            ? 'Branch reports are outside your access.'
+            : branches.error
+              ? 'Branches could not be loaded.'
+              : branches.data?.branches.length === 0
+                ? 'Waiting for a reportable branch.'
+                : 'Loading today’s figures…'}
+      </p>
+
+      {branches.data?.branches.length && catalog.data && !branches.error ? (
+        <TradingOverview
+          branchId={branchId || undefined}
+          branches={selected.length}
+          financial={catalog.data.permissions.financial}
+          currency={catalog.data.currency}
+        />
+      ) : null}
       {catalog.data && !branchesDenied ? (
         <AiAdviceCard
           owner={catalog.data.permissions.owner}
@@ -440,82 +629,7 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
           growth={role === 'ADMIN' && isModuleGranted('pharmacy-crm', enabledModules)}
         />
       ) : null}
-      {editing && canEdit ? (
-        <SectionCard
-          eyebrow="Edit mode"
-          title="Widget layout"
-          titleLevel={2}
-          actions={
-            <>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  const next = pharmacyDashboardDefault(role);
-                  draftRef.current = next;
-                  setDraft(next);
-                }}
-              >
-                <RotateCcw aria-hidden />
-                Restore role default
-              </Button>
-              <Button disabled={update.isPending} onClick={() => void save()}>
-                <Save aria-hidden />
-                {update.isPending ? 'Saving…' : 'Save dashboard'}
-              </Button>
-            </>
-          }
-        >
-          <ul className="divide-y divide-border-subtle">
-            {draft.widgets.map((widget, index) => (
-              <li key={widget.key} className="flex flex-wrap items-center gap-2 py-3">
-                <span className="mr-auto text-sm font-medium">
-                  {definition.get(widget.key)?.label}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => patchWidget(index, { visible: !widget.visible })}
-                >
-                  {widget.visible ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-                  {widget.visible ? 'Hide' : 'Show'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    patchWidget(index, { span: widget.span === 'wide' ? 'compact' : 'wide' })
-                  }
-                >
-                  {widget.span === 'wide' ? 'Wide' : 'Compact'}
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="outline"
-                  aria-label={`Move ${definition.get(widget.key)?.label} up`}
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                >
-                  <ArrowUp aria-hidden />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="outline"
-                  aria-label={`Move ${definition.get(widget.key)?.label} down`}
-                  disabled={index === draft.widgets.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  <ArrowDown aria-hidden />
-                </Button>
-              </li>
-            ))}
-          </ul>
-          {update.error ? (
-            <p role="alert" className="mt-3 text-sm text-destructive">
-              Dashboard settings were not saved.
-            </p>
-          ) : null}
-        </SectionCard>
-      ) : null}
+      {editor}
       {branchesDenied ? (
         <SectionCard title="Command centre restricted">
           <div role="status" className="space-y-3">
@@ -541,7 +655,7 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
         </SectionCard>
       ) : !branches.data ? (
         <SectionCard title="Loading command centre">
-          <div role="status" aria-label="Loading command centre" className="space-y-3">
+          <div role="status" aria-label="Loading command centre" className="min-h-56 space-y-3">
             <Skeleton className="h-8 w-40" />
             <Skeleton className="h-4 w-full" />
           </div>
@@ -549,13 +663,32 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
       ) : branches.data.branches.length === 0 ? (
         <SectionCard title="No reportable branches">
           <p className="text-sm text-text-body">
-            Activate a pharmacy branch before using the command centre.
+            {'unassigned' in branches.data && branches.data.unassigned
+              ? 'You are not assigned to a branch yet. Ask the owner to add you.'
+              : 'Activate a pharmacy branch before using the command centre.'}
           </p>
         </SectionCard>
       ) : (
         <div data-testid="pharmacy-dashboard-grid" className="grid min-w-0 gap-5 lg:grid-cols-2">
+          {command.data?.permissions.financial === false && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-2 text-sm text-text-muted lg:col-span-2"
+            >
+              <StatusPill status="Restricted" tone="neutral" />
+              <span>Financial reports</span>
+              <span>Financial reports access is required to see monetary figures.</span>
+            </div>
+          )}
           {layout.widgets
-            .filter((item) => item.visible)
+            .filter(
+              (item) =>
+                item.visible &&
+                !(
+                  definition.get(item.key)?.permission === 'reports:financial' &&
+                  command.data?.permissions.financial === false
+                )
+            )
             .map((preference) => {
               const item = definition.get(preference.key)!;
               return (
@@ -574,7 +707,12 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
                         ?.drillThrough ? (
                         <Link
                           aria-label={`Open report: ${item.label}`}
-                          className="text-sm font-medium text-text-strong underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className={buttonVariants({
+                            variant: 'link',
+                            size: 'touch',
+                            className:
+                              'text-sm font-medium text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          })}
                           href={
                             catalog.data.metrics.find((metric) => metric.key === item.metrics[0])!
                               .drillThrough!
@@ -591,6 +729,10 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
                       query={command}
                       contracts={catalog.data?.metrics ?? []}
                       branchCount={branches.data?.branches.length ?? 0}
+                      currency={catalog.data?.currency}
+                      branchNames={
+                        new Map((branches.data?.branches ?? []).map((b) => [b.id, b.name]))
+                      }
                       metricsReady={Boolean(catalog.data) || Boolean(catalog.error)}
                     />
                     {item.key === 'stock' && procurement ? (

@@ -39,7 +39,13 @@ function earningFixture(
     },
     pharmacyCustomer: { findFirst: vi.fn().mockResolvedValue({ patientId: 'patient-a' }) },
     patientConsent: {
-      findFirst: vi.fn().mockResolvedValue({ granted: options.granted ?? true, revokedAt: null }),
+      findMany: vi.fn().mockResolvedValue([
+        {
+          granted: options.granted ?? true,
+          revokedAt: null,
+          recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ]),
     },
   };
 }
@@ -55,11 +61,41 @@ const customerLock = () => ({
 });
 
 describe('CRM-L01 pharmacy loyalty', () => {
+  it('#2397 refuses a stale Khata link under the bill lock without replacing the customer', async () => {
+    const db = {
+      ...earningFixture(),
+      pharmacySale: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'sale-a', customerId: 'other', tenders: [] }),
+        update: vi.fn(),
+      },
+      pharmacyCustomer: { upsert: vi.fn() },
+    };
+    await expect(
+      linkCustomerToSale(db as never, scope, {
+        saleId: 'sale-a',
+        patientId: 'patient-a',
+        displayName: 'Ayesha',
+        onlyIfUnlinked: true,
+      })
+    ).rejects.toEqual(new PharmacyLoyaltyError('SALE_ALREADY_LINKED'));
+    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      db.pharmacySale.findFirst.mock.invocationCallOrder[0]!
+    );
+    expect(db.pharmacyCustomer.upsert).not.toHaveBeenCalled();
+    expect(db.pharmacySale.update).not.toHaveBeenCalled();
+  });
+
   it('links a retail customer only with current purpose-specific LOYALTY consent', async () => {
     const update = vi.fn();
     const db = {
       patientConsent: {
-        findFirst: vi.fn().mockResolvedValue({ granted: false, revokedAt: new Date() }),
+        findMany: vi.fn().mockResolvedValue([
+          {
+            granted: false,
+            revokedAt: new Date(),
+            recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+          },
+        ]),
       },
       pharmacySale: { findFirst: vi.fn(), update },
       pharmacyCustomer: { upsert: vi.fn() },
@@ -71,10 +107,11 @@ describe('CRM-L01 pharmacy loyalty', () => {
         displayName: 'Retail name',
       })
     ).rejects.toEqual(new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED'));
-    expect(db.patientConsent.findFirst).toHaveBeenCalledWith(
+    expect(db.patientConsent.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ purpose: 'LOYALTY', organizationId: 'org-a' }),
-        orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
+        orderBy: [{ channel: 'asc' }, { version: 'desc' }, { id: 'asc' }],
+        distinct: ['channel'],
       })
     );
     expect(update).not.toHaveBeenCalled();
@@ -173,7 +210,7 @@ describe('CRM-L01 pharmacy loyalty', () => {
         pharmacySale: saleWith([{ type: 'CASH', amountMinor: 10_000 }]),
       };
       await expect(accrueSalePoints(db as never, scope, 'sale-a')).resolves.toBeNull();
-      expect(db.patientConsent.findFirst).toHaveBeenCalledWith(
+      expect(db.patientConsent.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { organizationId: 'org-a', patientId: 'patient-a', purpose: 'LOYALTY' },
         })

@@ -19,6 +19,7 @@ vi.mock('@/server/audit', () => ({
 import { annotateAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const NOW = new Date('2026-11-17T10:00:00.000Z');
@@ -38,6 +39,7 @@ type Access = {
 function fixture({ rules, overrides = [], role = 'EMPLOYEE', assigned }: Access) {
   const member = {
     status: 'ACTIVE',
+    role,
     organizationId: 'org-a',
     organizationRole: { permissions: rules },
     permissionOverrides: overrides,
@@ -70,7 +72,7 @@ function fixture({ rules, overrides = [], role = 'EMPLOYEE', assigned }: Access)
     },
   };
   const db = {
-    user: { findUnique: vi.fn(async () => member) },
+    user: withReachUser({ findUnique: vi.fn(async () => member) }),
     pharmacyBranch: {
       findMany: vi.fn(async () => [{ id: 'branch-a' }]),
       findFirst: vi.fn(async () => ({ id: 'branch-a' })),
@@ -173,6 +175,13 @@ describe('DEV-884 linkRestockRecoveries authorization', () => {
     },
     { label: 'assignment only to another branch', rules: [COUNTER], assigned: ['branch-b'] },
     { label: 'no branch assignment', rules: [COUNTER], assigned: [] },
+    // OW3: role ADMIN alone no longer reaches an unassigned branch.
+    {
+      label: 'a mere administrator without branch assignments',
+      rules: [OWNER],
+      role: 'ADMIN',
+      assigned: [],
+    },
     {
       label: 'a solo owner with an explicit DENY',
       rules: [OWNER],
@@ -210,10 +219,17 @@ describe('DEV-884 linkRestockRecoveries authorization', () => {
   const allowed: Array<Access & { label: string }> = [
     { label: 'an assigned counter member', rules: [COUNTER], assigned: ['branch-a'] },
     { label: 'an assigned owner', rules: [OWNER], role: 'ADMIN', assigned: ['branch-a'] },
+    // OW3: an owner is an ADMIN with a live `*` grant (a `pharmacy:*` ADMIN is not one).
     {
       label: 'a solo owner without branch assignments',
-      rules: [OWNER],
+      rules: [{ capability: '*', effect: 'ALLOW' }],
       role: 'ADMIN',
+      assigned: [],
+    },
+    {
+      label: 'a holder of the all-branches grant without branch assignments',
+      rules: [COUNTER],
+      overrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }],
       assigned: [],
     },
   ];

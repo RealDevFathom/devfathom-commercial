@@ -221,11 +221,13 @@ export const gapPharmacyHotelQueryData: Record<string, unknown> = {
   'pharmacyOrdering.catalog': [
     {
       medicineId: 'fixture-otc-medicine',
+      presentationId: 'fixture-otc-presentation',
       packLevelId: 'fixture-otc-pack',
       productName: 'Example vitamin tablets',
       brandName: 'Example vitamins',
       presentation: 'Tablet',
       packLabel: 'Bottle of 30',
+      unitsPerPack: 30,
       availablePacks: 20,
       unitPriceMinor: 45000,
     },

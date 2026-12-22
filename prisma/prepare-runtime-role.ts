@@ -19,18 +19,31 @@ export type OpenExtensionAdmin = () => Promise<RuntimeRoleClient>;
 
 const SIMILARITY_FUNCTION = 'public.similarity_op(text,text)';
 const SIMILARITY_GRANT = `GRANT EXECUTE ON FUNCTION ${SIMILARITY_FUNCTION} TO ${ROLE_NAME}`;
-// prepare-extensions.ts revokes PUBLIC EXECUTE as the extension owner, so a migration role that is
-// neither that owner nor a superuser holds no privilege on similarity_op and cannot grant it.
-// The extension administrator grants it as the owner instead, exactly as the revoke was made.
+// Resolve an actual extension member for both the migration and owner connections.
+// A function with the expected name and signature alone is insufficient.
+const SIMILARITY_MEMBER = `
+    FROM pg_catalog.pg_proc AS fn
+    JOIN pg_catalog.pg_depend AS dep
+      ON dep.classid = 'pg_catalog.pg_proc'::regclass AND dep.objid = fn.oid
+     AND dep.refclassid = 'pg_catalog.pg_extension'::regclass AND dep.deptype = 'e'
+    JOIN pg_catalog.pg_extension AS ext ON ext.oid = dep.refobjid
+   WHERE ext.extname = 'pg_trgm' AND fn.prokind = 'f'
+     AND fn.oid = pg_catalog.to_regprocedure('${SIMILARITY_FUNCTION}')`;
+const MISSING_MEMBER = `Expected ${SIMILARITY_FUNCTION} to be a member of pg_trgm.`;
+
+// If the migrator lacks grant authority, the configured administrator can
+// grant as the function owner, mirroring prepare-extensions.sql.
 export const OWNER_SIMILARITY_GRANT = `DO $similarity_grant$
 DECLARE
   owner_name name;
   configured_role_is_superuser boolean;
 BEGIN
-  SELECT pg_catalog.pg_get_userbyid(procedure.proowner)
-    INTO STRICT owner_name
-    FROM pg_catalog.pg_proc AS procedure
-   WHERE procedure.oid = '${SIMILARITY_FUNCTION}'::regprocedure;
+  SELECT pg_catalog.pg_get_userbyid(fn.proowner)
+    INTO owner_name
+    ${SIMILARITY_MEMBER};
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '${MISSING_MEMBER}';
+  END IF;
   SELECT role.rolsuper
     INTO STRICT configured_role_is_superuser
     FROM pg_catalog.pg_roles AS role
@@ -67,11 +80,33 @@ function hasRequiredPosture(role: RoleAttributes | undefined): role is RoleAttri
   );
 }
 
-async function canExecuteSimilarity(client: RuntimeRoleClient): Promise<boolean> {
-  const result = await client.query<{ allowed: boolean }>(
-    `SELECT has_function_privilege('${ROLE_NAME}', '${SIMILARITY_FUNCTION}', 'EXECUTE') AS allowed`
-  );
-  return result.rows[0]?.allowed === true;
+type SimilarityAccess = {
+  schema_usage: boolean;
+  executable: boolean;
+  nonpublic_execute: boolean;
+};
+
+async function similarityAccess(client: RuntimeRoleClient) {
+  // Effective EXECUTE alone can come entirely from PUBLIC. Check direct and
+  // inherited grants separately, just as the read-only pg_trgm report does.
+  const result = await client.query<SimilarityAccess>(`
+    SELECT pg_catalog.has_schema_privilege('${ROLE_NAME}', fn.pronamespace, 'USAGE') AS schema_usage,
+           pg_catalog.has_function_privilege('${ROLE_NAME}', fn.oid, 'EXECUTE') AS executable,
+           EXISTS (
+             SELECT FROM pg_catalog.aclexplode(
+               coalesce(fn.proacl, pg_catalog.acldefault('f', fn.proowner))
+             ) AS acl
+             WHERE acl.privilege_type = 'EXECUTE'
+               AND CASE WHEN acl.grantee <> 0
+                        THEN pg_catalog.pg_has_role('${ROLE_NAME}', acl.grantee, 'USAGE')
+                        ELSE false END
+           ) AS nonpublic_execute
+    ${SIMILARITY_MEMBER}`);
+  const access = result.rows[0];
+  if (!access) throw new Error(MISSING_MEMBER);
+  if (access.schema_usage !== true)
+    throw new Error(`${ROLE_NAME} lacks USAGE on schema public for ${SIMILARITY_FUNCTION}.`);
+  return access;
 }
 
 async function grantSimilarity(
@@ -79,14 +114,18 @@ async function grantSimilarity(
   openExtensionAdmin: OpenExtensionAdmin | undefined,
   logger: Logger
 ): Promise<void> {
+  await similarityAccess(client);
   try {
     await client.query(SIMILARITY_GRANT);
-    logger.log('medicine search similarity operator: granted');
-    return;
   } catch (error) {
     if (!isPermissionDenied(error)) throw error;
   }
-  if (openExtensionAdmin) {
+
+  // A non-owner's GRANT can warn or fail even when an earlier grant still
+  // covers the runtime role. Only open the administrator if access is missing.
+  let access = await similarityAccess(client);
+  let usedOwner = false;
+  if (openExtensionAdmin && (!access.executable || !access.nonpublic_execute)) {
     const admin = await openExtensionAdmin();
     await admin.query('BEGIN');
     try {
@@ -96,15 +135,23 @@ async function grantSimilarity(
       await admin.query('ROLLBACK');
       throw error;
     }
-    logger.log('medicine search similarity operator: granted (as extension owner)');
+    usedOwner = true;
+    access = await similarityAccess(client);
   }
-  if (!(await canExecuteSimilarity(client)))
+  if (access.executable !== true || access.nonpublic_execute !== true) {
+    const reason =
+      access.executable === true
+        ? `${ROLE_NAME} relies on PUBLIC EXECUTE for ${SIMILARITY_FUNCTION}.`
+        : `${ROLE_NAME} cannot execute ${SIMILARITY_FUNCTION}.`;
     throw new Error(
-      `${ROLE_NAME} cannot execute ${SIMILARITY_FUNCTION}, and DATABASE_URL may not grant it. ` +
-        'Set EXTENSION_ADMIN_DATABASE_URL, or rerun prisma/prepare-extensions.ts now that the role exists.'
+      reason +
+        ' Set EXTENSION_ADMIN_DATABASE_URL, or rerun prisma/prepare-extensions.ts now that the role exists.'
     );
-  if (!openExtensionAdmin)
-    logger.log('medicine search similarity operator: skipped (already executable)');
+  }
+  logger.log(
+    'medicine search similarity operator: verified non-PUBLIC access' +
+      (usedOwner ? ' after owner fallback' : '')
+  );
 }
 
 async function readRole(client: RuntimeRoleClient): Promise<RoleAttributes | undefined> {

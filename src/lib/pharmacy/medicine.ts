@@ -5,9 +5,10 @@ export class PharmacyMedicineError extends Error {
       | 'INVALID_PRICE'
       | 'NOT_SALEABLE'
       | 'NOT_FOUND'
-      | 'CROSS_TENANT_REFERENCE'
+      | 'CROSS_TENANT_REFERENCE',
+    message: string = reason
   ) {
-    super(reason);
+    super(message);
   }
 }
 
@@ -122,21 +123,7 @@ export function deriveLooseUnitPrice(input: {
   canonicalUnitsInPack: number;
   roundingIncrementMinor: number;
 }): { unitPriceMinor: number; proRataCeilingMinor: number } {
-  const { printedMrpMinor, canonicalUnitsInPack, roundingIncrementMinor } = input;
-  if (
-    !Number.isSafeInteger(printedMrpMinor) ||
-    printedMrpMinor < 0 ||
-    !Number.isSafeInteger(canonicalUnitsInPack) ||
-    canonicalUnitsInPack <= 0 ||
-    !Number.isSafeInteger(roundingIncrementMinor) ||
-    roundingIncrementMinor <= 0
-  ) {
-    throw new PharmacyMedicineError('INVALID_PRICE');
-  }
-  const proRataCeilingMinor = Math.floor(printedMrpMinor / canonicalUnitsInPack);
-  const unitPriceMinor =
-    Math.floor(proRataCeilingMinor / roundingIncrementMinor) * roundingIncrementMinor;
-  return { unitPriceMinor, proRataCeilingMinor };
+  return priceFromLot({ ...input, canonicalUnitsPerSaleUnit: 1 });
 }
 
 /**
@@ -174,17 +161,16 @@ export function priceFromLot(input: {
   canonicalUnitsInPack: number;
   canonicalUnitsPerSaleUnit: number;
   roundingIncrementMinor?: number;
+  saleUnitLabel?: string;
 }): { unitPriceMinor: number; proRataCeilingMinor: number } {
   const roundingIncrementMinor = input.roundingIncrementMinor ?? 1;
-  // Reuse the loose-price validation, then calculate the pro-rata amount for
-  // this sale unit directly. Multiplying an already-floored loose price loses
-  // the pack's remainder (for example, 1000 / 3 * 3 used to charge 999).
-  deriveLooseUnitPrice({
-    printedMrpMinor: input.printedMrpMinor,
-    canonicalUnitsInPack: input.canonicalUnitsInPack,
-    roundingIncrementMinor,
-  });
   if (
+    !Number.isSafeInteger(input.printedMrpMinor) ||
+    input.printedMrpMinor < 0 ||
+    !Number.isSafeInteger(input.canonicalUnitsInPack) ||
+    input.canonicalUnitsInPack <= 0 ||
+    !Number.isSafeInteger(roundingIncrementMinor) ||
+    roundingIncrementMinor <= 0 ||
     !Number.isSafeInteger(input.canonicalUnitsPerSaleUnit) ||
     input.canonicalUnitsPerSaleUnit <= 0 ||
     input.canonicalUnitsPerSaleUnit > input.canonicalUnitsInPack
@@ -192,20 +178,26 @@ export function priceFromLot(input: {
     throw new PharmacyMedicineError('INVALID_PRICE');
   }
 
-  const proRataCeilingMinor = Number(
+  const ceiling =
     (BigInt(input.printedMrpMinor) * BigInt(input.canonicalUnitsPerSaleUnit)) /
-      BigInt(input.canonicalUnitsInPack)
-  );
+    BigInt(input.canonicalUnitsInPack);
   // A sealed pack carries its printed MRP exactly. Partial sale units remain
   // rounded down to the configured increment and therefore never exceed their
   // pro-rata share.
+  const increment = BigInt(roundingIncrementMinor);
   const unitPriceMinor =
     input.canonicalUnitsPerSaleUnit === input.canonicalUnitsInPack
       ? input.printedMrpMinor
-      : Math.floor(proRataCeilingMinor / roundingIncrementMinor) * roundingIncrementMinor;
+      : Number(ceiling - (ceiling % increment));
+  if (unitPriceMinor === 0) {
+    throw new PharmacyMedicineError(
+      'INVALID_PRICE',
+      `The price for one ${input.saleUnitLabel ?? 'sale unit'} would be zero. Check the printed MRP and rounding increment.`
+    );
+  }
   return {
     unitPriceMinor,
-    proRataCeilingMinor,
+    proRataCeilingMinor: Number(ceiling),
   };
 }
 

@@ -55,13 +55,18 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:counter'],
     allows: [
       {
+        id: 'dashboard-counter-work',
+        text: 'With access to the dashboard, see open drawers or shifts and unresolved card payments at their branches',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
+      },
+      {
         id: 'search-patients-open-patients',
         text: "Search patients and open a patient's masked prescription panel from the counter, at every branch",
         sites: { 'src/server/routers/pharmacy-prescriptions.ts': 1 },
       },
       {
         id: 'view-khata-accounts-statements',
-        text: "View khata accounts and statements, sign customers up for khata, record repayments and charge sales to khata at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off))",
+        text: "Use khata inside a bill only: sign a customer up for khata, charge the sale to their khata and record a repayment at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off)). The Khata screen itself is for the owner",
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
@@ -121,7 +126,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'settle-card-reviews',
-        text: 'With Manage their branches, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'With Manage their branches, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off). Recording a refund also requires Read finance accounts, Manage finance accounts and accounts administration access.',
         sites: {},
       },
     ],
@@ -134,8 +139,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'work-customer-order-queue',
-        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, assign delivery runners, record delivery cash, and send customers a sign-in link',
-        sites: { 'src/server/routers/pharmacy-ordering.ts': 2 },
+        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, close uncollected orders at an assigned branch, assign eligible delivery runners, record delivery cash, and send customers a sign-in link',
+        sites: {
+          'src/server/routers/pharmacy-ordering.ts': 2,
+          'src/lib/pharmacy/customer-ordering.ts': 1,
+        },
       },
       {
         id: 'create-pause-cancel-repeatrefill',
@@ -232,8 +240,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:dispense'],
     allows: [
       {
+        id: 'dashboard-sign-reviews',
+        text: 'With access to the dashboard, see how many sale lines are waiting for signed pharmacist review at their branches',
+        sites: { 'src/server/pharmacy-dashboard-approvals.ts': 1 },
+      },
+      {
         id: 'check-query-refuse-sign',
-        text: 'Check, query, refuse and sign prescription lines in the pharmacist queue at their branch, and record substitution evidence',
+        text: 'Check, query, refuse and sign prescription lines in the pharmacist queue at their branch, and record substitution evidence (overriding a refusal also needs Controlled medicines and safety)',
         sites: {
           'src/server/routers/pharmacy-dispensing.ts': 1,
           'src/lib/pharmacy/rx-review-self-sign.ts': 1,
@@ -246,8 +259,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'record-fills-noncontrolled-prescriptions',
-        text: 'Record fills of non-controlled prescriptions and log refill reminders',
-        sites: { 'src/server/routers/pharmacy-prescriptions.ts': 2 },
+        text: 'Log refill reminders for prescription fills',
+        sites: { 'src/server/routers/pharmacy-prescriptions.ts': 1 },
       },
       {
         id: 'search-counter-patients-open',
@@ -356,7 +369,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-branch',
         text: 'See brand margins at their branch: discount suggestions and higher-margin brand ranking',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'redeem-customers-loyalty-points',
@@ -455,13 +471,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'review-catalogue',
-    label: 'Approve medicine catalogue changes',
+    label: 'Approve medicine catalog changes',
     homeRole: 'pharmacist',
     actions: ['pharmacy:catalogue-review'],
     allows: [
       {
         id: 'approve-reject-others-catalogue',
-        text: "Approve or reject others' catalogue edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
+        text: "Approve or reject others' catalog edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -476,21 +492,34 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'create-approved-imported-medicines',
-        text: 'Create the medicines from an imported file once its request is approved, and see how far it has got',
+        text: "Create the medicines from an imported file once its request is approved, and see how far it has got (when the file's reorder levels apply at a branch, only the owner or a person assigned to that branch can run it)",
         sites: {},
       },
     ],
   },
   {
     key: 'close-the-day',
-    label: 'Close the day for every branch',
+    label: 'Close the day at assigned branches',
     homeRole: 'pharmacist',
     actions: ['pharmacy:close'],
     allows: [
       {
         id: 'review-reconciliation-close-day',
-        text: 'Review the reconciliation and close the day at every branch, with or without a branch assignment',
+        text: 'Review the reconciliation and close the day at the branches you are assigned to. Only the owner, or someone the owner gave all-branches access, can close at every branch',
         sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+      },
+    ],
+  },
+  {
+    key: 'close-cash-shift',
+    label: 'Close a cash shift',
+    homeRole: 'cashier',
+    actions: ['pharmacy:shift-close'],
+    allows: [
+      {
+        id: 'close-a-shift-with-count',
+        text: "At a branch that closes cash every shift, count the cash and close a shift (their own, or anyone's at their branches with Manage their branches). Closing the whole day is Close the day. Where the count is over or short by more than the owner's limit, another manager or owner must approve with their PIN",
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
     ],
   },
@@ -500,6 +529,16 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'manager',
     actions: ['pharmacy:manage'],
     allows: [
+      {
+        id: 'payment-photo-manage',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
+      {
+        id: 'read-branch-licence-evidence',
+        text: 'Read the licence evidence file for a branch they are assigned to',
+        sites: { 'src/lib/uploads/registry.ts': 1 },
+      },
       {
         id: 'run-cash-drawers-branches',
         text: "Run the cash drawers at their branches: open a till with a float, pay cash in or out, close a drawer with a count and hand a till to another cashier; adjust loyalty points with their authenticator code (or PIN, if the owner turned the authenticator off) within the owner's limit, enrol customers and issue or revoke loyalty cards",
@@ -552,7 +591,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-highermargin',
         text: 'See brand margins and higher-margin brand suggestions at their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'create-view-switch-off',
@@ -594,12 +636,12 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'settle-cardmachine-payments-under',
-        text: 'With Take payment, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'With Take payment, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off). Recording a refund also requires Read finance accounts, Manage finance accounts and accounts administration access.',
         sites: { 'src/lib/pharmacy/card-terminal/review-approvers.ts': 2 },
       },
       {
         id: 'workspace-administrator-finance-access',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at (every branch for the owner or someone given work at every branch): approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: { 'src/server/routers/pharmacy-ap-invoices.ts': 1 },
       },
       {
@@ -619,7 +661,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'reject-undo-credit-set-offs',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
       },
       {
@@ -635,6 +677,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'manager',
     actions: ['pharmacy:procurement-approve'],
     allows: [
+      {
+        id: 'dashboard-purchase-approvals',
+        text: 'With access to the dashboard and purchasing console, see submitted orders they can approve, subject to the independent approver rule',
+        sites: { 'src/server/pharmacy-dashboard-approvals.ts': 1 },
+      },
       {
         id: 'approve-reject-purchase-orders',
         text: 'Approve or reject purchase orders someone else raised, send approved orders and set reorder thresholds at their branches, even without Order and receive stock',
@@ -725,14 +772,35 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:procurement'],
     allows: [
       {
+        id: 'dashboard-register-dispatches',
+        text: 'With financial report access, a pharmacy owner can see supplier returns awaiting a register entry on the dashboard',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
+      },
+      {
+        id: 'dashboard-supplier-proposals',
+        text: 'With dashboard access, see and decide pending supplier submissions in branches they can reach',
+        sites: {
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+          'src/app/(app)/dashboard/approvals/[queue]/page.tsx': 1,
+        },
+      },
+      {
         id: 'link-suppliers-branch-issue',
         text: 'Link suppliers to a branch, issue supplier response links, record supplier replies, and accept or reject supplier proposals at their branches',
         sites: { 'src/server/routers/pharmacy-supplier-links.ts': 1 },
       },
       {
+        id: 'upload-supplier-document',
+        text: "Upload a supplier document at the purchase order's branch with a valid supplier response link",
+        sites: { 'src/app/api/pharmacy/supplier-documents/upload/route.ts': 1 },
+      },
+      {
         id: 'see-highermargin-brand-suggestions',
         text: 'See higher-margin brand suggestions, with cost and margin, for their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 1,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'import-supplier-price-lists',
@@ -823,18 +891,26 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:inventory'],
     allows: [
       {
+        id: 'dashboard-inventory-work',
+        text: 'With access to the dashboard, see low-stock and expiry alerts and count variances they can co-authorize at their branches',
+        sites: {
+          'src/server/routers/pharmacy-reports.ts': 1,
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+        },
+      },
+      {
         id: 'set-reorder-levels-when',
         text: 'Set reorder levels when medicines are requested from an imported file',
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
         id: 'run-stock-branches-locations',
-        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'), write-offs, releasing quarantine, transfers, supplier claims, shelf labels and expiry markdowns",
-        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'; a count never adds units to a recalled batch), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold, and stock of a recalled batch only with Controlled medicines and safety), transfers, supplier claims, shelf labels and expiry markdowns",
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
       },
       {
         id: 'workspace-administrator-reach-stock',
-        text: 'As a workspace administrator, reach stock at every branch, with each access logged',
+        text: 'As the owner or someone given work at every branch, reach stock at every branch, with each access logged',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -880,7 +956,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'quarantine-expiring-stock',
         text: 'Quarantine near-expiry and expired stock at their branches',
-        sites: {},
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
         id: 'solo-owner-approve-own',
@@ -896,9 +972,22 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['finance:read'],
     allows: [
       {
+        id: 'payment-photo-finance',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
+      {
         id: 'view-accounts',
-        text: 'With the required administrator, branch and report access, view supplier invoices, payments and reversals, the general journal, bank statements and financial statements.',
-        sites: {},
+        text: 'Open licensed Pharmacy Finance and read supplier invoices, payments, reversals, journals and bank statements at your admitted branches. See stock value in Inventory with stock access. Financial statements and journal evidence also require report access.',
+        sites: {
+          'src/server/routers/pharmacy-access.ts': 2,
+          'src/app/(app)/pharmacy/accounts/journal-evidence-export/page.tsx': 1,
+        },
+      },
+      {
+        id: 'finance-reader-branch-scope',
+        text: 'With report access, Finance employees see their assigned branches in the daily work pack.',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
       },
     ],
   },
@@ -910,7 +999,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'manage-transactions',
-        text: 'With See accounts and the required administrator access, record invoices and payments, manage journals and bank reconciliation, close periods and publish tax profiles. Reversing a supplier invoice, payment or approved credit set-off also requires management access and the approver’s authenticator code (or PIN, if the owner turned the authenticator off).',
+        text: 'With See accounts, record invoices and payment drafts, post journals, reconcile bank entries and close periods at admitted branches. Another person posts outflows unless an administrator verifies their own approval or the recorder’s domestic expense or petty cash fits their daily branch allowance. Foreign-currency outflows and payments taking a payee above the daily limit need administrator approval. Only administrators may change the limit or allowance, publish tax profiles or reopen a period. Support sessions cannot post outflow drafts or change either amount. Supplier reversals keep their separate management and approval checks.',
         sites: {},
       },
     ],
@@ -922,40 +1011,50 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['reports:financial'],
     allows: [
       {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use operational reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
+        id: 'dashboard-trading-and-balances',
+        text: 'See dashboard trading amounts, posted stock value and money owed at branches they may report on. Supplier balances also need finance access',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 2 },
+      },
+      {
         id: 'workspace-administrator-use-operational',
-        text: 'As a workspace administrator with Use operational reports: view growth, marketing, branch comparison, anomaly and expiry-advice reports, and also change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
+        text: 'With Use operational reports, view growth, marketing, branch comparison, anomalies and expiry advice for admitted branches. Administrators can also manage seasonal windows, propose expiry returns, refresh and acknowledge anomalies, acknowledge pack-authentication flags and set the daily digest',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
       },
       {
         id: 'workspace-administrator-run-orderplanning',
-        text: 'As a workspace administrator: run order-planning scenarios and see anomaly and expiry items in the daily work pack, also through the assistant; read supplier-credit follow-up through the assistant',
+        text: 'With report access, see financial sections of the daily work pack at admitted branches. Administrators can also run order-planning scenarios and read supplier-credit follow-up through the assistant',
         sites: {
-          'src/server/routers/pharmacy-reports.ts': 2,
+          'src/server/routers/pharmacy-reports.ts': 1,
           'src/lib/ai/tools/pharmacy-reports.ts': 1,
         },
       },
       {
         id: 'see-sales-margin-cash',
-        text: 'See sales, margin, cash, refund, payables, receivables and khata figures in the Reports centre and the assistant',
+        text: 'See sales, margins, cash, refunds, payables, receivables and khata figures in the Reports centre and the assistant. Employees with financial report access are limited to assigned branches.',
         sites: {
-          'src/server/routers/pharmacy-reports.ts': 1,
+          'src/server/routers/pharmacy-reports.ts': 2,
           'src/lib/pharmacy/reports.ts': 8,
-          'src/lib/ai/tools/pharmacy-reports.ts': 2,
+          'src/lib/ai/tools/pharmacy-reports.ts': 3,
         },
       },
       {
         id: 'workspace-administrator-use-operational-2',
-        text: 'As a workspace administrator with Use operational reports: view the accounts reports (cash-flow forecast, stock valuation, margins, leakage). Reading financial statements also requires finance access through a grant or as the workspace owner',
+        text: 'With Use operational reports, read cash-flow forecasts, valuations, margins and leakage for admitted branches. Financial statements also require See accounts or existing owner access',
         sites: { 'src/server/routers/pharmacy-finance.ts': 2 },
       },
       {
         id: 'workspace-administrator-use-operational-3',
-        text: 'As a workspace administrator with Use operational reports: look up accounting journal entries when you also have finance access through a grant or as the workspace owner',
+        text: 'With Use operational reports, look up journal entries at admitted branches with See accounts or existing owner access',
         sites: { 'src/lib/pharmacy/accounts/journal-entry-lookup.ts': 1 },
       },
       {
         id: 'workspace-administrator-use-operational-4',
-        text: 'As a workspace administrator with Use operational reports: view the fiscal exceptions register',
+        text: 'With Use operational reports, view the fiscal exceptions register at admitted branches',
         sites: { 'src/lib/pharmacy/accounts/fiscal-exceptions.reader.ts': 1 },
       },
       {
@@ -980,8 +1079,16 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'see-stock-cost-value',
-        text: "See stock cost and value at risk on the expiry board and the inventory page's near-expiry summary",
-        sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
+        text: 'See stock costs and value at risk on the expiry board and in licensed Inventory. With the required branch, Finance and operational report access, open the linked Finance valuation',
+        sites: {
+          'src/server/routers/pharmacy-inventory.ts': 1,
+          'src/lib/pharmacy/finance-access.ts': 1,
+        },
+      },
+      {
+        id: 'view-demand-estimates',
+        text: 'See estimated value and margin in demand reports for branches they already have permission to manage',
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
         id: 'view-customer-khata-accounts',
@@ -1010,12 +1117,12 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'delivery-distance-profitability',
-        text: 'As a workspace administrator with Use operational reports: see delivered-order profitability by delivery distance',
+        text: 'With Use operational reports, see delivered-order profitability by distance at admitted branches',
         sites: {},
       },
       {
         id: 'admin-view-repeat-lostsales-packflags',
-        text: 'As a workspace administrator with Use operational reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for every branch',
+        text: 'With Use operational reports, view repeat purchasing and lost-sales recovery at admitted branches. Only administrators can view pack-authentication flags',
         sites: {},
       },
     ],
@@ -1027,13 +1134,18 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['reports:operational'],
     allows: [
       {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use financial reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
         id: 'run-seasonal-calendar-demandspike',
-        text: 'Run the seasonal calendar, demand-spike and staffing reports for every branch; as a workspace administrator with Use financial reports, also view growth, marketing, branch comparison, anomaly and expiry-advice reports and change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
+        text: 'Run the seasonal calendar, demand-spike and staffing reports. With Use financial reports, read growth, marketing, branch comparison, anomalies and expiry advice for admitted branches. Administrators with both permissions can also manage seasonal windows, propose expiry returns, refresh and acknowledge anomalies, acknowledge pack-authentication flags and set the daily digest.',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
       },
       {
         id: 'open-reports-centre-replenishment',
-        text: 'Open the Reports centre, replenishment report, daily work pack and supplier list for every branch, and save their dashboard layout',
+        text: 'Open the Reports centre, replenishment report, daily work pack and supplier list, and save your dashboard layout. Employees with financial report or account access see their assigned branches in these branch reports',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
       },
       {
@@ -1043,22 +1155,25 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'ask-assistant-about-report',
-        text: 'Ask the assistant about report figures and daily work packs for any branch',
-        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 2 },
+        text: 'Ask the assistant about report figures, daily work packs and the owner question or cash-close check for any branch',
+        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 4 },
       },
       {
         id: 'workspace-administrator-use-financial',
-        text: 'As a workspace administrator with Use financial reports: view the accounts reports (cash-flow forecast, stock valuation, margins, leakage). Reading financial statements also requires finance access through a grant or as the workspace owner',
-        sites: { 'src/server/routers/pharmacy-finance.ts': 2 },
+        text: 'With Use financial reports, read cash-flow forecasts, valuations, margins and leakage for admitted branches. Financial statements also require See accounts or existing owner access',
+        sites: {
+          'src/server/routers/pharmacy-finance.ts': 2,
+          'src/lib/pharmacy/finance-access.ts': 1,
+        },
       },
       {
         id: 'workspace-administrator-use-financial-2',
-        text: 'As a workspace administrator with Use financial reports: look up accounting journal entries when you also have finance access through a grant or as the workspace owner',
+        text: 'With Use financial reports, look up journal entries at admitted branches with See accounts or existing owner access',
         sites: { 'src/lib/pharmacy/accounts/journal-entry-lookup.ts': 1 },
       },
       {
         id: 'workspace-administrator-use-financial-3',
-        text: 'As a workspace administrator with Use financial reports: view the fiscal exceptions register',
+        text: 'With Use financial reports, view the fiscal exceptions register at admitted branches',
         sites: { 'src/lib/pharmacy/accounts/fiscal-exceptions.reader.ts': 1 },
       },
       {
@@ -1078,12 +1193,12 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'delivery-distance-profitability',
-        text: 'As a workspace administrator with Use financial reports: see delivered-order profitability by delivery distance',
+        text: 'With Use financial reports, see delivered-order profitability by distance at admitted branches',
         sites: {},
       },
       {
         id: 'admin-view-repeat-lostsales-packflags',
-        text: 'As a workspace administrator with Use financial reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for every branch',
+        text: 'With Use financial reports, view repeat purchasing and lost-sales recovery at admitted branches. Only administrators can view pack-authentication flags',
         sites: {},
       },
     ],
@@ -1094,6 +1209,14 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'owner',
     actions: ['pharmacy:safety'],
     allows: [
+      {
+        id: 'dashboard-register-incidents',
+        text: 'With dashboard access, see and approve open register discrepancies in their assigned branches',
+        sites: {
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+          'src/app/(app)/dashboard/approvals/[queue]/page.tsx': 1,
+        },
+      },
       {
         id: 'view-controlled-medicines-register',
         text: "View the controlled medicines register and export inspection packs for their branches, and correct entries with another pharmacist's authenticator code (or PIN, if the owner turned the authenticator off); for the whole pharmacy, approve register incidents, place legal holds, extend record keeping and install the procedures library",
@@ -1116,17 +1239,35 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'manage-recalls-whole-pharmacy',
-        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        text: 'Manage recalls, see recall contact lists, block batches and quarantine stock. You acknowledge a recall and quarantine stock at the branches you are assigned to. You raise, confirm, dismiss, reverse or close a recall, or block a batch, only when you work at every branch it reaches (the owner and anyone the owner gave all-branches access work at every branch). Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
+        id: 'quarantine-expiring-stock-their-branches',
+        text: 'Quarantine near-expiry and expired stock at their branches from the expiry or inventory board, as a safety hold that only the safety permission releases',
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
+        id: 'release-safety-quarantine-their-branches',
+        text: 'Release stock that pharmacy safety held in quarantine, at their branches, with a reason',
+        sites: {
+          'src/server/routers/pharmacy-inventory.ts': 1,
+          'src/app/(app)/pharmacy/inventory/page.tsx': 1,
+        },
+      },
+      {
         id: 'trace-recall-their-branches',
-        text: "Trace a recall's stock and units sold at their branches; a workspace administrator with Manage stock sees every branch",
+        text: "Trace a recall's stock and units sold at their branches; the owner, or someone given work at every branch, with Manage stock sees every branch",
         sites: {},
       },
       {
         id: 'open-substitution-workspace-review',
         text: 'Open the substitution workspace to review substitutions',
+        sites: { 'src/server/routers/pharmacy-dispensing.ts': 1 },
+      },
+      {
+        id: 'override-refused-prescription-line',
+        text: "With Dispense prescriptions, override another pharmacist's refusal of a prescription line at their branch, with a reason, so it can be sold again (never by anyone who opened, rang up or completed a refused bill of that line, or refused it, since its last override)",
         sites: { 'src/server/routers/pharmacy-dispensing.ts': 1 },
       },
       {
@@ -1153,13 +1294,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'suggest-catalogue-edits',
-    label: 'Suggest medicine catalogue changes',
+    label: 'Suggest medicine catalog changes',
     homeRole: 'owner',
     actions: ['pharmacy:catalogue-edit'],
     allows: [
       {
         id: 'only-workspace-administrator-add',
-        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalogue changes for review',
+        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalog changes for review',
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -1169,17 +1310,48 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'owner-approve-no-reviewer',
-        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalogue changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalog changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
+      },
+    ],
+  },
+  {
+    key: 'watch-recordings',
+    label: 'Watch camera recordings',
+    homeRole: 'owner',
+    actions: ['camera:playback'],
+    allows: [
+      {
+        id: 'watch-recording',
+        text: 'Watch recordings for audit entries and receipts they can open at their branches. Each viewing is logged.',
+        sites: { 'src/lib/cameras/recording-playback.ts': 1 },
+      },
+    ],
+  },
+  {
+    key: 'all-branches',
+    label: 'All branches',
+    homeRole: 'owner',
+    actions: ['pharmacy:all-branches'],
+    allows: [
+      {
+        id: 'work-at-every-branch',
+        text: 'Can work at every branch, like the owner. Only the owner can give or remove this.',
+        sites: { 'src/lib/pharmacy/branch-reach.ts': 1 },
       },
     ],
   },
 ];
 
+/** The one line that says what a workspace administrator has beyond the ticks. */
+export const PHARMACY_ADMINISTRATOR_ADDS =
+  'A workspace administrator does not need these ticks: they also work at every branch, close and reopen the day, reset staff PINs and change workspace settings.';
+
 export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   Record<string, Readonly<Record<string, NonGrantingSite>>>
 > = {
   'finance:read': {
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/app/api/v1/clients/[id]/route.ts': {
       count: 1,
       reason: 'API bearer-token scope, granted separately from a person’s pharmacy role',
@@ -1222,6 +1394,12 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       reason: 'comment describing the finance check',
     },
   },
+  'pharmacy:shift-close': {
+    'src/server/routers/pharmacy-access.ts': {
+      count: 2,
+      reason: 'comment and the list the counter reads to turn Close shift off',
+    },
+  },
   'pharmacy:counter': {
     'src/server/routers/pharmacy-access.ts': { count: 3, reason: 'comment and the menu list' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
@@ -1248,6 +1426,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   },
   'pharmacy:orders': {
     'src/server/routers/pharmacy-purchasing.ts': { count: 1, reason: 'comment' },
+    'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/lib/pharmacy/procurement-access.ts': { count: 1, reason: 'comment' },
   },
   'sop:complete': {
@@ -1361,9 +1540,9 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
         'DEV-961: the registry of approver rights the shared approval path accepts and the forced authenticator set-up asks about (a comment and the list); grants nothing',
     },
     'src/lib/pharmacy/refund-authorization.ts': {
-      count: 1,
+      count: 2,
       reason:
-        'DEV-961: names the approver right this approval already checks, for the shared approval path (approverRight); grants nothing',
+        'DEV-961: the shared approval path and its setup-status variant name the same approver right already checked by the refund flow; grants nothing',
     },
     'src/server/routers/pharmacy-supplier-compliance.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
@@ -1441,6 +1620,10 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/server/routers/pharmacy-inventory.ts': { count: 7, reason: 'comments' },
     'src/lib/pharmacy/staff-home.ts': { count: 1, reason: 'home-page link' },
+    'src/lib/pharmacy/imported-stock.ts': {
+      count: 1,
+      reason: 'page guard for the imported stock reference read',
+    },
     'src/app/(app)/pharmacy/inventory/labels/page.tsx': {
       count: 1,
       reason: 'page guard; the procedures behind the page check separately',
@@ -1464,10 +1647,14 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/lib/ai/tools/pharmacy-reports.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/report-labels.ts': { count: 2, reason: 'labels' },
     'src/lib/pharmacy/dashboard.ts': {
-      count: 3,
+      count: 4,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
-    'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },
+    'src/lib/pharmacy/advice-access.ts': {
+      count: 1,
+      reason: 'comment describing the shared check',
+    },
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/lib/pharmacy/reports.ts': { count: 1, reason: 'type declaration' },
     'src/app/(app)/pharmacy/accounts/account-code-reference/page.tsx': {
       count: 1,
@@ -1506,10 +1693,14 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/lib/pharmacy/landing.ts': { count: 2, reason: 'comment and landing page' },
     'src/lib/pharmacy/report-labels.ts': { count: 2, reason: 'labels' },
     'src/lib/pharmacy/dashboard.ts': {
-      count: 8,
+      count: 7,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
-    'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },
+    'src/lib/pharmacy/advice-access.ts': {
+      count: 1,
+      reason: 'comment describing the shared check',
+    },
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/lib/pharmacy/reports.ts': { count: 1, reason: 'type declaration' },
     'src/app/(app)/dashboard/pharmacist-home.tsx': {
       count: 3,
@@ -1518,10 +1709,6 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/app/(app)/dashboard/page.tsx': {
       count: 2,
       reason: 'home-screen choice; the data comes from checked procedures',
-    },
-    'src/app/(app)/pharmacy/reports/page.tsx': {
-      count: 1,
-      reason: 'page guard; the procedures behind the page check separately',
     },
     'src/app/(app)/pharmacy/accounts/account-code-reference/page.tsx': {
       count: 1,

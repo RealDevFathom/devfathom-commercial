@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, act, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  queryProposals: vi.fn(),
   proposals: {
     data: [] as
       | Array<{ id: string; payload: unknown; targetMedicine: null; catalogueMatch?: unknown }>
@@ -23,7 +24,11 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   approvalMode: { data: { required: true } as undefined | { required: boolean } },
-  queueAccess: { data: undefined as undefined | { canDecide: boolean; ownerPinApproval: boolean } },
+  queueAccess: {
+    data: undefined as undefined | { canDecide: boolean; ownerPinApproval: boolean },
+    error: null as { message: string } | null,
+    refetch: vi.fn(),
+  },
   selfApproval: {
     data: undefined as undefined | { canSelfApprove: boolean; reviewers: string[] },
   },
@@ -42,7 +47,7 @@ vi.mock('@/lib/trpc', () => ({
     }),
     pharmacyMedicine: {
       referenceCandidates: { useQuery: () => mocks.candidates },
-      referenceConnectorProposals: { useQuery: () => mocks.proposals },
+      referenceConnectorProposals: { useQuery: mocks.queryProposals },
       catalogueQueueAccess: { useQuery: () => mocks.queueAccess },
       catalogueSelfApproval: {
         useQuery: (_input: undefined, options: { enabled: boolean }) =>
@@ -79,13 +84,15 @@ beforeEach(() => {
   mocks.proposals.data = [];
   mocks.proposals.isPending = false;
   mocks.proposals.error = null;
+  mocks.queryProposals.mockReturnValue(mocks.proposals);
   mocks.candidates.data = [];
   mocks.confirmError = null;
   mocks.runNow.mockReset();
   mocks.confirm.mockReset();
   mocks.review.mockReset();
   mocks.publish.mockReset();
-  mocks.queueAccess.data = undefined;
+  mocks.queueAccess.data = { canDecide: true, ownerPinApproval: false };
+  mocks.queueAccess.error = null;
   mocks.selfApproval.data = undefined;
 });
 afterEach(cleanup);
@@ -94,6 +101,60 @@ const proposal = {
   payload: { values: { productName: 'Synthetic OTC', strength: '500 mg' } },
   targetMedicine: null,
 };
+
+function expectProposalsUnavailable() {
+  expect(mocks.queryProposals).toHaveBeenLastCalledWith(undefined, {
+    enabled: false,
+    retry: false,
+  });
+  const panel = within(screen.getByRole('region', { name: 'Connector proposals' }));
+  expect(panel.queryByText('Synthetic OTC')).toBeNull();
+  expect(panel.queryByRole('button', { name: 'Confirm reference proposal' })).toBeNull();
+  expect(panel.queryByRole('button', { name: 'Retry proposals' })).toBeNull();
+  expect(panel.queryByText(/Loading reference proposals|No reference proposals/)).toBeNull();
+  return panel;
+}
+
+it('waits for access before reading connector proposals, even with cached rows', () => {
+  mocks.queueAccess.data = undefined;
+  mocks.proposals.data = [proposal];
+  const view = render(<MedicineReferenceWorkbench health={[]} />);
+  const panel = expectProposalsUnavailable();
+  expect(panel.getByRole('status')).toHaveTextContent('Checking access to connector proposals');
+
+  mocks.queueAccess.data = { canDecide: true, ownerPinApproval: false };
+  view.rerender(<MedicineReferenceWorkbench health={[]} />);
+  expect(mocks.queryProposals).toHaveBeenLastCalledWith(undefined, { enabled: true, retry: false });
+  expect(screen.getByRole('button', { name: 'Confirm reference proposal' })).toBeEnabled();
+});
+
+it.each([
+  { canDecide: false, ownerPinApproval: false },
+  { canDecide: true, ownerPinApproval: true },
+])('hides cached proposals without a review grant (owner PIN $ownerPinApproval)', (access) => {
+  mocks.proposals.data = [proposal];
+  const view = render(<MedicineReferenceWorkbench health={[]} />);
+  expect(screen.getByRole('heading', { name: 'Synthetic OTC' })).toBeVisible();
+  mocks.queueAccess.data = access;
+  view.rerender(<MedicineReferenceWorkbench health={[]} />);
+  const panel = expectProposalsUnavailable();
+  expect(panel.getByRole('note')).toHaveTextContent(
+    'needs the “Approve medicine catalog changes” permission granted to your role by name'
+  );
+  if (access.ownerPinApproval) expect(screen.getByLabelText(SOLO_PIN)).toBeVisible();
+});
+
+it('retries only the failed access check even with a cached grant and proposal', () => {
+  mocks.queueAccess.error = { message: 'Access check unavailable' };
+  mocks.proposals.data = [proposal];
+  mocks.proposals.error = { message: 'Earlier proposal error' };
+  render(<MedicineReferenceWorkbench health={[]} />);
+  const panel = expectProposalsUnavailable();
+  expect(panel.getByRole('alert')).toHaveTextContent('Could not check your permission');
+  fireEvent.click(panel.getByRole('button', { name: 'Retry access check' }));
+  expect(mocks.queueAccess.refetch).toHaveBeenCalledOnce();
+  expect(mocks.proposals.refetch).not.toHaveBeenCalled();
+});
 
 it('confirms the exact proposed draft and refreshes its review queue without publishing it', async () => {
   mocks.proposals.data = [proposal];
@@ -109,7 +170,7 @@ it('confirms the exact proposed draft and refreshes its review queue without pub
   expect(mocks.invalidateProposals).toHaveBeenCalledOnce();
   expect(mocks.invalidateCandidates).toHaveBeenCalledOnce();
 });
-it('shows the catalogue medicine a DRAP row would update next to the proposal (DEV-683)', () => {
+it('shows the catalog medicine a DRAP row would update next to the proposal (DEV-683)', () => {
   mocks.proposals.data = [
     {
       id: 'proposal-drap',
@@ -135,7 +196,7 @@ it('shows the catalogue medicine a DRAP row would update next to the proposal (D
   ];
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByText(/updates an existing medicine/)).toBeVisible();
-  const match = screen.getByRole('region', { name: 'Catalogue medicine this updates' });
+  const match = screen.getByRole('region', { name: 'Catalog medicine this updates' });
   expect(within(match).getByText('Tablet')).toBeVisible();
   expect(within(match).getByText('500 mg')).toBeVisible();
   expect(within(match).getByText(/never lower it/)).toBeVisible();
@@ -184,15 +245,19 @@ it('announces permission errors and offers a query retry', () => {
   expect(mocks.confirm).not.toHaveBeenCalled();
 });
 it('explains a missing catalogue-review grant instead of a generic denial', () => {
+  mocks.proposals.data = [proposal];
   mocks.proposals.error = {
     message: 'You do not have permission for this action.',
     data: { code: 'FORBIDDEN' },
   };
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByRole('alert')).toHaveTextContent(
-    'needs the pharmacy:catalogue-review permission granted to your role by name'
+    'needs the “Approve medicine catalog changes” permission granted to your role by name'
   );
+  expect(screen.getByRole('alert')).not.toHaveTextContent('pharmacy:catalogue-review');
   expect(screen.getByRole('alert')).toHaveTextContent('pharmacy:* do not include it');
+  expect(screen.queryByText('Synthetic OTC')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Confirm reference proposal' })).toBeNull();
 });
 it('preserves the proposal and announces a failed confirmation', () => {
   mocks.proposals.data = [proposal];
@@ -541,7 +606,7 @@ it('shows the PIN box, with its reason, only when the owner may approve alone (D
   mocks.selfApproval.data = { canSelfApprove: false, reviewers: [] };
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByLabelText(SOLO_PIN)).toHaveAccessibleDescription(
-    'Nobody holds the catalogue review permission, so you approve as the owner with your own PIN.'
+    'Nobody holds the catalog review permission, so you approve as the owner with your own PIN.'
   );
 });
 

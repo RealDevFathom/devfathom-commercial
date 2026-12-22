@@ -34,10 +34,13 @@ router was added (DEV-963). The measurement showed no single hot type: the cost 
 whole program. The largest avoidable block was declarations the app does not use, so:
 
 - Import a Google API from its own entry (`googleapis/build/src/apis/<api>`, see
-  `src/lib/email/google-gmail.ts`) and a Vercel API group from its own module
-  (`@vercel/sdk/sdk/<group>.js`), never the package root. The `googleapis` root alone is about 900
-  declaration files and 170 MB of types. `src/lib/declaration-weight.test.ts` fails on a root
-  import.
+  `src/lib/email/google-gmail.ts`). The `googleapis` root alone contributes about 900
+  declaration files and 170 MB of types.
+- Load Vercel calls through `src/lib/platform/vercel-job-client.ts`. The job client uses
+  `VercelCore` and the six standalone operations under `@vercel/sdk/funcs/`. Importing a whole
+  API group pulls in the declarations for every operation in that group. Use the SDK's
+  `unwrapAsync` to preserve the response and rejection behavior of the generated methods.
+  `src/lib/declaration-weight.test.ts` checks the imports and exercises the client offline.
 - The Prisma generated client is about 1.4 GB of the check before any app code is checked, test
   files are half the checked source, and generic library types (arrays, Vitest assertions, Zod)
   make up most of the rest. tRPC and React Query types are about 4 per cent of the instantiated

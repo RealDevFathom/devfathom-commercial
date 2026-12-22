@@ -84,8 +84,8 @@ export function CashCloseCheckPanel({ branchId, date }: { branchId: string; date
           </ul>
         )}
         <p className="text-sm text-text-muted">
-          Read-only review prompts from recorded events (policy {data.policyVersion}), not findings
-          of misconduct. Nothing is posted, reopened or sent.
+          These are prompts to look again, based on what was recorded. They do not mean anyone did
+          wrong. This check changes nothing.
         </p>
       </div>
     </SectionCard>

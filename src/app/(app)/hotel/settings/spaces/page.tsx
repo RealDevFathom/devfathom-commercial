@@ -80,7 +80,7 @@ export default async function HotelFunctionSpacesSettingsPage({
           ? 'Choose another property'
           : 'Could not load the function spaces';
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader eyebrow="Hospitality" heading="Function spaces" description={DESCRIPTION} />
         <SectionCard title={title} titleLevel={2}>
           <p className="text-sm text-text-muted">
@@ -121,13 +121,13 @@ export default async function HotelFunctionSpacesSettingsPage({
             </a>
           ) : null}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   if (view.kind === 'choices') {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Hospitality"
           heading="Function spaces"
@@ -172,12 +172,12 @@ export default async function HotelFunctionSpacesSettingsPage({
             </p>
           )}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader eyebrow="Hospitality" heading="Function spaces" description={DESCRIPTION} />
       <SectionCard title={view.propertyName} titleLevel={2}>
         <a
@@ -188,6 +188,6 @@ export default async function HotelFunctionSpacesSettingsPage({
         </a>
       </SectionCard>
       <HotelFunctionSpacesPanel initial={view.initial} selection={view.selection} />
-    </main>
+    </div>
   );
 }

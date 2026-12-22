@@ -10,6 +10,10 @@ export const restaurantE2eCredentials = {
     staffProfileId: 'staff_restaurant_e2e_delivery_capability_denied',
     pin: '515151',
   },
+  deliveryUnlockOnly: {
+    staffProfileId: 'staff_restaurant_e2e_delivery_unlock_only',
+    pin: '812736',
+  },
   manager: { staffProfileId: 'staff_restaurant_e2e_manager', pin: '848484' },
   pos: {
     deviceId: 'device_restaurant_e2e_pos',

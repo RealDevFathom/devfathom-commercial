@@ -49,16 +49,18 @@ import {
 import {
   assertGoodsReceiptTransition,
   assertSaleableOnReceipt,
-  matchReceiptLine,
+  matchReceiptLineResult,
   PharmacyReceivingError,
   receiptDebitNoteLines,
   receiptLineAllocatedChargeMinor,
   receiptLineUnitCostMinor,
+  type BatchExpiryComparison,
   type MatchException,
   type OrderedTerms,
   type ReceiptDebitNoteLineDraft,
 } from './receiving';
 import { nearExpiryWarning, packIsExpired } from './gs1-datamatrix';
+import { assertUntrackedLineAllowed, UNTRACKED_SHELF_LIFE_NOT_CHECKED } from './untracked-receipt';
 import { assertSupplierEligible, landedCost } from './purchasing';
 import {
   readSupplierCompliancePolicy,
@@ -81,6 +83,8 @@ import {
   reversePostingForSource,
 } from './finance-postings';
 
+import { lockReceiptRecallScope } from './drap-recall-lock';
+
 export type ReceivingScope = LedgerScope;
 
 export type PostGoodsReceiptResult = {
@@ -89,8 +93,11 @@ export type PostGoodsReceiptResult = {
   lines: ReadonlyArray<{
     goodsReceiptLineId: string;
     inventoryLotId: string;
+    recallReference?: string;
     acceptedMovementId: string | null;
     quarantineMovementId: string | null;
+    /** UR1: an untracked line skips the bill's batch and expiry comparison; says so here. */
+    batchExpiryComparison: BatchExpiryComparison;
   }>;
   /** Raised by this posting and OPEN until a human resolves them (PUR-04). */
   exceptions: ReadonlyArray<{ id: string; kind: MatchException['kind']; detail: string }>;
@@ -194,6 +201,8 @@ export async function verifyControlledPurchaseWitness(
       organizationId: scope.organizationId,
       approverUserId: pharmacist.id,
       credentialHash: credential.credentialHash,
+      approvalPinMustChange: credential.approvalPinMustChange,
+      deviceBound: credential.deviceId != null,
       secret: input.pin,
       action: 'pharmacy.goodsReceiptControlledWitness',
       approverRight: 'pharmacy:dispense',
@@ -359,7 +368,11 @@ export async function postGoodsReceipt(
   // state. The linked order is locked below, before any inventory write.
   await db.$queryRaw`SELECT id FROM pharmacy_goods_receipts WHERE id=${input.goodsReceiptId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`;
   const receipt = await db.pharmacyGoodsReceipt.findFirst({
-    where: { id: input.goodsReceiptId, organizationId: scope.organizationId },
+    where: {
+      id: input.goodsReceiptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: {
       supplier: { include: { licences: true } },
       lines: { orderBy: { lineNumber: 'asc' } },
@@ -452,12 +465,33 @@ export async function postGoodsReceipt(
     ) {
       throw new PharmacyReceivingError('OCR_CONFIRMATION_REQUIRED');
     }
-    if (line.acceptedCanonicalUnits > 0 && packIsExpired(line.printedExpiry, input.at)) {
+    if (line.untracked) {
+      // UR1: enforced again at posting, not only when the line was drafted.
+      await assertUntrackedLineAllowed(
+        db,
+        scope.organizationId,
+        {
+          medicineId: line.medicineId,
+          packLevelId: line.packLevelId,
+          batchNumber: line.batchNumber,
+          printedExpiry: line.printedExpiry,
+          serialNumber: line.serialNumber,
+          acknowledgedById: line.untrackedAcknowledgedById,
+          acknowledgedAt: line.untrackedAcknowledgedAt,
+        },
+        input.at
+      );
+    } else if (
+      line.acceptedCanonicalUnits > 0 &&
+      line.printedExpiry &&
+      packIsExpired(line.printedExpiry, input.at)
+    ) {
       throw new PharmacyReceivingError('EXPIRED_PACK');
     }
     assertSaleableOnReceipt({
       batchNumber: line.batchNumber,
       printedExpiry: line.printedExpiry,
+      untracked: line.untracked,
       supplierInvoiceRef: receipt.supplierInvoiceRef,
       warrantyEvidenceRef: receipt.warrantyEvidenceRef,
       canonicalUnitsPerPack: line.canonicalUnitsPerPack,
@@ -492,6 +526,11 @@ export async function postGoodsReceipt(
     ? await orderReceiptCostTerms(db, scope.organizationId, purchaseOrder)
     : null;
 
+  // Acquire before resolving or updating any batch on this multi-line receipt.
+  for (const medicineId of [...new Set(receipt.lines.map((line) => line.medicineId))].sort()) {
+    await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  }
+
   // DEV-825: a controlled receipt writes the register, so it takes the branch
   // register lock before any batch, lot or balance row (stock-lock-order.ts),
   // the same order dispensing, voids, returns and reversals use. Taking it only
@@ -501,6 +540,13 @@ export async function postGoodsReceipt(
   }
 
   const warehouse = await warehouseReceivingSite(db, scope, input.at);
+  // Put-away requires a batch scan. Rejected units go straight to quarantine.
+  if (
+    warehouse &&
+    receipt.lines.some((line) => line.untracked && line.acceptedCanonicalUnits > 0)
+  ) {
+    throw new PharmacyReceivingError('MISSING_BATCH');
+  }
   const lines: PostGoodsReceiptResult['lines'][number][] = [];
   const exceptions: PostGoodsReceiptResult['exceptions'][number][] = [];
   const debitNoteLines: Array<ReceiptDebitNoteLineDraft & { receivingExceptionId: string }> = [];
@@ -538,12 +584,16 @@ export async function postGoodsReceipt(
       unitCostMinor +=
         costed(orderTerms.allocatedChargeMinor) - costed(line.allocatedOrderChargeMinor);
     }
-    const batch = await resolveManufacturingBatch(db, scope, {
-      medicineId: line.medicineId,
-      batchNumber: line.batchNumber,
-      printedExpiry: line.printedExpiry,
-      expiryPrecision: line.expiryPrecision,
-    });
+    // UR1: an untracked line gets its own batch row with no number and no expiry (the DEV-853
+    // pattern), so no later recording on one lot can relabel another's stock.
+    const batch = line.untracked
+      ? await createUntrackedBatch(db, scope, line.medicineId)
+      : await resolveManufacturingBatch(db, scope, {
+          medicineId: line.medicineId,
+          batchNumber: line.batchNumber!,
+          printedExpiry: line.printedExpiry!,
+          expiryPrecision: line.expiryPrecision!,
+        });
 
     if (warehouse && line.acceptedCanonicalUnits > 0) {
       const bin = await db.pharmacyStockLocation.findFirst({
@@ -578,8 +628,9 @@ export async function postGoodsReceipt(
       supplierInvoiceRef: `${receipt.supplierInvoiceRef}#${line.lineNumber}`,
       unitCostMinor,
       printedMrpMinor: line.printedMrpMinor,
-      receivedExpiresAt: batch.expiresAt,
-      receivedExpiryPrecision: line.expiryPrecision,
+      receivedExpiresAt: line.untracked ? null : batch.expiresAt,
+      receivedExpiryPrecision: line.untracked ? null : line.expiryPrecision,
+      untracked: line.untracked,
       quantityUnits: line.acceptedCanonicalUnits,
       acceptedDisposition: warehouse ? 'WAREHOUSE_RECEIVING' : 'AVAILABLE',
       idempotencyKey: acceptedKey(line.id),
@@ -598,8 +649,10 @@ export async function postGoodsReceipt(
           : undefined,
     });
 
-    const expiryDate = line.printedExpiry.toISOString().slice(0, 10);
-    const near = line.acceptedCanonicalUnits > 0 ? nearExpiryWarning(expiryDate, input.at) : null;
+    const near =
+      line.acceptedCanonicalUnits > 0 && line.printedExpiry
+        ? nearExpiryWarning(line.printedExpiry.toISOString().slice(0, 10), input.at)
+        : null;
     await db.pharmacyGoodsReceiptLine.update({
       where: { id: line.id },
       data: {
@@ -612,7 +665,13 @@ export async function postGoodsReceipt(
           : {}),
       },
     });
-    if (warehouse && posted.movement && line.acceptedCanonicalUnits > 0) {
+    // An incoming recall has already moved these units into quarantine.
+    if (
+      warehouse &&
+      posted.movement &&
+      posted.recallReference === undefined &&
+      line.acceptedCanonicalUnits > 0
+    ) {
       await db.pharmacyWarehousePutAway.create({
         data: {
           organizationId: scope.organizationId,
@@ -622,9 +681,14 @@ export async function postGoodsReceipt(
         },
       });
     }
+    const lineBatchExpiryComparison: BatchExpiryComparison = line.untracked
+      ? 'SKIPPED_UNTRACKED'
+      : 'COMPARED';
     lines.push({
       goodsReceiptLineId: line.id,
+      batchExpiryComparison: lineBatchExpiryComparison,
       inventoryLotId: posted.lot.id,
+      ...(posted.recallReference ? { recallReference: posted.recallReference } : {}),
       acceptedMovementId: posted.movement?.id ?? null,
       quarantineMovementId: posted.quarantineMovement?.id ?? null,
     });
@@ -646,7 +710,7 @@ export async function postGoodsReceipt(
       .reduce((total, other) => total + other.bonusCanonicalUnits, 0);
     const lastLotOfOrderLine = !siblings.some((other) => other.lineNumber > line.lineNumber);
     const terms = await orderedTermsFor(db, scope, line.purchaseOrderLineId, receipt.id);
-    const lineExceptions = matchReceiptLine({
+    const matched = matchReceiptLineResult({
       ordered: terms
         ? {
             ...terms,
@@ -665,16 +729,32 @@ export async function postGoodsReceipt(
         receivedAt: receipt.receivedAt,
         timeZone: terms?.schemeValidUntil ? await organizationTimeZone() : null,
         receivedPacks: line.receivedPacks,
-        batchNumber: line.batchNumber,
-        printedExpiry: line.printedExpiry,
-        expiryPrecision: line.expiryPrecision,
+        untracked: line.untracked,
+        batchNumber: line.batchNumber ?? undefined,
+        printedExpiry: line.printedExpiry ?? undefined,
+        expiryPrecision: line.expiryPrecision ?? undefined,
         billed: {
           paidPacks: line.billedPacks,
           batchNumber: line.billedBatchNumber,
           printedExpiry: line.billedPrintedExpiry,
         },
       },
-    }).filter(
+    });
+    lines[lines.length - 1]!.batchExpiryComparison = matched.batchExpiryComparison;
+    // UR1: the order's minimum shelf-life could not be checked for an untracked line (it has no
+    // expiry). Record that as an informational note on the line, so it is visible later. It is a
+    // note, not an exception: nothing is blocked and no exception row is opened.
+    if (
+      line.untracked &&
+      (terms?.minimumExpiryDays ?? 0) > 0 &&
+      !line.gs1Warnings.includes(UNTRACKED_SHELF_LIFE_NOT_CHECKED)
+    ) {
+      await db.pharmacyGoodsReceiptLine.update({
+        where: { id: line.id },
+        data: { gs1Warnings: [...line.gs1Warnings, UNTRACKED_SHELF_LIFE_NOT_CHECKED] },
+      });
+    }
+    const lineExceptions = matched.exceptions.filter(
       (exception) =>
         lastLotOfOrderLine ||
         (exception.kind !== 'SHORTAGE' &&
@@ -874,6 +954,22 @@ async function resolveManufacturingBatch(
 }
 
 /**
+ * UR1: an untracked lot's own manufacturing batch. The number and the expiry stay NULL (never
+ * invented), and every untracked lot gets a fresh row, so the (organization, medicine, number)
+ * key never merges two lots and a later correction on one cannot relabel another's stock.
+ */
+async function createUntrackedBatch(db: ScopedDb, scope: ReceivingScope, medicineId: string) {
+  return db.pharmacyManufacturingBatch.create({
+    data: {
+      organizationId: scope.organizationId,
+      medicineId,
+      batchNumber: null,
+      expiresAt: null,
+    },
+  });
+}
+
+/**
  * The order leg of the three-way match, with the quantity already booked
  * against this order line by *other* posted receipts — so partial deliveries
  * accumulate instead of each one reporting the full shortage again.
@@ -958,7 +1054,11 @@ export async function reverseGoodsReceipt(
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
   const receipt = await db.pharmacyGoodsReceipt.findFirst({
-    where: { id: input.goodsReceiptId, organizationId: scope.organizationId },
+    where: {
+      id: input.goodsReceiptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
   if (!receipt) throw new PharmacyReceivingError('NOT_FOUND');
@@ -1151,11 +1251,22 @@ async function assertReceiptStockStillOnHand(
   // separate statement so the read sees anything that committed while the lock
   // was waited on.
   await lockStockBalances(db, scope, buckets);
+  const lotIds = [...new Set(buckets.map((bucket) => bucket.inventoryLotId))];
+  const recallHold = await db.pharmacyRecallQuarantineAction.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      inventoryLotId: { in: lotIds },
+      reversedAt: null,
+    },
+    select: { id: true },
+  });
+  if (recallHold) throw new PharmacyReceivingError('REVERSAL_RECALL_HOLD');
   const balances = await db.pharmacyStockBalance.findMany({
     where: {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      inventoryLotId: { in: [...new Set(buckets.map((bucket) => bucket.inventoryLotId))] },
+      inventoryLotId: { in: lotIds },
     },
     select: {
       inventoryLotId: true,
@@ -1201,7 +1312,11 @@ export async function resolveReceivingException(
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
   const exception = await db.pharmacyReceivingException.findFirst({
-    where: { id: input.receivingExceptionId, organizationId: scope.organizationId },
+    where: {
+      id: input.receivingExceptionId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
   });
   if (!exception) throw new PharmacyReceivingError('NOT_FOUND');
   if (exception.branchId !== scope.branchId) {
@@ -1261,9 +1376,13 @@ export async function decideReceiptDebitNote(
   if (input.decision === 'DISCARDED' && !note) {
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
-  await db.$queryRaw`SELECT id FROM pharmacy_receipt_debit_notes WHERE id=${input.debitNoteId} AND "organizationId"=${scope.organizationId} FOR UPDATE`;
+  await db.$queryRaw`SELECT id FROM pharmacy_receipt_debit_notes WHERE id=${input.debitNoteId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`;
   const draft = await db.pharmacyReceiptDebitNote.findFirst({
-    where: { id: input.debitNoteId, organizationId: scope.organizationId },
+    where: {
+      id: input.debitNoteId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: { goodsReceipt: { select: { status: true } } },
   });
   if (!draft) throw new PharmacyReceivingError('NOT_FOUND');

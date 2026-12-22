@@ -2,7 +2,14 @@ import { assertControlledWarehouseStorage } from './warehouse-controlled-storage
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { PharmacyInventoryError } from './inventory';
-import { quarantinePart, releaseQuarantinedPart, recallTrace } from './inventory-operations';
+import {
+  quarantinePart,
+  releaseQuarantinedPart,
+  recallTrace,
+  removeTransitPackaging,
+  transferLineTransitReason,
+} from './inventory-operations';
+import { type QuarantineReleaseRights } from './quarantine-holds';
 import {
   assertWarehouseScans,
   lockWarehouseQuality,
@@ -372,7 +379,7 @@ export async function recordWarehouseDispatchEvidence(
 }
 
 export async function listWarehouseQuality(db: ScopedDb, scope: LedgerScope) {
-  return db.$queryRaw<
+  const rows = await db.$queryRaw<
     Array<{
       id: string;
       branchId: string;
@@ -380,6 +387,9 @@ export async function listWarehouseQuality(db: ScopedDb, scope: LedgerScope) {
       stockLocationId: string;
       transferId: string | null;
       quantityUnits: number;
+      sourceKey: string;
+      quarantineUnits: number;
+      disposedUnits: number;
       reason: string;
       status: string;
       createdAt: Date;
@@ -392,7 +402,8 @@ export async function listWarehouseQuality(db: ScopedDb, scope: LedgerScope) {
     }>
   >(Prisma.sql`
     SELECT q.id,q."branchId",q."inventoryLotId",q."stockLocationId",q."transferId",
-      q."quantityUnits",q.reason,q.status,q."createdAt",q."reviewReason",q."reviewEvidenceRef",
+      q."quantityUnits",q."sourceKey",q."quarantineUnits",q."disposedUnits",
+      q.reason,q.status,q."createdAt",q."reviewReason",q."reviewEvidenceRef",
       m."productName",b."batchNumber",z.code AS "binCode",
     (q."quarantineUnits" > 0 AND (NOT z.active OR z."warehouseStaging" OR z.kind NOT IN ('STORE','RACK_BIN','FRIDGE','SAFE')
       OR (m.controlled AND z.kind <> 'SAFE') OR (m."coldChain" AND NOT z."coldChain") OR
@@ -404,6 +415,16 @@ export async function listWarehouseQuality(db: ScopedDb, scope: LedgerScope) {
     JOIN pharmacy_stock_locations z ON z.id=q."stockLocationId" AND z."organizationId"=q."organizationId"
     WHERE q."organizationId"=${scope.organizationId} AND q."branchId"=${scope.branchId}
     ORDER BY (q.status='OPEN') DESC,q."createdAt" DESC,q.id`);
+
+  return rows.map(({ sourceKey, quarantineUnits, disposedUnits, ...incident }) => {
+    // Match planWarehouseHoldDebit. Only write-offs attributed to this incident count.
+    const heldUnits = sourceKey.startsWith('damage:') ? incident.quantityUnits : quarantineUnits;
+    return {
+      ...incident,
+      remainingDisposalUnits:
+        incident.status === 'DISPOSE' ? Math.max(0, heldUnits - disposedUnits) : 0,
+    };
+  });
 }
 
 export async function reviewWarehouseQuality(
@@ -415,8 +436,14 @@ export async function reviewWarehouseQuality(
     reason: string;
     evidenceRef: string;
     destinationBinCode?: string;
-  }
+  },
+  rights: QuarantineReleaseRights
 ) {
+  if (!rights.safety)
+    throw new PharmacyInventoryError(
+      'QUARANTINE_RELEASE_REFUSED',
+      'A current pharmacy safety permission is required to review warehouse incidents.'
+    );
   if (!input.reason.trim() || !input.evidenceRef.trim())
     throw new PharmacyInventoryError('INVALID_STATE');
   await lockWarehouseQuality(db, scope.organizationId, true);
@@ -461,6 +488,12 @@ export async function reviewWarehouseQuality(
     { batch: 'share', lot: 'update' }
   );
   const lot = await scopedLot(db, scope, item.inventoryLotId);
+  // The controlled register can post a supplier return only from AVAILABLE stock.
+  if (input.decision === 'RETURN' && lot.batch.medicine.controlled)
+    throw new PharmacyInventoryError(
+      'BLOCKED_STOCK',
+      'Held controlled stock cannot be approved for supplier return.'
+    );
   let releaseLocationId = item.stockLocationId;
   if (input.decision === 'RELEASE') {
     if (item.quarantineUnits) {
@@ -575,6 +608,8 @@ export async function reviewWarehouseQuality(
       stockLocationId: item.stockLocationId,
       destinationStockLocationId: releaseLocationId,
       units: item.quarantineUnits,
+      // A quality release can debit only the safety hold, even for a dual-role reviewer.
+      rights: { safety: rights.safety, inventory: false },
       reason: input.reason,
       idempotencyKeyPrefix: 'warehouse-quality-release:' + item.id,
     });
@@ -613,6 +648,61 @@ export async function isWarehouseTransfer(
   return Boolean(reservation || destination?.warehouseEnabled);
 }
 
+const withdrawalFields = {
+  id: true,
+  branchId: true,
+  inventoryLotId: true,
+  sourceStockLocationId: true,
+  stagingStockLocationId: true,
+  quantityUnits: true,
+  state: true,
+} as const;
+const receiptHoldFields = {
+  sourceKey: true,
+  stockLocationId: true,
+  status: true,
+  quantityUnits: true,
+  quarantineUnits: true,
+  disposedUnits: true,
+  reason: true,
+} as const;
+
+/** Both lists belong to the same transfer. A replacement from another bin can
+ * share its lot with a cancelled reservation that never left the warehouse. */
+export function warehouseReceiptHoldReason(
+  lot: { id: string; branchId: string; manufacturingBatchId: string },
+  reservations: readonly Prisma.PharmacyWarehouseReservationGetPayload<{
+    select: typeof withdrawalFields;
+  }>[],
+  holds: readonly Prisma.PharmacyWarehouseQualityIncidentGetPayload<{
+    select: typeof receiptHoldFields;
+  }>[]
+) {
+  if (!holds.length) return null;
+  const withdrawn = new Map(
+    reservations
+      .filter(
+        (r) => r.state === 'CANCELLED' && r.branchId === lot.branchId && r.inventoryLotId === lot.id
+      )
+      .map((r) => [`withdraw:${r.id}:batch-state:${lot.manufacturingBatchId}`, r])
+  );
+  for (const hold of holds) {
+    const r = withdrawn.get(hold.sourceKey);
+    if (
+      r &&
+      hold.status === 'DISPOSE' &&
+      hold.stockLocationId === (r.stagingStockLocationId ?? r.sourceStockLocationId) &&
+      hold.quantityUnits === r.quantityUnits &&
+      hold.quarantineUnits > 0 &&
+      hold.quarantineUnits === r.quantityUnits &&
+      hold.disposedUnits === hold.quarantineUnits
+    )
+      continue;
+    return hold.reason || 'The source stock has a warehouse quality hold.';
+  }
+  return null;
+}
+
 /** Used only by verified warehouse receipts. Legacy retail transfers keep their own entry path. */
 export async function receiveWarehouseTransferLine(
   db: ScopedDb,
@@ -635,7 +725,7 @@ export async function receiveWarehouseTransferLine(
   });
   const reservations = await db.pharmacyWarehouseReservation.findMany({
     where: { organizationId: scope.organizationId, transferId: input.transferId },
-    select: { transferLineId: true, state: true },
+    select: { transferLineId: true, ...withdrawalFields },
   });
   const dispatchedIds = new Set(
     reservations.filter((r) => r.state === 'DISPATCHED').map((r) => r.transferLineId)
@@ -744,7 +834,7 @@ export async function receiveWarehouseTransferLine(
       reason ??= 'Receiving bin requires a confirmed move to storage before release.';
     }
     reason ??= await zoneReason(db, scope, source.batch.medicine, destination.id);
-    const outstandingHold = await db.pharmacyWarehouseQualityIncident.findFirst({
+    const holds = await db.pharmacyWarehouseQualityIncident.findMany({
       where: {
         organizationId: scope.organizationId,
         branchId: transfer.fromBranchId,
@@ -752,8 +842,9 @@ export async function receiveWarehouseTransferLine(
         inventoryLotId: source.id,
         status: { not: 'RELEASE' },
       },
+      select: receiptHoldFields,
     });
-    reason ??= outstandingHold?.reason ?? null;
+    reason ??= warehouseReceiptHoldReason(source, reservations, holds);
     const transit = {
       organizationId: scope.organizationId,
       branchId: transfer.fromBranchId,
@@ -762,29 +853,21 @@ export async function receiveWarehouseTransferLine(
       disposition: 'IN_TRANSIT' as const,
     };
     await lockStockBalances(db, sourceScope, [transit]);
-    const balance = await db.pharmacyStockBalance.findFirst({ where: transit });
-    if (!balance || balance.onHandUnits < qty)
-      throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
-    const packs = Math.min(Math.floor(qty / source.unitsPerPack), balance.sealedPacks);
-    const loose = qty - packs * source.unitsPerPack;
-    const common = { ...transit, actorId: scope.actorId };
-    if (loose > balance.looseUnits) {
-      const opened = Math.ceil((loose - balance.looseUnits) / source.unitsPerPack);
-      await db.pharmacyStockMovement.create({
-        data: {
-          ...common,
-          kind: 'BREAK_PACK',
-          quantityUnits: 0,
-          sealedPackDelta: -opened,
-          looseUnitDelta: opened * source.unitsPerPack,
-          idempotencyKey: input.idempotencyKeyPrefix + ':transit-break',
-        },
-      });
-    }
+    // Several manifests can share a source bin. Consume only this line's pack arrangement.
+    const { sealedPacks: packs, looseUnits: loose } = await removeTransitPackaging(
+      db,
+      scope,
+      transfer.fromBranchId,
+      line,
+      qty,
+      input.idempotencyKeyPrefix + ':transit-break'
+    );
     await db.pharmacyStockMovement.create({
       data: {
-        ...common,
+        ...transit,
+        actorId: scope.actorId,
         kind: 'TRANSFER_OUT',
+        reason: transferLineTransitReason(line.id),
         quantityUnits: -qty,
         sealedPackDelta: -packs,
         looseUnitDelta: -loose,

@@ -1,6 +1,10 @@
 import 'server-only';
 
-import { readAIProviderReadiness, type AIProviderReadiness } from '@/lib/ai/provider';
+import {
+  AIUnavailableError,
+  readAIProviderReadiness,
+  type AIProviderReadiness,
+} from '@/lib/ai/provider';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 type Env = Record<string, string | undefined>;
@@ -8,15 +12,17 @@ type Env = Record<string, string | undefined>;
 export type AskFathomSettings = {
   organizationId: string;
   askFathomEnabled: boolean;
+  /** A demo workspace never gets chat: an isolation and cost rule, not a setting. */
+  isDemo?: boolean;
 };
 
 /**
- * Company switch first: an administrator can act on it; provider setup is an operator task.
+ * Company switch first, then the demo rule (not something an administrator can change): an administrator can act on it; provider setup is an operator task.
  * AI_UNAVAILABLE: the routed chain is configured but cannot answer now (SuperAdmin switch
  * set to Disabled, or every candidate provider at its monthly cap).
  */
 export type AskFathomUnavailableReason =
-  'COMPANY_DISABLED' | 'AI_NOT_CONFIGURED' | 'AI_UNAVAILABLE';
+  'COMPANY_DISABLED' | 'DEMO_WORKSPACE' | 'AI_NOT_CONFIGURED' | 'AI_UNAVAILABLE';
 
 export type RoutedAvailability = { available: true } | { available: false; reason: string };
 
@@ -33,12 +39,16 @@ export async function readAskFathomSettings(
   if (!organizationId) return null;
   const organization = await db.organization.findUnique({
     where: { id: organizationId },
-    select: { id: true, askFathomEnabled: true },
+    select: { id: true, askFathomEnabled: true, isDemo: true },
   });
   if (organization?.id !== organizationId || typeof organization.askFathomEnabled !== 'boolean') {
     return null;
   }
-  return { organizationId, askFathomEnabled: organization.askFathomEnabled };
+  return {
+    organizationId,
+    askFathomEnabled: organization.askFathomEnabled,
+    isDemo: organization.isDemo === true,
+  };
 }
 
 /** Combine company policy with provider readiness. Every Ask Fathom gate derives from this. */
@@ -49,11 +59,13 @@ export function askFathomAvailability(
 ): AskFathomAvailability {
   const unavailableReason: AskFathomUnavailableReason | null = !settings.askFathomEnabled
     ? 'COMPANY_DISABLED'
-    : !provider.ready
-      ? 'AI_NOT_CONFIGURED'
-      : routed && !routed.available
-        ? 'AI_UNAVAILABLE'
-        : null;
+    : settings.isDemo === true
+      ? 'DEMO_WORKSPACE'
+      : !provider.ready
+        ? 'AI_NOT_CONFIGURED'
+        : routed && !routed.available
+          ? 'AI_UNAVAILABLE'
+          : null;
   return {
     organizationId: settings.organizationId,
     askFathomEnabled: settings.askFathomEnabled,
@@ -78,9 +90,22 @@ export async function readAskFathomAvailability(
 } | null> {
   const settings = await readAskFathomSettings(db, organizationId);
   if (!settings) return null;
-  const provider = readAIProviderReadiness(env);
+  const provider = await readProviderReadiness(env);
   const routed = await readRoutedAvailabilityFor(provider, env);
   return { availability: askFathomAvailability(settings, provider, routed), provider, routed };
+}
+
+/**
+ * Provider readiness as the router will use it: under a platform Force only the forced
+ * provider counts, so AI_PROVIDER_ORDER cannot make a forced provider look unavailable.
+ */
+export async function readProviderReadiness(env: Env = process.env): Promise<AIProviderReadiness> {
+  const base = readAIProviderReadiness(env);
+  if (base.ready) return base;
+  // Readiness only widens when a Force is known; an unreadable policy keeps the base
+  // (not ready) answer. The call path itself fails closed on the same condition.
+  const forced = await (await import('./router')).readForcedProvider(env).catch(() => null);
+  return forced ? readAIProviderReadiness(env, forced) : base;
 }
 
 /**
@@ -91,8 +116,22 @@ export async function readRoutedAvailabilityFor(
   provider: AIProviderReadiness,
   env: Env = process.env
 ): Promise<RoutedAvailability | null> {
-  if (!provider.ready || provider.provider !== 'auto') return null;
-  return (await import('./router')).readRoutedAvailability(env);
+  if (!provider.ready) return null;
+  const router = await import('./router');
+  if (provider.provider === 'auto') return router.readRoutedAvailability(env);
+  // A legacy AI_PROVIDER selector: the call path reads the same platform policy first and
+  // fails closed when it is unreadable, and a Force sends the call to the routed chain.
+  // Mirror both here. The read is the router's shared cached read, so this adds no query.
+  let forced: Awaited<ReturnType<typeof router.readForcedProvider>>;
+  try {
+    forced = await router.readForcedProvider(env);
+  } catch (error) {
+    if (error instanceof AIUnavailableError) {
+      return { available: false, reason: error.reason };
+    }
+    throw error;
+  }
+  return forced ? router.readRoutedAvailability(env) : null;
 }
 
 /** Server-side diagnostic for an unconfigured provider: setting names only, never values. */

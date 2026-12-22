@@ -39,6 +39,7 @@ it('passes configurable basket thresholds without accepting client evidence', as
     await marketingAction(
       form({
         operation: 'basket-generate',
+        requestId: '00000000-0000-4000-8000-000000000001',
         from: '2026-10-01',
         cutoff: '2026-10-03',
         minimumPairCount: '2',
@@ -51,6 +52,7 @@ it('passes configurable basket thresholds without accepting client evidence', as
     )
   ).toMatchObject({ error: false });
   expect(mocks.generateBaskets).toHaveBeenCalledWith({
+    requestId: '00000000-0000-4000-8000-000000000001',
     branchId: 'branch-a',
     from: new Date('2026-10-01'),
     cutoff: new Date('2026-10-03'),

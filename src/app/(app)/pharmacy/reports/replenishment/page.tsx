@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ComponentProps } from 'react';
@@ -42,7 +43,7 @@ export default async function ReplenishmentPage({
     scopedProps = {
       organizationId: scope.organizationId,
       branches: scope.branches,
-      financial: ctx.session?.user?.role === 'ADMIN' && catalog.permissions.financial,
+      financial: catalog.permissions.financial,
       initialBranchId: invalidBranch ? '' : branchId,
       invalidInitialBranch: invalidBranch,
       // The shop's own day: the replenishment reader counts the history and demand coverage
@@ -66,11 +67,7 @@ export default async function ReplenishmentPage({
         description="Inspect recorded consumption and supply, then compare explicit planning assumptions."
       />
       <Link
-        href={
-          typeof query.branch === 'string'
-            ? `/pharmacy/reports?${new URLSearchParams({ branch: query.branch })}`
-            : '/pharmacy/reports'
-        }
+        href={operationalReportsHref(query)}
         className="inline-flex min-h-11 items-center text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
       >
         Back to reports

@@ -386,4 +386,16 @@ describe('platform approval helpers', () => {
     ).toEqual([{ key: 'PREMISES_AND_LICENCES', label: 'Premises and licences' }]);
     expect(readPlatformApprovalChecks(null)).toEqual([]);
   });
+
+  it('drops checks that have a blank key or label', () => {
+    expect(
+      readPlatformApprovalChecks([
+        { key: '', label: 'No key' },
+        { key: 'NO_LABEL', label: '' },
+        { key: 'PREMISES', label: 'Premises and licences' },
+        { key: ' \t', label: 'Whitespace key' },
+        { key: 'WHITESPACE_LABEL', label: '\n ' },
+      ])
+    ).toEqual([{ key: 'PREMISES', label: 'Premises and licences' }]);
+  });
 });

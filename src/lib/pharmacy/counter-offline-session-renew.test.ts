@@ -69,12 +69,17 @@ describe('DEV-957 phase 2: renewing the counter credential while online', () => 
     expect(JSON.stringify(raw ?? null)).not.toContain('pcd_');
   });
 
-  it('never renews while a sale sealed with the current secret is waiting to be sent', async () => {
+  async function counterWithPendingSale() {
     const { deps: value } = deps({
       establish: vi.fn(async () => session(true)),
       renew: vi.fn(),
     });
-    const seeded = new PharmacyCounterRuntime(FIXTURE_SCOPE, value.driver, webCryptoSnapshotVerifier(), '');
+    const seeded = new PharmacyCounterRuntime(
+      FIXTURE_SCOPE,
+      value.driver,
+      webCryptoSnapshotVerifier(),
+      ''
+    );
     await seeded.hydrate();
     const state = seeded.snapshot();
     await writeTerminalState(
@@ -102,9 +107,28 @@ describe('DEV-957 phase 2: renewing the counter credential while online', () => 
       },
       COUNTER_STORE_SCHEMA_VERSION
     );
+    return value;
+  }
+
+  it('never renews while a sale sealed with the current secret is waiting to be sent', async () => {
+    const value = await counterWithPendingSale();
     const opened = await openCounterRuntime(ENROLMENT, value, true);
     expect(value.transport.renew).not.toHaveBeenCalled();
     expect(opened.sessionToken).toBe('token-1');
+  });
+
+  it('keeps the signing key if the first read of a pending receipt fails', async () => {
+    const value = await counterWithPendingSale();
+    vi.spyOn(value.driver, 'read').mockRejectedValueOnce(new Error('Read failed'));
+
+    const opened = await openCounterRuntime(ENROLMENT, value, true);
+
+    expect(value.transport.renew).not.toHaveBeenCalled();
+    expect(value.rekey).not.toHaveBeenCalled();
+    expect(opened.sessionToken).toBe('token-1');
+    expect(opened.runtime.snapshot().queue?.commands).toMatchObject([
+      { receiptNumber: 501, status: 'PENDING' },
+    ]);
   });
 
   it('does not renew when not due', async () => {

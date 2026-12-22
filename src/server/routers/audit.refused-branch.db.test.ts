@@ -3,15 +3,17 @@
  * audit log. Against migrated PostgreSQL with FORCE row level security, as the
  * NOSUPERUSER / NOBYPASSRLS runtime role.
  *
- * A North cashier, a South cashier and North's manager (an ADMIN, who may act at
- * every branch) each send `saveKhataReminderSettings` naming South, and all are
- * refused. The North cashier also creates notes, which succeed, with an extra
+ * A North cashier, a South cashier, North's manager (an ADMIN assigned to North only,
+ * who no longer acts at every branch), the owner and a holder of the personal
+ * all-branches grant (both of whom act at every branch) each send
+ * `saveKhataReminderSettings` naming South, and all are refused. The North cashier also creates notes, which succeed, with an extra
  * `branchId` naming South that the procedure does not take: alone, beside a
  * `pharmacyBranchId` naming North, and beside a `scope.branchId` naming North;
  * and a record tagged at North carries the same extra key. The real tRPC audit
  * middleware records each entry after the request's transaction ends, as the
  * route does. The real audit router then reads them back: South's manager sees
- * South's own refusal and the ADMIN's, never the North cashier's entries; North's
+ * South's own refusal and those of the owner and the holder, never the North cashier's or
+ * North manager's entries; North's
  * manager sees his cashier's; the owner sees all. South's inspection pack leaves
  * out every entry recorded away from South. Nothing in `@/lib/abac` or
  * `@/server/audit` is mocked.
@@ -36,6 +38,7 @@ const ids = {
   managerRole: `role_audrf_mgr_${suffix}`,
   cashierRole: `role_audrf_csh_${suffix}`,
   owner: `user_audrf_own_${suffix}`,
+  holder: `user_audrf_hold_${suffix}`,
   northManager: `user_audrf_nmgr_${suffix}`,
   southManager: `user_audrf_smgr_${suffix}`,
   northCashier: `user_audrf_ncsh_${suffix}`,
@@ -44,6 +47,7 @@ const ids = {
 
 type Person = { id: string; role: 'ADMIN' | 'EMPLOYEE' };
 const owner: Person = { id: ids.owner, role: 'ADMIN' };
+const holder: Person = { id: ids.holder, role: 'EMPLOYEE' };
 const northManager: Person = { id: ids.northManager, role: 'ADMIN' };
 const southManager: Person = { id: ids.southManager, role: 'ADMIN' };
 const northCashier: Person = { id: ids.northCashier, role: 'EMPLOYEE' };
@@ -214,6 +218,7 @@ beforeAll(async () => {
     });
     for (const [person, roleId] of [
       [owner, ids.ownerRole],
+      [holder, ids.managerRole],
       [northManager, ids.managerRole],
       [southManager, ids.managerRole],
       [northCashier, ids.cashierRole],
@@ -232,6 +237,14 @@ beforeAll(async () => {
         },
       });
     }
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: ids.holder,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
     await tx.pharmacyBranchAssignment.createMany({
       data: [
         { userId: ids.northManager, branchId: ids.north },
@@ -245,6 +258,8 @@ beforeAll(async () => {
   await refusedAtSouth(northCashier);
   await refusedAtSouth(southCashier);
   await refusedAtSouth(northManager);
+  await refusedAtSouth(owner);
+  await refusedAtSouth(holder);
   // Succeeds: `notes.create` takes no branch, so the extra key is dropped by its schema.
   const createNote = (input: Record<string, unknown>) =>
     act(northCashier, (api) =>
@@ -305,19 +320,22 @@ const actors = (page: { items: { actorId: string | null }[] }) =>
 describeIfDatabase('DEV-937 requests naming another branch (runtime role)', () => {
   it('records a refusal at the branch the person may act at, not the one named', async () => {
     const byActor = await entries(ACTION);
-    expect(byActor.size).toBe(3);
+    expect(byActor.size).toBe(5);
     for (const row of byActor.values()) {
       expect(row.outcome).toBe('FAILURE');
       // Every request named South.
       expect(row.input).toMatchObject({ branchId: ids.south });
     }
-    expect(byActor.get(ids.northCashier)?.metadata).toMatchObject({
-      requestedBranchId: ids.south,
-      actorBranchIds: [ids.north],
-    });
-    expect(byActor.get(ids.northCashier)?.metadata).not.toHaveProperty('branchId');
-    // South's own cashier, and an ADMIN, whom the counter lets act at every branch.
-    for (const actor of [ids.southCashier, ids.northManager]) {
+    // North's cashier and North's manager (a mere ADMIN: only the branches they are assigned to).
+    for (const actor of [ids.northCashier, ids.northManager]) {
+      expect(byActor.get(actor)?.metadata).toMatchObject({
+        requestedBranchId: ids.south,
+        actorBranchIds: [ids.north],
+      });
+      expect(byActor.get(actor)?.metadata).not.toHaveProperty('branchId');
+    }
+    // South's own cashier, the owner and the all-branches holder, who act at South.
+    for (const actor of [ids.southCashier, ids.owner, ids.holder]) {
       expect(byActor.get(actor)?.metadata).toMatchObject({ branchId: ids.south });
       expect(byActor.get(actor)?.metadata).not.toHaveProperty('requestedBranchId');
     }
@@ -352,17 +370,17 @@ describeIfDatabase('DEV-937 requests naming another branch (runtime role)', () =
 
   it("is not shown to the named branch's manager", async () => {
     const page = await act(southManager, (api) => api.audit.list({ action: ACTION }));
-    expect(actors(page)).toEqual([ids.northManager, ids.southCashier].sort());
+    expect(actors(page)).toEqual([ids.holder, ids.owner, ids.southCashier].sort());
     for (const item of page.items)
       expect(item).toMatchObject({ branchId: ids.south, branchName: 'South' });
     const failures = await act(southManager, (api) =>
       api.audit.list({ action: ACTION, outcome: 'FAILURE', branchId: ids.south })
     );
-    expect(actors(failures)).toEqual([ids.northManager, ids.southCashier].sort());
+    expect(actors(failures)).toEqual([ids.holder, ids.owner, ids.southCashier].sort());
     const cashier = await act(southManager, (api) => api.audit.list({ actorId: ids.northCashier }));
     expect(cashier.items).toEqual([]);
     const atSouth = await act(southManager, (api) => api.audit.list({ branchId: ids.south }));
-    expect(actors(atSouth)).toEqual([ids.northManager, ids.southCashier].sort());
+    expect(actors(atSouth)).toEqual([ids.holder, ids.owner, ids.southCashier].sort());
     // Every cursor page, one entry at a time.
     const seen: string[] = [];
     let cursor: string | undefined;
@@ -372,10 +390,10 @@ describeIfDatabase('DEV-937 requests naming another branch (runtime role)', () =
       cursor = page.nextCursor;
     } while (cursor);
     expect(seen.sort()).toEqual(
-      [`${ids.northManager}:${ACTION}`, `${ids.southCashier}:${ACTION}`].sort()
+      [`${ids.holder}:${ACTION}`, `${ids.owner}:${ACTION}`, `${ids.southCashier}:${ACTION}`].sort()
     );
     const stats = await act(southManager, (api) => api.audit.stats());
-    expect(stats.total).toBe(2);
+    expect(stats.total).toBe(3);
     const filters = await act(southManager, (api) => api.audit.filters());
     expect(filters.actors.map((actor) => actor.id)).not.toContain(ids.northCashier);
     expect(filters.actions).not.toContain(NOTE);
@@ -394,14 +412,17 @@ describeIfDatabase('DEV-937 requests naming another branch (runtime role)', () =
 
   it('is shown to the owner, who sees every entry', async () => {
     const all = await act(owner, (api) => api.audit.list({ action: ACTION }));
-    expect(actors(all)).toEqual([ids.northCashier, ids.northManager, ids.southCashier].sort());
+    expect(actors(all)).toEqual(
+      [ids.holder, ids.northCashier, ids.northManager, ids.owner, ids.southCashier].sort()
+    );
     const south = await act(owner, (api) =>
       api.audit.list({ action: ACTION, branchId: ids.south })
     );
-    expect(actors(south)).toEqual([ids.northManager, ids.southCashier].sort());
+    expect(actors(south)).toEqual([ids.holder, ids.owner, ids.southCashier].sort());
     const north = await act(owner, (api) => api.audit.list({ branchId: ids.north }));
+    // North's own entries now include its manager's refusal (a mere ADMIN acts only where assigned).
     expect(north.items.map((item) => item.action).sort()).toEqual(
-      [ACTION, NOTE, NOTE, NOTE, TAGGED, TARGETED].sort()
+      [ACTION, ACTION, NOTE, NOTE, NOTE, TAGGED, TARGETED].sort()
     );
   });
 
@@ -415,7 +436,7 @@ describeIfDatabase('DEV-937 requests naming another branch (runtime role)', () =
       )
     );
     expect(rows.map((row) => row.record.actorName).sort()).toEqual(
-      [ids.northManager, ids.southCashier].sort()
+      [ids.holder, ids.owner, ids.southCashier].sort()
     );
     const targeted = (await entries(TARGETED)).get(ids.northCashier);
     expect(targeted?.metadata).toMatchObject({ requestedBranchId: ids.south });

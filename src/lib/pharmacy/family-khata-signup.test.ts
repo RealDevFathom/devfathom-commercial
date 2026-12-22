@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./patient-prescriptions', () => ({ auditPatientRead: vi.fn() }));
-vi.mock('./consent-writer', () => ({ writePatientConsent: vi.fn() }));
+// The real channel-agnostic reader runs against the fake rows; only the writer is mocked.
+vi.mock('./consent-writer', async (actual) => ({
+  ...(await actual<typeof import('./consent-writer')>()),
+  writePatientConsent: vi.fn(),
+}));
 vi.mock('./customer-loyalty', () => ({ linkCustomerToSale: vi.fn() }));
 
 import { writePatientConsent } from './consent-writer';
@@ -27,7 +31,15 @@ function fakeDb(
         .fn()
         .mockResolvedValue({ id: 'patient_new', displayName: 'Ayesha', phone: '03001234567' }),
     },
-    patientConsent: { findFirst: vi.fn().mockResolvedValue(overrides.consent ?? null) },
+    patientConsent: {
+      findMany: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.consent
+            ? [{ ...overrides.consent, recordedAt: new Date('2025-12-01T00:00:00.000Z') }]
+            : []
+        ),
+    },
     pharmacyFamilyAccount: {
       findFirst: vi.fn().mockResolvedValue(overrides.existingAccount ?? null),
       create: vi.fn().mockResolvedValue({ id: 'family_new' }),
@@ -315,6 +327,27 @@ describe('DEV-716 inline Khata signup', () => {
     ).rejects.toMatchObject({ reason: 'PHONE_REQUIRED' });
     expect(db.pharmacyPatient.create).not.toHaveBeenCalled();
     expect(db.pharmacyFamilyAccount.create).not.toHaveBeenCalled();
+  });
+
+  it('#2397 preserves the link guard for a selected walk-in after explicit consent', async () => {
+    const db = fakeDb({ patient: { id: 'patient_1', displayName: 'Bilal', phone: null } });
+    vi.mocked(linkCustomerToSale).mockRejectedValueOnce(new Error('SALE_ALREADY_LINKED'));
+    await expect(
+      signUpSaleKhata(db as never, scope, {
+        saleId: 'sale_1',
+        patientId: 'patient_1',
+        displayName: 'Bilal',
+        consentGranted: true,
+        onlyIfUnlinked: true,
+      })
+    ).rejects.toThrow('SALE_ALREADY_LINKED');
+    expect(linkCustomerToSale).toHaveBeenCalledWith(
+      db,
+      scope,
+      expect.objectContaining({ onlyIfUnlinked: true, patientId: 'patient_1' })
+    );
+    expect(db.pharmacyFamilyAccount.create).not.toHaveBeenCalled();
+    expect(db.pharmacyFamilyMember.create).not.toHaveBeenCalled();
   });
 
   it('does not open an account when the sale cannot be linked', async () => {

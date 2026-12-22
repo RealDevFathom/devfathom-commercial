@@ -2,10 +2,8 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { MigrationStagingForm } from './migration-staging-form';
 import { StagedMedicineCreation } from './staged-medicine-creation';
-import {
-  readNotCreatedStagedRows,
-  readStagedMedicineCreation,
-} from './staged-medicine-creation-actions';
+import { readCreationProgress, readNotCreatedRows } from './staged-medicine-creation-read';
+import { NOT_CREATED_LISTED, notCreatedList } from './staged-not-created';
 import { MedicineImportTemplate } from './medicine-import-template';
 import { TRPCError } from '@trpc/server';
 import { PageHeader } from '@/components/ui/page-header';
@@ -17,6 +15,7 @@ import { StagedMedicineExport } from '@/components/pharmacy/staged-medicine-expo
 import {
   STAGED_COLUMN_HEADINGS,
   stagedListIntro,
+  STAGED_STOCK_STEP,
   plainExceptionStatus,
   plainReviewFlag,
   plainSeverity,
@@ -42,7 +41,7 @@ const createdPrice = (minor: number | null) =>
 const linkClass =
   'inline-flex min-h-11 items-center rounded-sm px-3 text-sm underline hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-ring';
 const selectClass =
-  'min-h-11 rounded-sm border border-border bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring';
+  'min-h-11 w-full rounded-sm border border-text-muted bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring dark:border-input';
 
 async function loadReview(
   text: (key: string) => string,
@@ -91,7 +90,7 @@ async function loadReview(
     const detail =
       parallelDetail ??
       (text('rowId') ? await caller.stagedDetail({ ...selected, rowId: text('rowId') }) : null);
-    return { branches, branchId, batchPage, batches: loadedBatches, selected, result, detail };
+    return { ctx, branches, branchId, batchPage, batches: loadedBatches, selected, result, detail };
   } catch (error) {
     if (
       !(error instanceof TRPCError) ||
@@ -105,7 +104,7 @@ async function loadReview(
 export async function StagedMedicineCatalogue({
   searchParams,
   route = '/pharmacy/medicines',
-  heading = 'Medicine catalogue',
+  heading = 'Medicine catalog',
   ctx,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -130,7 +129,7 @@ export async function StagedMedicineCatalogue({
     <PageHeader
       eyebrow="Pharmacy / source review"
       heading={heading}
-      description="Review preserved medicine names, source counts and prices before you create catalogue medicines. Stock is not added here."
+      description="Review preserved medicine names, source counts and prices before you create catalog medicines. Stock is not added here."
     />
   );
   if ('errorCode' in loaded) {
@@ -140,18 +139,30 @@ export async function StagedMedicineCatalogue({
         <SectionCard
           title={
             loaded.errorCode === 'FORBIDDEN' || loaded.errorCode === 'UNAUTHORIZED'
-              ? 'Review permission required'
+              ? 'You cannot open the staged medicine list'
               : 'Review selection unavailable'
           }
           titleLevel={2}
         >
-          <p className="text-sm text-text-muted">
-            An active workspace administrator with pharmacy access must select a valid branch,
-            source and batch. No candidates have been changed.
-          </p>
-          <Link className={linkClass} href={route}>
-            Reset selection
-          </Link>
+          {loaded.errorCode === 'FORBIDDEN' || loaded.errorCode === 'UNAUTHORIZED' ? (
+            <>
+              <p className="text-sm text-text-muted">
+                You cannot open the staged medicine list. Ask the owner.
+              </p>
+              <Link className={linkClass} href="/pharmacy/counter">
+                Back to the Counter
+              </Link>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-text-muted">
+                Choose a valid branch, file and batch. Nothing has been changed.
+              </p>
+              <Link className={linkClass} href={route}>
+                Reset selection
+              </Link>
+            </>
+          )}
         </SectionCard>
       </div>
     );
@@ -159,19 +170,39 @@ export async function StagedMedicineCatalogue({
   const { branches, branchId, batchPage, batches, selected, result, detail } = loaded;
   // DEV-912: bulk creation controls, shown to a catalogue editor or reviewer only.
   const creationRead =
-    result && selected.batchId ? await readStagedMedicineCreation(selected.batchId) : null;
+    result && selected.batchId ? await readCreationProgress(selected.batchId, loaded.ctx) : null;
   const creation = creationRead && 'data' in creationRead ? creationRead.data : null;
-  // DEV-1002: the first rows that could not be created, read through the review itself.
-  const notCreatedRead =
-    creation && creation.notCreated > 0 ? await readNotCreatedStagedRows(selected) : null;
+  const createdCount =
+    creation && creation.request?.status === 'APPROVED' && creation.remaining === 0
+      ? creation.done
+      : 0;
+  // DEV-1002: reuse this branch's authorized review only if it covers the whole panel.
+  let notCreatedRead = null;
+  if (creation && creation.notCreated > 0) {
+    const listed =
+      result &&
+      text('filter') === 'not-created' &&
+      !text('query').trim() &&
+      Number(text('page') || '1') === 1 &&
+      result.page === 1 &&
+      result.batch?.id === selected.batchId &&
+      result.batch.source?.id === selected.sourceId &&
+      result.total === creation.notCreated
+        ? notCreatedList(result)
+        : null;
+    notCreatedRead =
+      listed && listed.rows.length === Math.min(creation.notCreated, NOT_CREATED_LISTED)
+        ? { data: listed }
+        : await readNotCreatedRows(selected, loaded.ctx);
+  }
   return (
     <div className="min-w-0 space-y-6">
       {header}
       <SectionCard title="Source references, separate from physical stock" titleLevel={2}>
         <p className="text-sm text-text-muted">
-          Staged means unverified source evidence. A draft catalogue entry needs validated identity
+          Staged means unverified source evidence. A draft catalog entry needs validated identity
           and pack metadata. Verified means an explicit review accepted the facts. Sellable also
-          requires stock and sale checks. Reading this list creates nothing: catalogue medicines are
+          requires stock and sale checks. Reading this list creates nothing: catalog medicines are
           created only from an approved request for the whole file, and no stock balance is posted.
         </p>
         <p className="mt-3 text-sm text-text-muted">
@@ -185,9 +216,15 @@ export async function StagedMedicineCatalogue({
       {branchId && <MigrationStagingForm key={branchId} branchId={branchId} route={route} />}
       <SectionCard title="Source and branch" titleLevel={2}>
         <form action={route} className="flex flex-wrap items-end gap-3">
-          <label className="grid gap-2 text-sm">
+          <label className="grid w-full max-w-xs min-w-0 gap-2 text-sm">
             Branch
-            <StudioSelect className={selectClass} name="branchId" defaultValue={branchId} required>
+            <StudioSelect
+              wrapLabels
+              className={selectClass}
+              name="branchId"
+              defaultValue={branchId}
+              required
+            >
               <option value="">Choose a branch</option>
               {branches.map((branch) => (
                 <option key={branch.id} value={branch.id}>
@@ -253,7 +290,15 @@ export async function StagedMedicineCatalogue({
       {result && (
         <SectionCard title="Candidates and source quantities" titleLevel={2}>
           <p className="mb-2 text-sm font-medium text-text-strong">
-            {stagedListIntro(creation !== null)}
+            {stagedListIntro(creation !== null, createdCount)}
+            {createdCount > 0 && (
+              <>
+                {' '}
+                <Link className={linkClass} href={STAGED_STOCK_STEP.href}>
+                  {STAGED_STOCK_STEP.label}
+                </Link>
+              </>
+            )}
           </p>
           <p className="mb-4 text-sm">
             {result.candidateCount.toLocaleString('en-US')} staged product candidates available for
@@ -261,10 +306,7 @@ export async function StagedMedicineCatalogue({
             references, not physical stock.
           </p>
           {result.batch && (
-            <p className="mb-4 break-all font-mono text-xs text-text-muted">
-              {result.batch.source.fileName} · SHA256 {result.batch.source.contentHash} ·{' '}
-              {result.batch.profilerVersion}
-            </p>
+            <p className="mb-4 break-all text-xs text-text-muted">{result.batch.source.fileName}</p>
           )}
           {creation && (
             <div className="mb-4">
@@ -297,9 +339,10 @@ export async function StagedMedicineCatalogue({
                 className="min-h-11"
               />
             </label>
-            <label className="grid gap-2 text-sm">
+            <label className="grid w-full max-w-xs min-w-0 gap-2 text-sm">
               Review filter
               <StudioSelect
+                wrapLabels
                 name="filter"
                 defaultValue={text('filter') || 'all'}
                 className={selectClass}
@@ -317,7 +360,7 @@ export async function StagedMedicineCatalogue({
             </Button>
             <StagedMedicineExport rows={result.rows} />
           </form>
-          <h3 className="mb-2 font-semibold">All open exceptions in this batch</h3>
+          <h3 className="mb-2 font-semibold">Open review items in this file</h3>
           <ul className="mb-4 space-y-1 text-sm text-text-muted">
             {result.exceptions.map((e) => (
               <li key={e.bucket}>
@@ -327,7 +370,7 @@ export async function StagedMedicineCatalogue({
           </ul>
           <div
             role="region"
-            aria-label="Staged medicine catalogue"
+            aria-label="Staged medicine catalog"
             tabIndex={0}
             className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
@@ -335,7 +378,7 @@ export async function StagedMedicineCatalogue({
               <caption className="sr-only">
                 Unverified source quantities. No saleable stock is created.
               </caption>
-              <thead className="font-mono text-xs uppercase">
+              <thead className="font-mono text-xs tracking-wide text-text-muted uppercase">
                 <tr>
                   {STAGED_COLUMN_HEADINGS.map((label) => (
                     <th className="px-3 py-3 text-left" key={label} scope="col">
@@ -407,8 +450,8 @@ export async function StagedMedicineCatalogue({
           <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
             {Object.entries({
               'Original status': detail.status,
-              Catalogue: detail.catalogueStatus,
-              'Catalogue medicine': detail.catalogueMedicine?.notCreatedReason
+              Catalog: detail.catalogueStatus,
+              'Catalog medicine': detail.catalogueMedicine?.notCreatedReason
                 ? `Not created. ${detail.catalogueMedicine.notCreatedReason}`
                 : detail.catalogueMedicine
                   ? `${detail.catalogueMedicine.outcome === 'MATCHED' ? 'Already created from an earlier file' : 'Created'} · MRP ${createdPrice(detail.catalogueMedicine.mrpMinor)} · purchase price ${createdPrice(detail.catalogueMedicine.purchasePriceMinor)} · units per pack ${detail.catalogueMedicine.unitsPerPack ?? 'not recorded'}`
@@ -426,7 +469,7 @@ export async function StagedMedicineCatalogue({
                   ? `${detail.catalogueMedicine.supplierName} — matched to your supplier`
                   : `${detail.catalogueMedicine.supplierName} — not one of your suppliers, so it was not linked. Add the supplier in Purchasing if you buy from them.`,
               'Search names not added': detail.catalogueMedicine?.aliasesNotAdded.length
-                ? `${detail.catalogueMedicine.aliasesNotAdded.join(', ')}: the catalogue cannot search these characters, so they were not added as an old code or generic name`
+                ? `${detail.catalogueMedicine.aliasesNotAdded.join(', ')}: the catalog cannot search these characters, so they were not added as an old code or generic name`
                 : null,
               'Reorder level':
                 detail.catalogueMedicine?.reorderLevelPacks == null
@@ -445,6 +488,7 @@ export async function StagedMedicineCatalogue({
               Row: detail.rowNumber,
               'Source key': detail.sourceKey,
               'Source SHA256': detail.contentHash,
+              'Reader version': result?.batch?.profilerVersion ?? null,
               'Source SHA256 recorded on row': detail.sourceHash,
               'Lineage check': detail.lineage,
               'Normalized name preview': detail.normalizedNamePreview,
@@ -479,10 +523,10 @@ export async function StagedMedicineCatalogue({
           </dl>
           <p className="mt-4 text-sm text-text-muted">
             Name is the source product name. A classname of NARCOTICS imports the item as a
-            controlled medicine; correct a wrong flag through the catalogue edit path. Other
-            classname values, lowercase name and Category are unverified legacy groupings. aliasname
-            is a legacy code, not a verified barcode. saleprice is the MRP and purprice is the price
-            the pharmacy pays the distributor; both are shown as recorded in the old file.
+            controlled medicine; correct a wrong flag through the catalog edit path. Other classname
+            values, lowercase name and Category are unverified legacy groupings. aliasname is a
+            legacy code, not a verified barcode. saleprice is the MRP and purprice is the price the
+            pharmacy pays the distributor; both are shown as recorded in the old file.
           </p>
           <h3 className="mt-6 font-semibold">Retained review flags and exceptions</h3>
           <ul className="mt-3 space-y-1 break-words text-sm">

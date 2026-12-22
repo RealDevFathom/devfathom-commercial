@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo } from '@playwright/test';
 import { restaurantE2eCredentials as fixture } from '../restaurant-fixture';
+import { chooseSelectField } from './select-field';
 
 export async function captureRestaurantStudio(
   page: Page,
@@ -20,9 +21,10 @@ export async function captureRestaurantStudio(
         // POS omits app providers; its saved theme is applied by the root bootstrap on load.
         if (prefix === 'pos' && (await page.locator('html').getAttribute('data-theme')) !== theme) {
           await page.reload();
-          await page
-            .getByLabel('Operator', { exact: true })
-            .selectOption(fixture.manager.staffProfileId);
+          await chooseSelectField(
+            page.getByRole('combobox', { name: 'Operator', exact: true }),
+            fixture.manager.staffProfileId
+          );
           await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
           await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
           await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -34,11 +36,13 @@ export async function captureRestaurantStudio(
         );
         const firstControl =
           prefix === 'pos'
-            ? page.getByLabel('Channel', { exact: true })
+            ? page.getByRole('combobox', { name: 'Channel', exact: true })
             : prefix === 'catering'
               ? page.getByRole('button', { name: 'New order', exact: true })
               : page.getByLabel('Branch ID', { exact: true });
+        if (prefix === 'pos') await expect(firstControl).toBeEnabled();
         await firstControl.focus();
+        if (prefix === 'pos') await expect(firstControl).toBeFocused();
         await page.keyboard.press('Tab');
         expect(
           await page.evaluate(() => {

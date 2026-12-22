@@ -52,6 +52,7 @@ describe('transfer card expiry (QA-3)', () => {
         action={vi.fn()}
         branchId="branch-1"
         currentUserId="user-1"
+        approvalKind="PIN"
         transfer={transfer}
         witnesses={[]}
       />
@@ -66,12 +67,17 @@ describe('transfer card expiry (QA-3)', () => {
 });
 
 describe('DEV-80 transfer requests and solo approval', () => {
-  const renderCard = (overrides: Record<string, unknown>, soloApprover = false) =>
+  const renderCard = (
+    overrides: Record<string, unknown>,
+    soloApprover = false,
+    approvalKind: 'CODE' | 'PIN' = 'PIN'
+  ) =>
     render(
       <TransferCard
         action={vi.fn()}
         branchId="branch-1"
         currentUserId="user-1"
+        approvalKind={approvalKind}
         soloApprover={soloApprover}
         transfer={{ ...transfer, ...overrides } as unknown as TransferBoardRow}
         witnesses={[]}
@@ -98,6 +104,19 @@ describe('DEV-80 transfer requests and solo approval', () => {
     expect(screen.getByRole('button', { name: /Approve TR-.* with PIN/ })).toBeInTheDocument();
   });
 
+  it('uses a six-digit code for solo approvals and receipt shortfall witnesses in code mode', () => {
+    const approval = renderCard({ status: 'ALLOCATED' }, true, 'CODE');
+    expect(screen.getByLabelText('Your authenticator code')).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(
+      screen.getByRole('button', { name: /Approve TR-.* with authenticator code/ })
+    ).toBeInTheDocument();
+    approval.unmount();
+    renderCard({ direction: 'INBOUND', status: 'DISPATCHED' }, false, 'CODE');
+    const witness = screen.getByLabelText(/Witness authenticator code/i);
+    expect(witness).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(witness).toHaveAttribute('maxlength', '6');
+  });
+
   it('still waits for a colleague when the allocator is not a solo owner', () => {
     renderCard({ status: 'ALLOCATED' });
     expect(screen.queryByLabelText('Your PIN')).not.toBeInTheDocument();
@@ -111,4 +130,27 @@ describe('DEV-80 transfer requests and solo approval', () => {
       expect(screen.queryByRole('button')).not.toBeInTheDocument();
     }
   );
+});
+
+describe('QA pack 09 transfer dates', () => {
+  it('prints the workspace day for work at 02:00 Karachi', () => {
+    // 21:00 UTC on 10 November is 02:00 on 11 November in Karachi.
+    const late = {
+      ...transfer,
+      createdAt: new Date('2026-11-10T21:00:00.000Z'),
+    } as unknown as TransferBoardRow;
+    render(
+      <TransferCard
+        action={vi.fn()}
+        approvalKind="PIN"
+        branchId="branch-1"
+        currentUserId="user-1"
+        timeZone="Asia/Karachi"
+        transfer={late}
+        witnesses={[]}
+      />
+    );
+    expect(screen.getByTestId('transfer-card')).toHaveTextContent('Requested 11 Nov 2026');
+    expect(screen.getByTestId('transfer-card')).not.toHaveTextContent('10 Nov 2026');
+  });
 });

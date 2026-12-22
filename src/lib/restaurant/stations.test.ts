@@ -307,7 +307,9 @@ describe('deleteStation', () => {
 
   it('deletes an unreferenced station (routing rules cascade)', async () => {
     await deleteStation(db, 'station_1');
-    expect(mocks.stationDelete).toHaveBeenCalledWith({ where: { id: 'station_1' } });
+    expect(mocks.stationDelete).toHaveBeenCalledWith({
+      where: { id: 'station_1', isDefault: false },
+    });
   });
 });
 

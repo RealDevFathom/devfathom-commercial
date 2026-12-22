@@ -50,12 +50,13 @@ export function isRegulatedForDiscount(medicine: {
   return medicine.rx || medicine.restricted || medicine.controlled;
 }
 
-/** The most a line may be discounted under the owner's maximum, rounded down. */
+/** The most a line may be discounted under the owner's maximum, rounded half up to a whole paisa. */
 export function maxDiscountMinorFor(grossMinor: number, maxDiscountBps: number) {
   if (!Number.isSafeInteger(grossMinor) || grossMinor < 0) throw new RangeError('grossMinor');
   // A missing or corrupt maximum fails closed: no discount at all.
   if (!Number.isInteger(maxDiscountBps) || maxDiscountBps <= 0) return 0;
-  return Math.floor((grossMinor * Math.min(maxDiscountBps, BPS)) / BPS);
+  const product = BigInt(grossMinor) * BigInt(Math.min(maxDiscountBps, BPS));
+  return Number((product + BigInt(BPS / 2)) / BigInt(BPS));
 }
 
 /**

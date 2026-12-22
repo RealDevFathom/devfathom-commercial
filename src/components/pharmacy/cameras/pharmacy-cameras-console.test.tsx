@@ -127,7 +127,11 @@ describe('PharmacyCamerasConsole availability and access', () => {
   it('states the module is unavailable without querying cameras', () => {
     mocks.modules = [];
     render(<PharmacyCamerasConsole />);
-    expect(screen.getByRole('status')).toHaveTextContent('not enabled for your organization');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have access to Pharmacy cameras'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('ask a workspace administrator');
+    expect(screen.queryByRole('link', { name: /retry|try again/i })).not.toBeInTheDocument();
     expect(mocks.workspace).toHaveBeenCalledWith(undefined, { enabled: false, retry: false });
   });
 
@@ -140,7 +144,14 @@ describe('PharmacyCamerasConsole availability and access', () => {
       refetch: vi.fn(),
     });
     render(<PharmacyCamerasConsole />);
-    expect(screen.getByRole('alert')).toHaveTextContent('pharmacy owners only');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have access to Camera settings'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('ask the owner');
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   });
 
@@ -230,6 +241,54 @@ describe('PharmacyCamerasConsole presets', () => {
 });
 
 describe('PharmacyCamerasConsole private evidence', () => {
+  it.each(['close button', 'Escape'])('returns focus to the exact opener on %s', async (method) => {
+    const data = workspaceData();
+    mocks.workspace.mockReturnValue(
+      ready({
+        ...data,
+        cameras: [...data.cameras, { ...data.cameras[0], id: 'cam_2', name: 'Second camera' }],
+      })
+    );
+    render(<PharmacyCamerasConsole />);
+    const opener = screen.getAllByRole('button', { name: 'Open private evidence' })[1]!;
+    opener.focus();
+    await act(async () => fireEvent.click(opener));
+
+    const region = screen.getByRole('region', { name: 'Private evidence for Second camera' });
+    expect(region).toHaveFocus();
+    const close = within(region).getByRole('button', { name: 'Close evidence' });
+    close.focus();
+    if (method === 'Escape') fireEvent.keyDown(close, { key: 'Escape' });
+    else fireEvent.click(close);
+
+    expect(region).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Open private evidence' })[1]).toHaveFocus();
+    expect(mocks.revoke).toHaveBeenCalledWith({ cameraId: 'cam_2', grantId: 'grant_1' });
+  });
+
+  it('keeps evidence closed if the grant arrives after dismissal', async () => {
+    let issue: (grant: { id: string }) => void = () => {};
+    mocks.grant.mockReturnValue(
+      new Promise((resolve) => {
+        issue = resolve;
+      })
+    );
+    render(<PharmacyCamerasConsole />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open private evidence' }));
+    const close = screen.getByRole('button', { name: 'Close evidence' });
+    close.focus();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Open private evidence' })).toHaveFocus();
+
+    await act(async () => issue({ id: 'late-grant' }));
+    expect(screen.queryByRole('button', { name: 'Close evidence' })).not.toBeInTheDocument();
+    expect(mocks.revoke).toHaveBeenCalledWith({ cameraId: 'cam_1', grantId: 'late-grant' });
+    expect(mocks.evidence).not.toHaveBeenCalledWith(
+      { cameraId: 'cam_1', grantId: 'late-grant' },
+      expect.anything()
+    );
+  });
+
   it('requests a grant, then reads evidence with it', async () => {
     render(<PharmacyCamerasConsole />);
     await act(async () => {

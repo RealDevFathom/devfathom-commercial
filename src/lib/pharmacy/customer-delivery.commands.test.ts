@@ -8,6 +8,17 @@ vi.mock('./settlement', () => ({
   refundPharmacyTender: vi.fn(),
   saleTotalMinor: () => 1000,
 }));
+// Every refund goes through the routing function; for these cash and prepaid tenders it hands the
+// command to the settlement unchanged, so the settlement mock below still sees it.
+vi.mock('./refund-entry', async () => {
+  const settlement = await import('./settlement');
+  return {
+    refundPharmacyTenderRouted: (...args: [unknown, unknown, unknown, unknown, ...unknown[]]) =>
+      (settlement.refundPharmacyTender as unknown as (...call: unknown[]) => unknown)(
+        ...args.slice(0, 4)
+      ),
+  };
+});
 vi.mock('./sales', () => ({ changeSaleStatus: vi.fn(), returnSaleLine: vi.fn() }));
 vi.mock('./inventory-operations', () => ({ quarantinePart: vi.fn() }));
 vi.mock('./customer-ordering', () => ({ releaseOrderReservations: vi.fn() }));
@@ -253,6 +264,10 @@ it('DEV-825: locks every returned balance, sorted, before the void and the quara
   const lockedAt = db.$queryRaw.mock.invocationCallOrder[index]!;
   expect(lockedAt).toBeLessThan(vi.mocked(changeSaleStatus).mock.invocationCallOrder[0]!);
   expect(lockedAt).toBeLessThan(vi.mocked(quarantinePart).mock.invocationCallOrder[0]!);
+  // DEV-1052: every unit of a physical return is held as a delivery return.
+  expect(vi.mocked(quarantinePart).mock.calls).toHaveLength(2);
+  for (const call of vi.mocked(quarantinePart).mock.calls)
+    expect(call[2]).toEqual(expect.objectContaining({ hold: 'DELIVERY_RETURN' }));
 });
 
 it('DEV-825: locks every reserved balance once, sorted, before quarantining an unsold order', async () => {
@@ -280,6 +295,10 @@ it('DEV-825: locks every reserved balance once, sorted, before quarantining an u
     'lot-b',
   ]);
   expect(quarantinePart).toHaveBeenCalledTimes(2);
+  // DEV-1052: every unit of a physical return is held as a delivery return.
+  expect(vi.mocked(quarantinePart).mock.calls).toHaveLength(2);
+  for (const call of vi.mocked(quarantinePart).mock.calls)
+    expect(call[2]).toEqual(expect.objectContaining({ hold: 'DELIVERY_RETURN' }));
   expect(db.$queryRaw.mock.invocationCallOrder[index]!).toBeLessThan(
     vi.mocked(quarantinePart).mock.invocationCallOrder[0]!
   );

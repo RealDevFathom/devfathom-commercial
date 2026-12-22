@@ -6,6 +6,17 @@ vi.mock('./settlement', async () => ({
   applyPharmacyTender: vi.fn(),
   refundPharmacyTender: vi.fn(),
 }));
+// Every refund goes through the routing function; for these cash and prepaid tenders it hands the
+// command to the settlement unchanged, so the settlement mock below still sees it.
+vi.mock('./refund-entry', async () => {
+  const settlement = await import('./settlement');
+  return {
+    refundPharmacyTenderRouted: (...args: [unknown, unknown, unknown, unknown, ...unknown[]]) =>
+      (settlement.refundPharmacyTender as unknown as (...call: unknown[]) => unknown)(
+        ...args.slice(0, 4)
+      ),
+  };
+});
 vi.mock('./sales', () => ({ changeSaleStatus: vi.fn(), returnSaleLine: vi.fn() }));
 vi.mock('./inventory-operations', () => ({ quarantinePart: vi.fn() }));
 vi.mock('./customer-ordering', () => ({ releaseOrderReservations: vi.fn() }));

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { authenticateApiRequest, auditedApiError } from '@/lib/api-auth';
+import { withApiAuth } from '@/lib/api-auth';
 import { publicRequestOrigin } from '@/lib/http-origin';
-import { recordRestAudit } from '@/server/audit';
 
 /**
  * GET /api/v1/spec
@@ -13,51 +12,27 @@ import { recordRestAudit } from '@/server/audit';
  *
  * Hand the URL of this endpoint + a token to your AI agent and it has
  * everything it needs to operate the hub on behalf of the bound user.
+ *
+ * DEV-1055: served through the shared `withApiAuth` wrapper, so it has the same
+ * per-IP limit before authentication (an invalid token costs a bcrypt compare),
+ * the same per-token limit after it, and the same audit trail as every other
+ * `/api/v1` route. Any valid token works: the scope check alone is skipped, and
+ * the calls an agent then makes are still scope-checked individually.
  */
-export async function GET(request: Request) {
-  // Any valid token works — we don't enforce a scope here. The actual
-  // endpoint calls the agent makes will still be scope-checked individually.
-  // REST-02: this route bypasses withApiAuth, so record the audit manually —
-  // reads of the full API map (and 401 attempts) must leave an audit trail.
-  const start = Date.now();
-  let auth;
-  try {
-    auth = await authenticateApiRequest(request);
-  } catch (err) {
-    return auditedApiError(request, 'spec:read', start, null, err);
-  }
-  if (auth instanceof NextResponse) {
-    recordRestAudit({
-      request,
-      ctx: null,
-      scope: 'spec:read',
-      status: auth.status,
-      durationMs: Date.now() - start,
-    });
-    return auth;
-  }
-
-  const baseUrl = publicRequestOrigin(request);
-  const md = buildSpec(baseUrl);
-
-  recordRestAudit({
-    request,
-    ctx: auth,
-    scope: 'spec:read',
-    status: 200,
-    durationMs: Date.now() - start,
-  });
-
-  return new NextResponse(md, {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/markdown; charset=utf-8',
-      // Don't cache — markdown is generated per-request and includes the
-      // exact base URL of the host serving it
-      'Cache-Control': 'private, no-store',
-    },
-  });
-}
+export const GET = withApiAuth(
+  'spec:read',
+  (_ctx, request) =>
+    new NextResponse(buildSpec(publicRequestOrigin(request)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        // Don't cache — markdown is generated per-request and includes the
+        // exact base URL of the host serving it
+        'Cache-Control': 'private, no-store',
+      },
+    }),
+  { anyScope: true }
+);
 
 function buildSpec(baseUrl: string): string {
   return `# DevFathom API — Full Reference
@@ -387,11 +362,10 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 {
   "clientId": "string (required)",
   "items": [
-    { "description": "string", "quantity": 1, "rate": 100, "amount": 100 }
+    { "description": "string", "quantity": 1, "rate": 100 }
   ],
-  "subtotal": 100,
+  "discount": 0,
   "tax": 0,
-  "total": 100,
   "currency": "USD | PKR",
   "dueDate": "ISO 8601 (required)",
   "projectId": "string",
@@ -399,8 +373,17 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 }
 \`\`\`
 
+The client and optional project must belong to the token's workspace. Both \`discount\`
+and \`tax\` are fixed amounts in the invoice currency and default to zero. The server rounds
+each quantity × rate, discount and tax half up to cents. It sums the rounded lines for
+the subtotal and calculates \`total = subtotal − discount + tax\`. Supplied line amounts,
+subtotals and totals are ignored. Negative amounts and discounts above the subtotal return 400.
+
 ### \`GET /invoices/:id\` / \`PATCH /invoices/:id\`
 Get or update invoice status. \`finance:read\` / \`finance:write\`.
+GET includes \`issuer\` with the agency's legal \`name\` (falling back to display name), invoice
+\`address\` and \`taxId\`. Blank optional fields are \`null\`. If no agency name is available,
+\`issuer\` is \`null\`.
 GET returns the linked client as \`{ id, name }\`. With \`clients:read\` and the Clients module it returns the full client with contacts.
 PATCH body: \`{ "status": "DRAFT | SENT | OVERDUE | CANCELLED" }\`.
 The PATCH endpoint enforces valid status transitions and logs \`invoice_sent\` activity. To mark an

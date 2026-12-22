@@ -66,7 +66,7 @@ describe('DEV-912 staged medicine creation panel', () => {
     expect(screen.getByText(/2 reorder levels were not set/)).toBeVisible();
   });
 
-  it('does not offer the request to a reviewer who cannot edit the catalogue', () => {
+  it('does not offer the request to a reviewer who cannot edit the catalog', () => {
     render(<StagedMedicineCreation batchId="batch_1" initial={{ ...base, canRequest: false }} />);
     expect(screen.queryByRole('button')).toBeNull();
   });
@@ -188,7 +188,7 @@ describe('DEV-912 staged medicine creation panel', () => {
 
   it('DEV-1002: lists the rows that could not be created, with their reasons', async () => {
     const reason =
-      'A value in this row is not accepted by the catalogue. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.';
+      'A value in this row is not accepted by the catalog. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.';
     const listed = (total: number, numbers: number[]) => ({
       total,
       rows: numbers.map((rowNumber) => ({
@@ -234,7 +234,7 @@ describe('DEV-912 staged medicine creation panel', () => {
       batchId: 'batch_1',
     });
     expect(list).toHaveTextContent('Row 18,005: Fixture 18005');
-    expect(list).toHaveTextContent('not accepted by the catalogue');
+    expect(list).toHaveTextContent('not accepted by the catalog');
     expect(screen.getByRole('link', { name: 'Row 18,007: Fixture 18007' })).toHaveAttribute(
       'href',
       '/pharmacy/medicines?branchId=branch_1&sourceId=source_1&batchId=batch_1&rowId=row_18007'
@@ -259,7 +259,7 @@ describe('DEV-912 staged medicine creation panel', () => {
 
   it('DEV-1002: stops and does not continue when many rows were refused for one reason', async () => {
     const message =
-      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalogue. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
+      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalog. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
     mocks.run.mockResolvedValue({ error: message });
     render(
       <StagedMedicineCreation

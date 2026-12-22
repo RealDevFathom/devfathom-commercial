@@ -61,6 +61,107 @@ describe('finance.getFinancialSummary', () => {
     mocks.recurringFindMany.mockResolvedValue([]);
   });
 
+  it('lists overdue unsupported charges without advancing or projecting them', async () => {
+    const date = new Date('2020-01-31');
+    const weekly = { id: 'w', name: 'Weekly rent', interval: 'weekly' };
+    const charges = [
+      { ...weekly, amount: 99 },
+      { id: 'm', name: 'Monthly rent', interval: 'monthly', amount: 12 },
+    ].map((row) => ({ ...row, nextDueDate: date, billingDay: 31, currency: 'USD' }));
+    mocks.recurringFindMany.mockResolvedValue(charges);
+    const router = caller('UTC');
+    const assistant = buildFinanceTools({
+      db: {
+        recurringExpense: { findMany: mocks.recurringFindMany },
+        organization: { findUnique: async () => ({ timezone: 'UTC' }) },
+      },
+      ctx: { organizationId: 'org-1' },
+      isAdmin: true,
+      now: () => new Date(),
+    } as unknown as AssistantHelpers) as unknown as {
+      listRecurringExpenses: { execute(input: object): Promise<unknown[]> };
+    };
+    const unsupported = expect.objectContaining({
+      ...weekly,
+      nextDueDate: date,
+      intervalLabel: 'Interval not supported',
+    });
+    expect(await router.getRecurringExpenses()).toContainEqual(unsupported);
+    expect(await assistant.listRecurringExpenses.execute({})).toContainEqual(unsupported);
+    const summary = await router.getFinancialSummary();
+    expect(summary.unsupported).toEqual([weekly]);
+    // Neither the unsupported expense nor the pending monthly one has posted.
+    expect(summary.monthlyExpense).toEqual([]);
+    expect(summary.yearlyExpense).toEqual([]);
+  });
+
+  it('counts a posted recurring expense once and keeps other currencies separate', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-26T12:34:56Z'));
+      const recurring = {
+        id: 'recurring-1',
+        name: 'Hosting',
+        amount: 100,
+        currency: 'USD',
+        interval: 'monthly',
+        billingDay: 1,
+        category: 'HOSTING',
+        nextDueDate: new Date('2026-10-01'),
+      };
+      const ctx = context('Asia/Karachi');
+      const createMany = vi.fn();
+      const update = vi.fn();
+      const tx = {
+        $queryRaw: async () => [recurring],
+        transaction: { createMany },
+        recurringExpense: { update },
+        recurringExpensePosting: {
+          createManyAndReturn: ({ data }: { data: { dueDate: Date }[] }) => data,
+        },
+      };
+      const finance = financeRouter.createCaller({
+        ...ctx,
+        db: { ...ctx.db, $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx) },
+      } as unknown as TRPCContext);
+      mocks.recurringFindMany.mockResolvedValue([recurring]);
+      await expect(finance.postDueRecurringExpenses()).resolves.toMatchObject({ posted: 1 });
+      const posted = createMany.mock.calls[0]![0].data;
+      expect(posted).toEqual([
+        expect.objectContaining({
+          type: 'EXPENSE',
+          amount: 100,
+          currency: 'USD',
+          date: new Date('2026-09-30T19:00Z'),
+        }),
+      ]);
+      expect(update).toHaveBeenCalledOnce();
+      const income = [{ currency: 'USD', _sum: { amount: 300 } }];
+      const expense = posted.map(({ amount, currency }: { amount: number; currency: string }) => ({
+        currency,
+        _sum: { amount },
+      }));
+      mocks.transactionGroupBy
+        .mockResolvedValueOnce(income)
+        .mockResolvedValueOnce(expense)
+        .mockResolvedValueOnce(income)
+        .mockResolvedValueOnce([...expense, { currency: 'PKR', _sum: { amount: 400 } }]);
+      const summary = await finance.getFinancialSummary();
+      expect(summary.monthlyExpense).toEqual([{ currency: 'USD', amount: 100 }]);
+      expect(summary.monthlyProfit).toEqual([{ currency: 'USD', amount: 200 }]);
+      expect(summary.yearlyExpense).toEqual([
+        { currency: 'USD', amount: 100 },
+        { currency: 'PKR', amount: 400 },
+      ]);
+      expect(summary.yearlyProfit).toEqual([
+        { currency: 'USD', amount: 200 },
+        { currency: 'PKR', amount: -400 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['router', 'assistant'])(
     'uses the Karachi month and day at 00:30 for %s finance',
     async (surface) => {
@@ -70,7 +171,7 @@ describe('finance.getFinancialSummary', () => {
         vi.setSystemTime(at);
         // This stored occurrence was at 23:59 on 31 October in Karachi.
         mocks.recurringFindMany.mockResolvedValue([
-          { nextDueDate: new Date('2026-10-31T18:59Z'), interval: 'monthly' },
+          { nextDueDate: new Date('2026-10-31T18:59Z'), interval: 'monthly', billingDay: 31 },
         ]);
         const server = caller('Asia/Karachi');
         const assistant = buildFinanceTools({
@@ -173,7 +274,7 @@ describe('finance.getFinancialSummary', () => {
         vi.setSystemTime(now);
         const due = new Date('2026-05-01T00:00:00+05:00');
         mocks.recurringFindMany.mockResolvedValue([
-          { id: 'r', name: 'Subscription', interval: 'monthly', nextDueDate: due },
+          { id: 'r', name: 'Subscription', interval: 'monthly', billingDay: 1, nextDueDate: due },
         ]);
         const ctx = context('Asia/Karachi');
         const createMany = vi.fn();
@@ -182,7 +283,11 @@ describe('finance.getFinancialSummary', () => {
           organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
           transaction: { ...ctx.db.transaction, createMany },
           recurringExpense: { ...ctx.db.recurringExpense, update: vi.fn() },
-          $transaction: vi.fn(),
+          $queryRaw: mocks.recurringFindMany,
+          recurringExpensePosting: {
+            createManyAndReturn: ({ data }: { data: { dueDate: Date }[] }) => data,
+          },
+          $transaction: (run: (tx: unknown) => Promise<unknown>) => run(db),
         };
         const router = financeRouter.createCaller({ ...ctx, db } as unknown as TRPCContext);
         const june = new Date('2026-05-31T19:00Z');
@@ -265,7 +370,7 @@ it('bounds date-only transaction searches and new charges on the Karachi clock',
     nextDueDate: '2026-11-02',
   });
   expect(create).toHaveBeenCalledWith({
-    data: expect.objectContaining({ nextDueDate: new Date('2026-11-01T19:00:00Z') }),
+    data: expect.objectContaining({ nextDueDate: new Date('2026-11-01T19:00:00Z'), billingDay: 2 }),
   });
 });
 
@@ -275,14 +380,14 @@ const monthlySchedules = [
   {
     name: '31 January, common year',
     year: 2026,
-    days: [31, ...Array<number>(11).fill(28)],
-    nextDay: 28,
+    days: [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
+    nextDay: 31,
   },
   ...[30, 31].map((start) => ({
     name: start + ' January, leap year',
     year: 2028,
-    days: [start, ...Array<number>(12).fill(29), 28],
-    nextDay: 28,
+    days: [start, 29, start, 30, start, 30, start, start, 30, start, 30, start, start, 28],
+    nextDay: start,
   })),
 ];
 
@@ -298,10 +403,10 @@ describe.each(['America/New_York', 'Asia/Karachi', 'UTC'] as const)(
       ])(
         'posts each month once ($clock, successive=$successive)',
         async ({ clock, successive }) => {
-          function expectedOccurrence(day: number, index: number) {
+          function expectedOccurrence(day: number, index: number, posting = false) {
             const carrier = new Date(Date.UTC(year, index, day));
             const label = carrier.toISOString().slice(0, 10);
-            if (clock === 'legacy UTC date') return carrier;
+            if (!posting && clock === 'legacy UTC date') return carrier;
             // At 00:30 on these fixture dates New York observes daylight time on
             // April–November firsts in 2026, and March–October month ends.
             const month = carrier.getUTCMonth() + 1;
@@ -311,13 +416,15 @@ describe.each(['America/New_York', 'Asia/Karachi', 'UTC'] as const)(
               'Asia/Karachi': '+05:00',
               UTC: 'Z',
             };
-            return new Date(label + 'T00:30:00' + offsets[zone]);
+            return new Date(label + (posting ? 'T00:00:00' : 'T00:30:00') + offsets[zone]);
           }
-          const expected = days.map(expectedOccurrence);
+          const expected = days.map((day, index) => expectedOccurrence(day, index));
+          const ledgerDates = days.map((day, index) => expectedOccurrence(day, index, true));
           const expense = {
             id: 'r',
             name: 'Subscription',
             interval: 'monthly',
+            billingDay: days[0],
             nextDueDate: expected[0]!,
           };
           mocks.recurringFindMany.mockImplementation(async () => [{ ...expense }]);
@@ -335,7 +442,11 @@ describe.each(['America/New_York', 'Asia/Karachi', 'UTC'] as const)(
               ...ctx.db.recurringExpense,
               update: ({ data }: { data: { nextDueDate: Date } }) => Object.assign(expense, data),
             },
-            $transaction: vi.fn(),
+            $queryRaw: mocks.recurringFindMany,
+            recurringExpensePosting: {
+              createManyAndReturn: ({ data }: { data: { dueDate: Date }[] }) => data,
+            },
+            $transaction: (run: (tx: unknown) => Promise<unknown>) => run(db),
           };
           const router = financeRouter.createCaller({ ...ctx, db } as unknown as TRPCContext);
           const assistant = buildFinanceTools({
@@ -364,15 +475,60 @@ describe.each(['America/New_York', 'Asia/Karachi', 'UTC'] as const)(
             expect((await router.postDueRecurringExpenses()).posted).toBe(
               successive ? 0 : expected.length
             );
-            expect(posted).toEqual(expected);
+            expect(posted).toEqual(ledgerDates);
             expect((await router.postDueRecurringExpenses()).posted).toBe(0);
-            expect(posted).toEqual(expected);
+            expect(posted).toEqual(ledgerDates);
             expect(expense.nextDueDate).toEqual(expectedOccurrence(nextDay, days.length));
           } finally {
             vi.useRealTimers();
           }
         }
       );
+    });
+  }
+);
+
+it.each(['weekly', 'daily', 'constructor'])(
+  'refuses to save interval %s in plain words',
+  async (interval) => {
+    const ctx = context('UTC');
+    const create = vi.fn();
+    const router = financeRouter.createCaller({
+      ...ctx,
+      db: { ...ctx.db, recurringExpense: { create } },
+    } as unknown as TRPCContext);
+    await expect(
+      router.createRecurringExpense({
+        name: 'Subscription',
+        amount: 12,
+        category: 'SOFTWARE',
+        interval,
+        nextDueDate: new Date('2027-01-01'),
+      })
+    ).rejects.toThrow('Choose monthly, quarterly or yearly');
+    expect(create).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['monthly', 'quarterly', 'yearly'])(
+  'stores the Karachi billing day for a %s charge',
+  async (interval) => {
+    const ctx = context('Asia/Karachi');
+    const create = vi.fn();
+    const router = financeRouter.createCaller({
+      ...ctx,
+      db: { ...ctx.db, recurringExpense: { create } },
+    } as unknown as TRPCContext);
+    const nextDueDate = new Date('2027-01-30T19:00:00Z');
+    await router.createRecurringExpense({
+      name: 'Service',
+      amount: 12,
+      category: 'SOFTWARE',
+      interval,
+      nextDueDate,
+    });
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ interval, nextDueDate, billingDay: 31 }),
     });
   }
 );

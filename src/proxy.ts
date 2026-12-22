@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { getPlatformSession } from '@/lib/platform/auth';
 import { proxyRequestHeaders } from '@/lib/security/proxy-request-headers';
 import {
   canReadPlatformRoute,
@@ -78,6 +77,7 @@ export async function proxy(request: Request) {
   if (isPrivateUploadPath(pathname)) return new NextResponse(null, { status: 404 });
   const { requestHeaders, hostWithPort, csp } = proxyRequestHeaders(request);
   const host = hostWithPort.replace(/:\d+$/, '').replace(/\.$/, '');
+  const supplierOrderPage = /^\/supplier\/po\/[^/]+\/?$/.test(pathname);
   const next = () => {
     const response = NextResponse.next({ request: { headers: requestHeaders } });
     // Next uses the proxy's response header in place of the handler's policy.
@@ -89,8 +89,8 @@ export async function proxy(request: Request) {
     if (pathname === '/demo' || pathname.startsWith('/demo/')) {
       response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     }
-    if (pathname === '/receipt' || pathname.startsWith('/receipt/')) {
-      // A receipt link is private: never indexed, cached, or leaked as a referrer.
+    if (supplierOrderPage || pathname === '/receipt' || pathname.startsWith('/receipt/')) {
+      // A bearer link is private: never indexed, cached, or leaked as a referrer.
       response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
       response.headers.set('Referrer-Policy', 'no-referrer');
       response.headers.set('Cache-Control', 'private, no-store');
@@ -117,6 +117,8 @@ export async function proxy(request: Request) {
     if (!isPlatformHost) {
       return NextResponse.redirect(new URL('/dashboard', request.url));
     }
+    // Keep platform auth and its database dependencies off the tenant proxy path.
+    const { getPlatformSession } = await import('@/lib/platform/auth');
     if (pathname === '/platform/login') {
       // The verifier is the source of truth here, rather than the presence of
       // a cookie. This also keeps the successful destination server-owned and
@@ -145,6 +147,13 @@ export async function proxy(request: Request) {
   // deployment's canonical URL and authenticates with its own bearer secret.
   if (isPlatformApi && !isCronWorker && !isPlatformHost) {
     return NextResponse.json({ error: 'Not found.' }, { status: 404 });
+  }
+
+  if (supplierOrderPage) {
+    if (isPlatformHost) return new NextResponse(null, { status: 404 });
+    if (request.method !== 'GET' && request.method !== 'HEAD')
+      return new NextResponse(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+    return next();
   }
 
   // Framework assets and API routes must bypass host-level page redirects.
@@ -201,8 +210,10 @@ export async function proxy(request: Request) {
   return next();
 }
 
-// These exact route handlers apply the API header policy themselves and bound
-// the multipart stream. All other paths keep Next's 8 MB proxy clone limit.
+// These upload handlers and the single-segment tRPC route apply the API
+// header policy themselves. They enforce their limits while reading the
+// original stream, without Next first buffering it in proxy.
 export const config = {
-  matcher: '/((?!api/(?:upload|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
+  matcher:
+    '/((?!api/(?:upload|trpc/[^/]+|pharmacy/(?:supplier-documents/upload|payment-photo/upload|portal/prescription-upload)|restaurant/menu-import/upload|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
 };

@@ -22,11 +22,22 @@ import { isNoExpiryDate } from './product-class';
 import { SINDH_CASH_MEMO_LIVE } from './sindh-cash-memo-hold';
 
 import type { SaleUnitKind } from './counter-pricing';
+import {
+  formatMinorGrouped,
+  localizeReceiptNumber,
+  type CounterReceiptLocale,
+} from './receipt-number';
 
-export type CounterReceiptLocale = 'en' | 'ur';
+export {
+  formatMinor,
+  formatMinorGrouped,
+  localizeReceiptNumber,
+  type CounterReceiptLocale,
+} from './receipt-number';
 
 /** Regulatory identity in force when this receipt's sale completed. */
 export type PharmacyReceiptTaxIdentity = {
+  registeredName?: string;
   address?: string | null;
   phone?: string | null;
   licenceNumber?: string | null;
@@ -81,6 +92,7 @@ export type CounterReceiptLine = {
 };
 
 export type CounterReceiptTender = {
+  paymentDetails?: string | null;
   tenderId: string;
   type: string;
   amountMinor: number;
@@ -90,6 +102,11 @@ export type CounterReceiptTender = {
 };
 
 export type CounterReceipt = {
+  receiptLayout?: import('./receipt-layout').PharmacyReceiptLayout;
+  receiptLogoPng?: string;
+  registeredName?: string;
+  printFacts?: Record<CounterReceiptLocale, import('@/lib/receipts/preview').ReceiptPreviewFacts>;
+
   dispensingLabelSources?: DispensingLabelSource[];
   /** Supplied by settled receipt reads; optional only for legacy in-memory callers. */
   taxIdentity?: PharmacyReceiptTaxIdentity;
@@ -104,6 +121,7 @@ export type CounterReceipt = {
    * branch number because a block leased before branch-wide numbering repeated one.
    */
   offlineReference?: number | null;
+  offlineSoldDay?: string;
   branchName: string;
   businessDate: string | null;
   completedAt: string | null;
@@ -151,6 +169,8 @@ type Strings = {
   tendered: string;
   change: string;
   tenders: string;
+  noSlipDetails: string;
+  noTransferDetails: string;
   invoice: string;
   cashier: string;
   offlineReference: string;
@@ -200,6 +220,8 @@ export const COUNTER_RECEIPT_STRINGS: Readonly<Record<CounterReceiptLocale, Stri
     tendered: 'Tendered',
     change: 'Change',
     tenders: 'Payments',
+    noSlipDetails: 'No slip details',
+    noTransferDetails: 'No transfer details',
     invoice: 'Receipt',
     cashier: 'Cashier',
     offlineReference: 'Printed offline as receipt',
@@ -253,6 +275,8 @@ export const COUNTER_RECEIPT_STRINGS: Readonly<Record<CounterReceiptLocale, Stri
     tendered: 'ادا شدہ',
     change: 'واپسی',
     tenders: 'ادائیگیاں',
+    noSlipDetails: 'کارڈ سلپ کی تفصیلات درج نہیں',
+    noTransferDetails: 'بینک ٹرانسفر کی تفصیلات درج نہیں',
     invoice: 'رسید',
     cashier: 'کیشیئر',
     offlineReference: 'آف لائن چھپی رسید نمبر',
@@ -289,52 +313,23 @@ export const COUNTER_RECEIPT_DIRECTION: Readonly<Record<CounterReceiptLocale, 'l
   ur: 'rtl',
 };
 
-/**
- * Minor units as a fixed two-decimal string, computed on integers.
- *
- * Never divides by 100 in floating point: `Math.round(x / 100 * 100)` is how a
- * receipt total starts disagreeing with the ledger by a paisa.
- */
-export function formatMinor(amountMinor: number, locale: CounterReceiptLocale = 'en'): string {
-  if (!Number.isSafeInteger(amountMinor)) return localizeReceiptNumber('0.00', locale);
-  const negative = amountMinor < 0;
-  const absolute = Math.abs(amountMinor);
-  const major = Math.floor(absolute / 100);
-  const fraction = absolute % 100;
-  return localizeReceiptNumber(
-    `${negative ? '-' : ''}${major}.${String(fraction).padStart(2, '0')}`,
-    locale
-  );
-}
-
-/** Extended Arabic-Indic digits (U+06F0–U+06F9), the digit set Urdu uses. */
-const URDU_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'] as const;
-/** Arabic decimal separator (U+066B), CLDR's decimal for `ur-u-nu-arabext`. */
-const URDU_DECIMAL_SEPARATOR = '٫';
-
-/**
- * An already-computed ASCII receipt number rendered in the locale's digits.
- *
- * Deliberately a character mapping rather than `Intl.NumberFormat`: the amount
- * is computed once on integers, and the glyphs must not depend on the ICU data
- * a given browser or Node build ships (bidi marks, grouping, a missing
- * numbering system). English stays byte-for-byte unchanged.
- */
-export function localizeReceiptNumber(value: string, locale: CounterReceiptLocale): string {
-  if (locale !== 'ur') return value;
-  return value.replace(/[0-9.]/g, (char) =>
-    char === '.' ? URDU_DECIMAL_SEPARATOR : URDU_DIGITS[Number(char)]!
-  );
-}
-
 /** DEV-637: "Printed offline as receipt 12" when replay renumbered the sale, else null. */
 export function receiptOfflineReferenceLine(
-  receipt: Pick<CounterReceipt, 'offlineReference'>,
+  receipt: Pick<CounterReceipt, 'offlineReference' | 'offlineSoldDay'>,
   locale: CounterReceiptLocale
 ): string | null {
-  if (!receipt.offlineReference) return null;
-  const number = localizeReceiptNumber(String(receipt.offlineReference), locale);
-  return `${COUNTER_RECEIPT_STRINGS[locale].offlineReference} ${number}`;
+  const lines = [];
+  if (receipt.offlineReference)
+    lines.push(
+      `${COUNTER_RECEIPT_STRINGS[locale].offlineReference} ${localizeReceiptNumber(String(receipt.offlineReference), locale)}`
+    );
+  if (receipt.offlineSoldDay)
+    lines.push(
+      locale === 'ur'
+        ? `آف لائن فروخت کی تاریخ ${localizeReceiptNumber(receipt.offlineSoldDay, locale)}`
+        : `Sold offline on ${receipt.offlineSoldDay}`
+    );
+  return lines.join(' · ') || null;
 }
 
 /** ISO timestamp reduced to the date a receipt prints. */
@@ -410,7 +405,7 @@ export function receiptLineLabel(line: CounterReceiptLine, locale: CounterReceip
         ? strings.noExpiry
         : `${strings.expiry} ${formatReceiptDate(line.expiresAt)}`,
     `${line.quantity} ${strings.saleUnit[line.saleUnit]}`,
-    formatMinor(line.lineTotalMinor, locale),
+    formatMinorGrouped(line.lineTotalMinor, locale),
   ].join(' · ');
 
   const full = `${identity} (${line.presentation}) · ${tail}`;
@@ -436,7 +431,7 @@ export function receiptPromotionLabel(
   locale: CounterReceiptLocale
 ): string | null {
   if (!line.promotionName || line.discountMinor <= 0) return null;
-  const label = `${COUNTER_RECEIPT_STRINGS[locale].promotion}: ${line.promotionName} (-${formatMinor(line.discountMinor - (line.tierDiscountMinor ?? 0) - (line.billDiscountMinor ?? 0), locale)})`;
+  const label = `${COUNTER_RECEIPT_STRINGS[locale].promotion}: ${line.promotionName} (-${formatMinorGrouped(line.discountMinor - (line.tierDiscountMinor ?? 0) - (line.billDiscountMinor ?? 0), locale)})`;
   return label.length <= 160 ? label : label.slice(0, 160);
 }
 
@@ -447,12 +442,12 @@ function footerFor(
 ): string {
   const strings = COUNTER_RECEIPT_STRINGS[locale];
   const parts = [
-    `${strings.gross} ${formatMinor(receipt.totals.grossMinor, locale)}`,
-    `${strings.discount} ${formatMinor(receipt.totals.discountMinor, locale)}`,
+    `${strings.gross} ${formatMinorGrouped(receipt.totals.grossMinor, locale)}`,
+    `${strings.discount} ${formatMinorGrouped(receipt.totals.discountMinor, locale)}`,
     ...receiptTierLines(receipt, locale),
-    `${strings.net} ${formatMinor(receipt.totals.netMinor, locale)}`,
-    `${strings.tendered} ${formatMinor(receipt.totals.tenderedMinor, locale)}`,
-    `${strings.change} ${formatMinor(receipt.totals.changeMinor, locale)}`,
+    `${strings.net} ${formatMinorGrouped(receipt.totals.netMinor, locale)}`,
+    `${strings.tendered} ${formatMinorGrouped(receipt.totals.tenderedMinor, locale)}`,
+    `${strings.change} ${formatMinorGrouped(receipt.totals.changeMinor, locale)}`,
   ];
   if (receipt.receiptNumber === null) parts.push(strings.noReceiptNumber);
   if (reprint) parts.push(strings.reprint);
@@ -464,6 +459,27 @@ export class PharmacyCounterReceiptError extends Error {
   constructor(readonly reason: 'EMPTY_RECEIPT' | 'INVALID_DOCUMENT') {
     super(reason);
   }
+}
+
+export function missingReceiptPaymentDetails(
+  type: string,
+  label: string | null | undefined,
+  locale: CounterReceiptLocale
+) {
+  const strings = COUNTER_RECEIPT_STRINGS[locale];
+  if (type === 'CARD' && label === COUNTER_RECEIPT_STRINGS.en.noSlipDetails) {
+    return strings.noSlipDetails;
+  }
+  if (type === 'BANK_TRANSFER' && label === COUNTER_RECEIPT_STRINGS.en.noTransferDetails) {
+    return strings.noTransferDetails;
+  }
+  return null;
+}
+
+export function receiptTenderLine(tender: CounterReceiptTender, locale: CounterReceiptLocale) {
+  const label = missingReceiptPaymentDetails(tender.type, tender.paymentDetails, locale);
+  const name = COUNTER_RECEIPT_STRINGS[locale].tenderName[tender.type] ?? tender.type;
+  return `${name}: ${formatMinorGrouped(tender.amountMinor, locale)}${label ? ' (' + label + ')' : ''}`;
 }
 
 /** Sum recorded cash only; legacy receipts may not retain the amount handed over. */
@@ -575,12 +591,15 @@ export function formatReceiptIssuedAt(value: string | null): string {
  */
 export function receiptTierLines(
   receipt: Pick<CounterReceipt, 'lines'>,
-  locale: CounterReceiptLocale
+  locale: CounterReceiptLocale,
+  separator = ' · '
 ) {
   const billMinor = receipt.lines.reduce((sum, line) => sum + (line.billDiscountMinor ?? 0), 0);
   const bill =
     billMinor > 0
-      ? [`${COUNTER_RECEIPT_STRINGS[locale].billDiscount}: -${formatMinor(billMinor, locale)}`]
+      ? [
+          `${COUNTER_RECEIPT_STRINGS[locale].billDiscount}: -${formatMinorGrouped(billMinor, locale)}`,
+        ]
       : [];
   const tiers = new Map<string, number>();
   for (const line of receipt.lines)
@@ -590,7 +609,7 @@ export function receiptTierLines(
     ...bill,
     ...[...tiers].map(
       ([name, minor]) =>
-        `${COUNTER_RECEIPT_STRINGS[locale].tierDiscount} · ${name}: -${formatMinor(minor, locale)}`
+        `${COUNTER_RECEIPT_STRINGS[locale].tierDiscount}${separator}${name}: -${formatMinorGrouped(minor, locale)}`
     ),
   ];
 }

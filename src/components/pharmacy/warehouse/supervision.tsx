@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { trpc } from '@/lib/trpc';
+import { cn } from '@/lib/utils';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectField } from '@/components/ui/select-field';
@@ -403,9 +404,19 @@ export function QualityReview({
                   Open branch supplier returns
                 </Link>
               )}
-              {row.status === 'DISPOSE' && canOperateStock && (
+              {row.status === 'DISPOSE' && (
+                <Quiet>
+                  {row.remainingDisposalUnits === 0
+                    ? 'No units remaining for witnessed write-off'
+                    : `${row.remainingDisposalUnits} ${row.remainingDisposalUnits === 1 ? 'unit' : 'units'} remaining for witnessed write-off`}
+                </Quiet>
+              )}
+              {row.status === 'DISPOSE' && row.remainingDisposalUnits > 0 && canOperateStock && (
                 <Link
-                  className={buttonVariants({ variant: 'outline' })}
+                  className={cn(
+                    buttonVariants({ variant: 'outline' }),
+                    'h-auto min-h-11 max-w-full text-center whitespace-normal'
+                  )}
                   href={'/pharmacy/inventory?branch=' + encodeURIComponent(branchId)}
                 >
                   Record witnessed write-off in inventory

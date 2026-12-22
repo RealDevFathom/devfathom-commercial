@@ -2,10 +2,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { can, subjectFromSession } from '@/lib/abac';
-import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   cancelMyCustomerOrder,
   completeCustomerOrder,
+  eligibleOrderRunners,
   listMyCustomerOrders,
   listStaffCustomerOrders,
   listStorefrontCatalog,
@@ -27,7 +27,10 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
+import { ORDERING_REACH, reachesAllBranches } from '@/lib/pharmacy/branch-admission';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
+import { counterCustomerPhoneFilters } from '@/lib/pharmacy/counter-customer-phone';
+import { portalWhatsAppReady, readPortalWhatsAppConfig } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
@@ -65,6 +68,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertInOrganization } from '../org-refs';
 import { capabilityProcedure, protectedProcedure, router, type TRPCContext } from '../trpc';
+import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const branchId = z.string().trim().min(1).max(128);
 const staffProcedure = capabilityProcedure('pharmacy:orders');
@@ -82,37 +86,31 @@ const outsideScope = () =>
   new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
 
 /**
- * DEV-845: a live tenant admin or owner reaches every active branch without an
- * assignment. The user record decides, not the session role, and any explicit
- * DENY rule (override or role) withdraws the exception, as in owner-access.
+ * DEV-845 / OW3: whoever works at every branch reaches every active branch without an
+ * assignment: the owner, or a holder of the personal all-branches grant (`branchReach`), and only
+ * when no live DENY rule exists. Role ADMIN and `admin:access` do not cross branches.
  */
 async function hasTenantWideOrdersAccess(
   ctx: TRPCContext,
   organizationId: string,
   actorId: string
 ): Promise<boolean> {
+  // As before OW3: anyone with ANY live DENY rule (personal or role) is never organisation-wide
+  // here, a holder of the grant included.
   const member = await ctx.db.user.findFirst({
     where: { id: actorId, organizationId, status: 'ACTIVE' },
     select: {
-      role: true,
-      status: true,
-      organizationRole: {
-        select: {
-          key: true,
-          isSystem: true,
-          permissions: { select: { capability: true, effect: true } },
-        },
-      },
+      organizationRole: { select: { permissions: { select: { effect: true } } } },
       permissionOverrides: {
         where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        select: { capability: true, effect: true },
+        select: { effect: true },
       },
     },
   });
   if (!member) return false;
   const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
   if (rules.some((rule) => rule.effect === 'DENY')) return false;
-  return member.role === 'ADMIN' || hasAllCapabilityAccess(member);
+  return reachesAllBranches(ctx.db, { organizationId, actorId }, ORDERING_REACH);
 }
 
 /** The session tenant and actor, or UNAUTHORIZED / FORBIDDEN. */
@@ -127,7 +125,7 @@ function staffActor(ctx: TRPCContext) {
 /**
  * DEV-845: `pharmacy:orders` says what a staff member may do; this says where.
  * A staff procedure acts only at a branch the session user holds an active
- * assignment to. A live tenant admin or owner keeps every active branch, and
+ * assignment to. The owner or an all-branches holder (with no live DENY rule) keeps every active branch, and
  * that exception is written to the audit entry. A solo owner assigned to the
  * branch passes on the assignment alone.
  */
@@ -238,10 +236,46 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'STAFF_ACCESS_REQUIRED'
           ? 'FORBIDDEN'
-          : 'BAD_REQUEST';
+          : error.reason === 'REQUEST_KEY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
   }
   throw error;
+}
+
+async function authorizeOrderRefund(
+  ctx: TRPCContext,
+  scope: LedgerScope,
+  managerPin: string | undefined,
+  action: string
+) {
+  const actor = ctx.session?.user;
+  if (
+    !actor ||
+    !(await actorMayRefund(ctx.db, actor)) ||
+    !(await actorManagesBranchDrawers(ctx.db, actor, scope.organizationId, scope.branchId, {
+      source: 'TRPC',
+    }))
+  )
+    throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
+  // An independent transaction, so a refused PIN commits its lockout strike.
+  const pin = managerPin
+    ? await authenticateRefundPin({
+        organizationId: scope.organizationId,
+        actorId: scope.actorId,
+        pin: managerPin,
+        action,
+      })
+    : { blocked: REFUND_PIN_BLOCKED };
+  annotateAudit(ctx, {
+    metadata: refundApprovalAudit({
+      initiatedById: scope.actorId,
+      approverId: scope.actorId,
+      pin,
+    }),
+  });
+  if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
 }
 
 const subscriptionId = z.string().min(1).max(128);
@@ -254,6 +288,13 @@ const orderLine = z
     packLevelId: z.string().min(1),
     saleUnit: z.literal('PACK'),
     quantity: z.number().int().positive().max(100),
+    quotedPack: z
+      .object({
+        unitsPerPack: z.number().int().positive(),
+        unitPriceMinor: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -275,27 +316,10 @@ export const pharmacyOrderingRouter = router({
             )),
           // DEV-647 / DEV-786: a physical return that refunds cash or returns a completed sale
           // needs a manager or owner PIN.
-          authorizeRefund: async () => {
-            if (!(await actorMayRefund(ctx.db, ctx.session.user)))
-              throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
-            // An independent transaction, so a refused PIN commits its lockout strike.
-            const pin = input.managerPin
-              ? await authenticateRefundPin({
-                  organizationId: scope.organizationId,
-                  actorId: scope.actorId,
-                  pin: input.managerPin,
-                  action: 'pharmacyOrdering.deliveryCommand',
-                })
-              : { blocked: REFUND_PIN_BLOCKED };
-            annotateAudit(ctx, {
-              metadata: refundApprovalAudit({
-                initiatedById: scope.actorId,
-                approverId: scope.actorId,
-                pin,
-              }),
-            });
-            if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
-          },
+          // P37: the refund is paid from any open till of the branch, so the actor must also
+          // pass the counter's drawer decision (explicit counter DENY wins, branch assignment).
+          authorizeRefund: () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.deliveryCommand'),
         });
       });
     } catch (error) {
@@ -304,9 +328,16 @@ export const pharmacyOrderingRouter = router({
   }),
   branches: protectedProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements.organizationId;
+    // Staff are offered only the branches they are assigned to; the owner and an
+    // all-branches holder keep every branch. A customer sees every branch they can order from.
+    const staffBranches = (await isStaff(ctx)) ? await staffBranchIds(ctx) : null;
     const [branches, organization, customer] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
+        where: {
+          organizationId,
+          active: true,
+          ...(staffBranches ? { id: { in: staffBranches } } : {}),
+        },
         select: { id: true, name: true, city: true, addressLine: true },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),
@@ -326,7 +357,15 @@ export const pharmacyOrderingRouter = router({
     .input(z.object({ branchId, search: z.string().trim().max(120).optional() }).strict())
     .query(async ({ ctx, input }) =>
       ctx.db.$transaction(async (tx) =>
-        listStorefrontCatalog(txDb(tx), await scopeFor(ctx, input.branchId), input.search)
+        listStorefrontCatalog(
+          txDb(tx),
+          // A staff caller reads only a branch they are assigned to (or all branches for the
+          // owner / all-branches holder); a portal customer keeps the customer scope.
+          (await isStaff(ctx))
+            ? await staffScopeFor(ctx, input.branchId)
+            : await scopeFor(ctx, input.branchId),
+          input.search
+        )
       )
     ),
 
@@ -345,6 +384,7 @@ export const pharmacyOrderingRouter = router({
           addressLine: z.string().trim().min(1).max(300).optional(),
           city: z.string().trim().min(1).max(120).optional(),
           deliveryInstructions: z.string().trim().max(500).optional(),
+          clientRequestKey: z.string().trim().min(8).max(128),
           lines: z.array(orderLine).min(1).max(30),
         })
         .strict()
@@ -352,15 +392,12 @@ export const pharmacyOrderingRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const staff = await isStaff(ctx);
-        // DEV-845: ordering for another customer is staff-only, so it takes the
-        // staff branch boundary; a customer ordering for themselves does not.
-        const onBehalf = staff && input.customerId !== undefined;
+        // DEV-845: any staff caller is bound to their branch scope, whether or not they order
+        // on behalf of a customer; a portal customer ordering for themselves is not.
         return await ctx.db.$transaction(async (tx) =>
           placeCustomerOrder(
             txDb(tx),
-            onBehalf
-              ? await staffScopeFor(ctx, input.branchId)
-              : await scopeFor(ctx, input.branchId),
+            staff ? await staffScopeFor(ctx, input.branchId) : await scopeFor(ctx, input.branchId),
             { ...input, staff }
           )
         );
@@ -390,48 +427,54 @@ export const pharmacyOrderingRouter = router({
     ),
 
   // DEV-845: runners at the caller's assigned branches (every branch for a tenant admin or owner).
-  runners: staffProcedure.query(async ({ ctx }) => {
-    const organizationId = ctx.entitlements.organizationId;
-    const branchIds = await staffBranchIds(ctx);
-    if (branchIds?.length === 0) return [];
-    return ctx.db.user.findMany({
-      where: {
-        organizationId,
-        organizationRoleId: { not: null },
-        status: 'ACTIVE',
-        ...(branchIds
-          ? {
-              pharmacyBranchAssignments: {
-                some: { organizationId, active: true, branchId: { in: branchIds } },
-              },
-            }
-          : {}),
-      },
-      select: { id: true, name: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-    });
-  }),
+  runners: staffProcedure
+    .input(z.object({ branchId }).strict().optional())
+    .query(async ({ ctx, input }) => {
+      if (input) {
+        const scope = await staffScopeFor(ctx, input.branchId);
+        return eligibleOrderRunners(ctx.db, scope.organizationId, [scope.branchId]);
+      }
+      return eligibleOrderRunners(
+        ctx.db,
+        ctx.entitlements.organizationId,
+        await staffBranchIds(ctx)
+      );
+    }),
 
   // DEV-845: customers seen at the caller's assigned branches (an order, a sale
-  // or a refill subscription there); every customer for a tenant admin or owner.
-  customers: staffProcedure.query(async ({ ctx }) => {
-    const organizationId = ctx.entitlements.organizationId;
-    const branchIds = await staffBranchIds(ctx);
-    if (branchIds?.length === 0) return [];
-    const atBranch = branchIds ? { some: { organizationId, branchId: { in: branchIds } } } : null;
-    return ctx.db.pharmacyCustomer.findMany({
-      where: {
-        organizationId,
-        active: true,
-        ...(atBranch
-          ? { OR: [{ orders: atBranch }, { sales: atBranch }, { refillSubscriptions: atBranch }] }
-          : {}),
-      },
-      select: { id: true, displayName: true, phoneLast4: true },
-      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
-      take: 200,
-    });
-  }),
+  // or a refill subscription there); every customer for the owner or an all-branches holder.
+  customers: staffProcedure
+    .input(z.object({ query: z.string().trim().max(120) }).optional())
+    .query(async ({ ctx, input }) => {
+      const organizationId = ctx.entitlements.organizationId;
+      const branchIds = await staffBranchIds(ctx);
+      if (branchIds?.length === 0) return [];
+      const atBranch = branchIds ? { some: { organizationId, branchId: { in: branchIds } } } : null;
+      return ctx.db.pharmacyCustomer.findMany({
+        where: {
+          organizationId,
+          active: true,
+          ...(input?.query
+            ? {
+                AND: [
+                  {
+                    OR: [
+                      { displayName: { contains: input.query, mode: 'insensitive' as const } },
+                      ...counterCustomerPhoneFilters(input.query, organizationId),
+                    ],
+                  },
+                ],
+              }
+            : {}),
+          ...(atBranch
+            ? { OR: [{ orders: atBranch }, { sales: atBranch }, { refillSubscriptions: atBranch }] }
+            : {}),
+        },
+        select: { id: true, displayName: true, phoneLast4: true },
+        orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+        take: input === undefined ? 200 : 10,
+      });
+    }),
 
   transition: staffProcedure
     .input(
@@ -439,7 +482,19 @@ export const pharmacyOrderingRouter = router({
         .object({
           branchId,
           orderId: z.string().min(1),
-          action: z.enum(['accept', 'pack', 'ready', 'dispatch', 'cancel', 'expire']),
+          action: z.enum([
+            'accept',
+            'pack',
+            'ready',
+            'dispatch',
+            'cancel',
+            'expire',
+            'notCollected',
+          ]),
+          reason: z.string().trim().min(1).max(160).optional(),
+          verifiedLotIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
+          deviceId: z.string().trim().min(1).max(128).optional(),
+          managerPin: z.string().trim().min(1).max(128).optional(),
           runnerUserId: z.string().min(1).optional(),
           deliveryDistanceMeters: z
             .number()
@@ -451,10 +506,20 @@ export const pharmacyOrderingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.action === 'notCollected' && isSupportSessionActor(ctx)) {
+        annotateAudit(ctx, { skipInput: true, metadata: { supportSessionRefused: true } });
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'A support session cannot close an uncollected order.',
+        });
+      }
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          transitionCustomerOrder(txDb(tx), await staffScopeFor(ctx, input.branchId), input)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          const scope = await staffScopeFor(ctx, input.branchId);
+          return transitionCustomerOrder(txDb(tx), scope, input, () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.transition')
+          );
+        });
       } catch (error) {
         fail(error);
       }
@@ -479,6 +544,7 @@ export const pharmacyOrderingRouter = router({
   // DEV-15 (#762): customer PWA. A sign-in link for one customer; the customer
   // signs in with a code sent to their stored phone.
   portalLink: staffProcedure
+    .meta(refuseSupportSession)
     .input(z.object({ branchId, customerId: z.string().trim().min(1).max(128) }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
@@ -506,7 +572,15 @@ export const pharmacyOrderingRouter = router({
         await bindBranch(txDb(tx), scope.branchId);
         return listPortalQueue(txDb(tx), scope);
       });
-      return { requests, canVerifyPrescriptions: pharmacist, canConfirmPayments: counter };
+      return {
+        requests,
+        canVerifyPrescriptions: pharmacist,
+        canConfirmPayments: counter,
+        canSendCodes: portalWhatsAppReady(
+          ctx.entitlements.organizationId,
+          await readPortalWhatsAppConfig(ctx.entitlements.organizationId)
+        ),
+      };
     }),
 
   portalDecide: protectedProcedure

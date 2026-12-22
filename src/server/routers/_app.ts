@@ -75,6 +75,7 @@ import { pharmacySopRouter } from './pharmacy-sop';
 import { pharmacyPrintingRouter } from './pharmacy-printing';
 import { pharmacySalesRouter } from './pharmacy-sales';
 import { pharmacyCardTerminalRouter } from './pharmacy-card-terminal';
+import { pharmacyProviderRefundsRouter } from './pharmacy-provider-refunds';
 import { pharmacyBranchAssignmentsRouter } from './pharmacy-branch-assignments';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 import { pharmacyFinanceRouter } from './pharmacy-finance';
@@ -87,7 +88,10 @@ import { pharmacySupplierPriceListsRouter } from './pharmacy-supplier-price-list
 import { pharmacyAccessRouter } from './pharmacy-access';
 import { aiSettingsRouter } from './ai-settings';
 
+import { walletCardsRouter } from './wallet-cards';
+
 export const appRouter = router({
+  walletCards: walletCardsRouter,
   aiSettings: aiSettingsRouter,
   hotelProperty: hotelPropertyRouter,
   hotelRates: hotelRatesRouter,
@@ -157,11 +161,13 @@ export const appRouter = router({
   pharmacyPharmacistCheck: pharmacyPharmacistCheckRouter,
   pharmacyRxSoloShift: pharmacyRxSoloShiftRouter,
   pharmacyPin: pharmacyPinRouter,
+  accountPin: pharmacyPinRouter,
   pharmacyDispensing: pharmacyDispensingRouter,
   pharmacySafety: pharmacySafetyRouter,
   pharmacySop: pharmacySopRouter,
   pharmacySales: pharmacySalesRouter,
   pharmacyCardTerminal: pharmacyCardTerminalRouter,
+  pharmacyProviderRefunds: pharmacyProviderRefundsRouter,
   pharmacyPrinting: pharmacyPrintingRouter,
   pharmacyBranchAssignments: pharmacyBranchAssignmentsRouter,
   pharmacyReports: pharmacyReportsRouter,

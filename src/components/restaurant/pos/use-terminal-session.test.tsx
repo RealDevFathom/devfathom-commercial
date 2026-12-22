@@ -89,19 +89,17 @@ describe('Shared enrolled terminal transport', () => {
   it.each(['renewal rejected', 'retry rejected', 'unrelated denial'])(
     'does not loop or bypass a denial when %s',
     async (failure) => {
-      const fetch = vi
-        .fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(
-          response(
-            {
-              error:
-                failure === 'unrelated denial'
-                  ? 'This operator lacks permission.'
-                  : 'Missing or invalid POS composer proof.',
-            },
-            403
-          )
-        );
+      const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+        response(
+          {
+            error:
+              failure === 'unrelated denial'
+                ? 'This operator lacks permission.'
+                : 'Missing or invalid POS composer proof.',
+          },
+          403
+        )
+      );
       if (failure === 'renewal rejected')
         fetch.mockResolvedValueOnce(response({ error: 'Wrong operator.' }, 403));
       if (failure === 'retry rejected') {

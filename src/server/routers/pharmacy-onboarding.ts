@@ -1,3 +1,4 @@
+import { claimUploadOrThrow } from '../upload-claims';
 /**
  * PLAT-02 / PLAT-03 tenant surfaces — the twelve-step onboarding checklist, the
  * branch regulatory profile, and the activation status the operator reads when
@@ -17,7 +18,8 @@
  * Every query carries an explicit `organizationId` predicate. Forced row-level
  * security is the second wall and never the only one (UX rule 16).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -79,6 +81,7 @@ import {
   type FbrTier1Answers,
 } from '@/lib/pharmacy/fbr-tier1';
 import { readLicenceRenewalReminders } from '@/lib/pharmacy/licence-renewal-operations';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { recordAudit } from '../audit';
 import { adminProcedure, assertModuleLicensed, router, type TRPCContext } from '../trpc';
@@ -103,7 +106,13 @@ const gateInput = z.enum(
 );
 
 function badRequest(field: string, message: string): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message, cause: fieldError(field, message) });
+  const cause = fieldError(field, message);
+  // tRPC wraps non-Error causes and loses the issues the form needs on provinceCode.
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message,
+    cause: field === 'provinceCode' ? new z.ZodRealError(cause.issues) : cause,
+  });
 }
 
 const coverageBranchInput = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
@@ -126,6 +135,7 @@ const fbrTier1Rupees = z
 /** #709 — the FBR Tier-1 self-check answers. The result is never accepted from the client. */
 const fbrTier1Input = z
   .object({
+    requestId: z.uuid().optional(),
     chainOutlet: fbrTier1Choice,
     airConditionedMallOrPlaza: fbrTier1Choice,
     electricityBillRupees12Months: fbrTier1Rupees,
@@ -188,14 +198,17 @@ async function readOverview(ctx: TRPCContext) {
     select: { displayName: true, status: true, vertical: true, packageId: true, timezone: true },
   });
   const [evaluated, currentProfile] = await Promise.all([
-    evaluatePharmacyReadiness(ctx.db, organizationId, now),
+    evaluatePharmacyReadiness(ctx.db, organizationId, now, { everyBranch: true }),
     ctx.db.branchRegulatoryProfile.findFirst({
       where: {
         organizationId,
         // DEV-298: a profile dated today is current from the workspace's local midnight.
         ...regulatoryProfileInForceWhere(now, organization?.timezone),
       },
-      select: { licenceValidTo: true },
+      select: {
+        licenceValidTo: true,
+        branch: { select: { businessDayEndsAtHistory: true } },
+      },
       orderBy: { effectiveFrom: 'desc' },
     }),
   ]);
@@ -203,6 +216,10 @@ async function readOverview(ctx: TRPCContext) {
   const checklist = pharmacyOnboardingChecklist(readiness, {
     at: now,
     licenceValidTo: currentProfile?.licenceValidTo,
+    clock: {
+      timeZone: organization?.timezone,
+      dayEnd: currentProfile?.branch?.businessDayEndsAtHistory,
+    },
   });
   return {
     organization: {
@@ -252,6 +269,32 @@ async function jurisdictionsInForce(ctx: TRPCContext, at: Date) {
   });
 }
 
+// Keep intentional re-attestations and annual rechecks distinct, even with identical answers.
+// The same authenticated submission can reuse its immutable history entry after a lost response.
+function submissionId(ctx: TRPCContext, action: 'gate' | 'tier1', requestId: string) {
+  const user = ctx.session!.user;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        ctx.entitlements.organizationId,
+        user.id,
+        user.isSupportSession === true,
+        user.supportSessionId,
+        user.platformUserId,
+        action,
+        requestId,
+      ])
+    )
+    .digest('hex');
+}
+function changedSubmission() {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message:
+      'This submission has already been recorded with different details. Submit the revised details separately.',
+  });
+}
+
 export const pharmacyOnboardingRouter = router({
   /** The workspace-home checklist and the activation status beside it. */
   overview: adminProcedure.query(({ ctx }) => readOverview(ctx)),
@@ -269,6 +312,7 @@ export const pharmacyOnboardingRouter = router({
       z
         .object({
           gate: gateInput,
+          requestId: z.uuid().optional(),
           evidenceRef: z
             .string({ message: 'Say where the evidence for this step is recorded.' })
             .trim()
@@ -291,6 +335,23 @@ export const pharmacyOnboardingRouter = router({
 
       const recordedAt = new Date();
       await ctx.db.$transaction(async (tx) => {
+        const eventId = input.requestId ? submissionId(ctx, 'gate', input.requestId) : randomUUID();
+        if (input.requestId) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventId}, 0))`;
+          const prior = await tx.pharmacyOnboardingEvent.findFirst({
+            where: { id: eventId, organizationId, actorId },
+            select: { gate: true, evidenceRef: true, note: true },
+          });
+          if (prior) {
+            if (
+              prior.gate !== input.gate ||
+              prior.evidenceRef !== input.evidenceRef ||
+              prior.note !== (input.note || null)
+            )
+              throw changedSubmission();
+            return;
+          }
+        }
         // The gate rows hang off the onboarding state by organization, and no
         // other surface creates it, so this is where it comes into existence.
         await tx.pharmacyOnboardingState.upsert({
@@ -324,7 +385,7 @@ export const pharmacyOnboardingRouter = router({
         // evidence. This is the record an inspection reads.
         await tx.pharmacyOnboardingEvent.create({
           data: {
-            id: randomUUID(),
+            id: eventId,
             organizationId,
             gate: input.gate,
             fromStatus: previous?.status ?? null,
@@ -349,10 +410,12 @@ export const pharmacyOnboardingRouter = router({
    * licences inside a 90/60/30/7-day renewal window, with each one's renewal
    * checklist. Owner/admin only, like the rest of this router.
    */
-  licenceRenewals: fbrTier1Procedure.query(({ ctx }) =>
+  licenceRenewals: fbrTier1Procedure.query(async ({ ctx }) =>
     readLicenceRenewalReminders(ctx.db, {
       organizationId: ctx.entitlements.organizationId,
       timeZone: ctx.organization?.timezone,
+      // Branch licences only for the branches this person is admitted to.
+      branchIds: [...(await admittedBranchIdsFor(ctx))],
     })
   ),
 
@@ -377,6 +440,26 @@ export const pharmacyOnboardingRouter = router({
     };
     const evaluation = evaluateFbrTier1(answers);
     await ctx.db.$transaction(async (tx) => {
+      const submission = input.requestId ? submissionId(ctx, 'tier1', input.requestId) : undefined;
+      if (submission) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${submission}, 0))`;
+        const prior = await tx.auditLog.findFirst({
+          where: {
+            organizationId,
+            actorId: user.id,
+            action: FBR_TIER1_CHECK_ACTION,
+            targetType: FBR_TIER1_CHECK_TARGET_TYPE,
+            targetId: organizationId,
+            outcome: 'SUCCESS',
+            metadata: { path: ['submissionId'], equals: submission },
+          },
+          select: { input: true },
+        });
+        if (prior) {
+          if (!isDeepStrictEqual(prior.input, answers)) throw changedSubmission();
+          return;
+        }
+      }
       await recordAudit(
         {
           organizationId,
@@ -400,6 +483,7 @@ export const pharmacyOnboardingRouter = router({
             criteria: evaluation.criteria,
           },
           metadata: {
+            ...(submission && { submissionId: submission }),
             rulesVersion: evaluation.rulesVersion,
             disclaimer: evaluation.disclaimer,
             ...(user.isSupportSession
@@ -440,8 +524,9 @@ export const pharmacyOnboardingRouter = router({
       const timeZone = organization?.timezone;
       // DEV-298: a version dated today is effective from the workspace's local midnight.
       const startedAt = regulatoryStartInstant(now, timeZone);
+      const admitted = await admittedBranchIdsFor(ctx);
       const branches = await ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
+        where: { organizationId, active: true, id: { in: [...admitted] } },
         orderBy: { name: 'asc' },
         select: { id: true, name: true, city: true, addressLine: true, provinceCode: true },
       });
@@ -583,9 +668,15 @@ export const pharmacyOnboardingRouter = router({
   pharmacistCoverage: adminProcedure.input(coverageBranchInput).query(async ({ ctx, input }) => {
     const organizationId = ctx.entitlements.organizationId;
     const now = new Date();
+    await requireAdmittedBranch(ctx, input.branchId);
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { organizationId, id: input.branchId, active: true },
-      select: { id: true, pharmacistCoverageHours: true, pharmacistCoverageRevision: true },
+      select: {
+        id: true,
+        provinceCode: true,
+        pharmacistCoverageHours: true,
+        pharmacistCoverageRevision: true,
+      },
     });
     if (!branch) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Choose an active branch.' });
@@ -601,7 +692,10 @@ export const pharmacyOnboardingRouter = router({
         ...regulatoryProfileInForceWhere(now, organization?.timezone),
       },
       orderBy: { version: 'desc' },
-      select: { jurisdictionRuleSet: { select: { pharmacistCoverageRule: true } } },
+      select: {
+        provinceCode: true,
+        jurisdictionRuleSet: { select: { pharmacistCoverageRule: true } },
+      },
     });
     const stored = branch.pharmacistCoverageHours as { timeZone?: unknown } | null;
     return {
@@ -612,9 +706,11 @@ export const pharmacyOnboardingRouter = router({
           : coverageTimeZone(organization?.timezone),
       windows: storedCoverageWindows(branch.pharmacistCoverageHours),
       revision: branch.pharmacistCoverageRevision,
-      liveSaleHoursCheck: presenceHoursCheckEnabled(
-        profile?.jurisdictionRuleSet.pharmacistCoverageRule
-      ),
+      // A change of province keeps the dated profile as history, not as the new province's rules.
+      liveSaleHoursCheck:
+        profile !== null &&
+        sameProvince(profile.provinceCode, branch.provinceCode) &&
+        presenceHoursCheckEnabled(profile.jurisdictionRuleSet.pharmacistCoverageRule),
     };
   }),
 
@@ -637,6 +733,7 @@ export const pharmacyOnboardingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
       const user = ctx.session.user;
+      await requireAdmittedBranch(ctx, input.branchId);
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true, name: true, pharmacistCoverageHours: true },
@@ -730,6 +827,7 @@ export const pharmacyOnboardingRouter = router({
   setBranchProvince: adminProcedure.input(branchProvinceInput).mutation(async ({ ctx, input }) => {
     const organizationId = ctx.entitlements.organizationId;
     const user = ctx.session.user;
+    await requireAdmittedBranch(ctx, input.branchId);
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { organizationId, id: input.branchId, active: true },
       select: { id: true, name: true, provinceCode: true },
@@ -799,6 +897,7 @@ export const pharmacyOnboardingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
       const effectiveFrom = midnightUtc(input.effectiveFrom);
+      await requireAdmittedBranch(ctx, input.branchId);
 
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
@@ -834,6 +933,7 @@ export const pharmacyOnboardingRouter = router({
       });
       if (!activePlaceholder) {
         const placeholderField = [
+          'registeredName',
           'premisesAddressLine',
           'premisesCity',
           'premisesPhone',
@@ -921,6 +1021,7 @@ export const pharmacyOnboardingRouter = router({
             provinceCode: input.provinceCode,
             jurisdictionRuleSetId: jurisdiction.id,
             premises: {
+              ...(input.registeredName ? { registeredName: input.registeredName } : {}),
               addressLine: input.premisesAddressLine,
               city: input.premisesCity,
               phone: input.premisesPhone?.trim() || null,
@@ -945,6 +1046,14 @@ export const pharmacyOnboardingRouter = router({
               controlledRegisterYears: input.retentionControlledRegisterYears,
             },
           },
+        });
+        await claimUploadOrThrow(tx, input.licenceEvidenceFileRef, ctx.session.user.id, {
+          type: 'PHARMACY_LICENCE_EVIDENCE',
+          id: branch.id,
+        });
+        await claimUploadOrThrow(tx, input.qualifiedPersonCoverageRosterRef, ctx.session.user.id, {
+          type: 'PHARMACY_COVERAGE_ROSTER',
+          id: branch.id,
         });
       });
 

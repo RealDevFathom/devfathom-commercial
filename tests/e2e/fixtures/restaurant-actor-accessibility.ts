@@ -1,5 +1,12 @@
 import { expect, type Page } from '@playwright/test';
 import pg from 'pg';
+import {
+  assertAcceptanceBrowser,
+  assertAcceptanceDatabase,
+  readAcceptanceReceipt,
+} from '../../../scripts/restaurant-acceptance-target';
+import { restaurantE2eEnvironment } from '../../../scripts/restaurant-e2e-database';
+import { completeRestaurantApprovalSetup } from './restaurant-approval-setup';
 import { signInPlatformActor } from './restaurant-platform-auth';
 
 export type ActorKey = 'superAdmin' | 'agency' | 'restaurantAdmin' | 'restaurantOperator';
@@ -189,6 +196,48 @@ export async function signInAs(page: Page, key: ActorKey) {
   await waitForAuthenticatedApp(page, actor.loginPath);
   if (key === 'agency') expect(new URL(page.url()).pathname).not.toBe('/login');
   return new URL(page.url()).origin;
+}
+
+/**
+ * DEV-961 requires the seeded approver to enroll once per disposable database.
+ * Use only in suites with trace, video and automatic screenshots disabled.
+ */
+export async function signInRestaurantAdmin(page: Page) {
+  const env = restaurantE2eEnvironment();
+  const database = new URL(env.RESTAURANT_E2E_DATABASE_URL!);
+  const origin = actorBaseUrl('chai-chowk.localhost').origin;
+  if (
+    !['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname) ||
+    database.href !== env.RESTAURANT_ACTOR_RUNTIME_DATABASE_URL ||
+    origin !== `http://chai-chowk.localhost:${Number(env.PLAYWRIGHT_PORT ?? 4319)}`
+  ) {
+    throw new Error('Restaurant admin setup requires the local Chai Chowk fixture.');
+  }
+  return signInSeededApprover(page, origin);
+}
+
+/** This runner owns a separate app and requires its own private acceptance receipt. */
+export async function signInCateringAdmin(page: Page) {
+  const receipt = readAcceptanceReceipt();
+  const origin = assertAcceptanceBrowser(process.env.PLAYWRIGHT_BASE_URL, receipt);
+  const database = assertAcceptanceDatabase(process.env.DATABASE_URL, receipt);
+  if (
+    process.env.RESTAURANT_INTEGRATED_E2E !== '1' ||
+    !receipt.database.startsWith('restaurant_growth_test_catering_') ||
+    database !== process.env.RESTAURANT_E2E_DATABASE_URL ||
+    database !== process.env.RESTAURANT_ACTOR_RUNTIME_DATABASE_URL ||
+    actorFixture.restaurantAdmin.password !== process.env.SEED_PASSWORD ||
+    origin !== actorBaseUrl('chai-chowk.localhost').origin
+  ) {
+    throw new Error('Catering admin setup requires the local Chai Chowk acceptance fixture.');
+  }
+  return signInSeededApprover(page, origin);
+}
+
+async function signInSeededApprover(page: Page, origin: string) {
+  await signInAs(page, 'restaurantAdmin');
+  await completeRestaurantApprovalSetup(page, origin, actorFixture.restaurantAdmin.password);
+  return origin;
 }
 
 export async function assertNoRawDatabaseIds(page: Page) {

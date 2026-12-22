@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
@@ -59,6 +59,7 @@ const DONE_RE = /done|complete|ship|closed|live|merged/i;
 
 export function ProjectDetailContent({ projectId }: { projectId: string }) {
   const router = useRouter();
+  const statusId = useId();
   const utils = trpc.useUtils();
   const { data: session } = useSession();
   const { data: project, isLoading } = trpc.projects.getById.useQuery({ id: projectId });
@@ -269,8 +270,14 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">Status</label>
+                <label
+                  htmlFor={statusId}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusId}
                   value={editStatus}
                   onChange={(e) => setEditStatus(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"

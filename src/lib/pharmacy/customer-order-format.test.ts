@@ -7,6 +7,7 @@ describe('customer order formatting', () => {
     expect(formatOrderMoney(123456789, 'PKR')).toBe('PKR 1,234,567.89');
     expect(formatOrderMoney(5, 'PKR')).toBe('PKR 0.05');
     expect(formatOrderMoney(-250000, 'PKR')).toBe('-PKR 2,500.00');
+    expect(formatOrderMoney(BigInt('9007199254740993'), 'PKR')).toBe('PKR 90,071,992,547,409.93');
   });
 
   it('formats Karachi time deterministically with a plain space', () => {

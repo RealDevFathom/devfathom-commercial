@@ -270,10 +270,10 @@ function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
   ];
   return (
     <section
-      aria-label="Catalogue medicine this updates"
+      aria-label="Catalog medicine this updates"
       className="min-w-0 space-y-2 rounded-sm border border-border-subtle p-3"
     >
-      <h4 className="text-sm font-semibold text-text-strong">Catalogue medicine this updates</h4>
+      <h4 className="text-sm font-semibold text-text-strong">Catalog medicine this updates</h4>
       <dl className="grid min-w-0 gap-2 sm:grid-cols-3">
         {rows.map(([label, value]) => (
           <div key={label} className="min-w-0">
@@ -292,7 +292,7 @@ function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
 }
 
 const CATALOGUE_REVIEW_DENIED =
-  'Confirming connector proposals needs the pharmacy:catalogue-review permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
+  'Confirming connector proposals needs the “Approve medicine catalog changes” permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
 
 export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth[] }) {
   const [source, setSource] = useState<ReferenceSource>('manual-file');
@@ -325,9 +325,16 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
   const candidates = trpc.pharmacyMedicine.referenceCandidates.useQuery(undefined, {
     retry: false,
   });
+  // Connector proposals require a review grant even when a solo owner can approve catalog edits.
+  const canReviewProposals =
+    !queueAccess.error && canDecide && queueAccess.data?.ownerPinApproval === false;
   const proposals = trpc.pharmacyMedicine.referenceConnectorProposals.useQuery(undefined, {
+    enabled: canReviewProposals,
     retry: false,
   });
+  // Disabling the query can leave the previous reviewer's rows in the cache.
+  const visibleProposals =
+    canReviewProposals && !proposals.error && !proposals.isPending ? proposals.data : undefined;
   const decideProposal = trpc.pharmacyMedicine.decideReferenceConnectorProposal.useMutation({
     onSuccess: async () => {
       setSoloReviewPin('');
@@ -572,7 +579,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
             <p className="mt-2 text-xs text-text-muted">
               Upload the DRAP registered-products export. Columns are matched automatically and rows
               pre-fill names, strength, form and Rx or controlled flags as official regulator data.
-              Rows matching a registration number already in the catalogue become update proposals.
+              Rows matching a registration number already in the catalog become update proposals.
               Nothing is saved until a pharmacist confirms it, and prices are never changed.
             </p>
           ) : null}
@@ -717,16 +724,33 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
         role="region"
         aria-label="Connector proposals"
       >
-        <p className="mb-4 text-sm text-text-muted">
-          Confirm the imported reference values to create a reviewable draft. Confirmation does not
-          make a medicine saleable.
-        </p>
-        {proposals.isPending ? (
+        {queueAccess.error ? (
+          <div role="alert" className="space-y-3 text-sm text-destructive">
+            <p>Could not check your permission to review connector proposals.</p>
+            <Button variant="outline" size="touch" onClick={() => void queueAccess.refetch()}>
+              Retry access check
+            </Button>
+          </div>
+        ) : !queueAccess.data ? (
+          <p role="status" className="text-sm text-text-muted">
+            Checking access to connector proposals…
+          </p>
+        ) : !canReviewProposals ? (
+          <p role="note" className="text-sm text-text-muted">
+            {CATALOGUE_REVIEW_DENIED}
+          </p>
+        ) : (
+          <p className="mb-4 text-sm text-text-muted">
+            Confirm the imported reference values to create a reviewable draft. Confirmation does
+            not make a medicine saleable.
+          </p>
+        )}
+        {canReviewProposals && proposals.isPending ? (
           <p role="status" className="text-sm text-text-muted">
             Loading reference proposals…
           </p>
         ) : null}
-        {proposals.error ? (
+        {canReviewProposals && proposals.error ? (
           <div role="alert" className="space-y-3 text-sm text-destructive">
             <p>
               {proposals.error.data?.code === 'FORBIDDEN'
@@ -738,16 +762,16 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
             </Button>
           </div>
         ) : null}
-        {!proposals.error && proposals.data?.length === 0 ? (
+        {visibleProposals?.length === 0 ? (
           <p className="text-sm text-text-muted">No reference proposals await confirmation.</p>
         ) : null}
-        {decideProposal.error ? (
+        {visibleProposals && decideProposal.error ? (
           <p role="alert" className="mb-3 text-sm text-destructive">
             {decideProposal.error.message}
           </p>
         ) : null}
         <div className="space-y-4">
-          {proposals.data?.map((proposal) => {
+          {visibleProposals?.map((proposal) => {
             const values = referenceProposalValues(proposal.payload);
             const name =
               values.productName ?? proposal.targetMedicine?.productName ?? 'Reference update';
@@ -899,7 +923,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   {(['ACCEPT', 'REJECT', 'DEFER'] as const).map((action) => (
                     <Button
                       key={action}
-                      size="sm"
+                      size="touch"
                       variant={action === 'REJECT' ? 'destructive' : 'outline'}
                       disabled={!reviewAssertionIds.length || isReviewing}
                       aria-describedby={reviewAssertionIds.length ? undefined : reviewNoteId}
@@ -920,7 +944,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   ))}
                   <Button
                     className="sm:ml-auto"
-                    size="sm"
+                    size="touch"
                     disabled={!publishAssertionIds.length || isPublishing}
                     aria-describedby={publishAssertionIds.length ? undefined : publishNoteId}
                     onClick={() =>
@@ -963,7 +987,12 @@ const ReferencePreview = memo(function ReferencePreview({
   preview: NormalizedMedicineReferenceRow[];
 }) {
   return preview.length ? (
-    <div className="mt-5 overflow-x-auto rounded-md border border-border-subtle">
+    <div
+      role="region"
+      aria-label="Medicine reference preview"
+      tabIndex={0}
+      className="mt-5 overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
       <table className="w-full min-w-[780px] text-left text-sm">
         <thead className="bg-surface-sunken font-mono text-xs uppercase tracking-wide text-text-muted">
           <tr>

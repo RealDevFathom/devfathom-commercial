@@ -33,13 +33,62 @@ export function workspaceTimezone(value: string | null | undefined): string {
 }
 
 /**
+ * The zone a pharmacy screen shows times in: the organisation's stored zone, or
+ * Asia/Karachi when none is stored (null, undefined or an empty string).
+ */
+export function pharmacyShopTimezone(value: string | null | undefined): string {
+  return value || 'Asia/Karachi';
+}
+
+/** Use four digits for early years and keep all five for the day after 9999-12-31. */
+function dayKey(date: Date): string {
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** Read local fields as UTC for comparison, reusing one formatter throughout a search. */
+function workspaceClock(zone: string, day: number, includeHour = false) {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    // A search near 0001-01-01 can land in 1 BC, which Intl also calls year 1.
+    era: new Date(day).getUTCFullYear() <= 1 ? 'short' : undefined,
+    ...(includeHour ? ({ hour: '2-digit', hourCycle: 'h23' } as const) : {}),
+  });
+  return (instant: number) => {
+    const field = Object.fromEntries(
+      formatter.formatToParts(instant).map((part) => [part.type, part.value])
+    );
+    const year = Number(field.year);
+    const date = new Date(0);
+    date.setUTCFullYear(
+      field.era === 'BC' ? 1 - year : year,
+      Number(field.month) - 1,
+      Number(field.day)
+    );
+    if (includeHour) date.setUTCHours(Number(field.hour) % 24);
+    return date;
+  };
+}
+
+/**
  * Today in the workspace's zone ({@link workspaceTimezone}), as a date input's
  * `YYYY-MM-DD` value: the business day the counter stamps and the day close
  * opens on.
  */
 export function workspaceToday(timeZone: string | null | undefined, now = new Date()): string {
+  const zone = workspaceTimezone(timeZone);
+  // Local dates can fall in the year before or after the UTC year.
+  if (now.getUTCFullYear() <= 1000 || now.getUTCFullYear() >= 9999) {
+    const localDate = workspaceClock(zone, now.getTime());
+    return dayKey(localDate(now.getTime()));
+  }
   return new Intl.DateTimeFormat('en-CA', {
-    timeZone: workspaceTimezone(timeZone),
+    timeZone: zone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -105,35 +154,19 @@ export function workspaceZoneLabel(timeZone: string | null | undefined): string 
 }
 
 /**
- * The first instant of the calendar date `day` (given as that date's UTC-midnight
- * milliseconds) on the clock of a valid IANA `zone`: usually local midnight, or
- * the end of a daylight-saving gap that swallows midnight. Every zone's offset
- * lies within ±15 hours, so the local date is still the day before at `day`
- * − 15 h and has reached it by `day` + 15 h; a binary search between them finds
- * the boundary to the millisecond, whatever transitions fall nearby.
+ * Find where the wall clock reaches the requested whole hour (midnight by default)
+ * on `day`, given as that date's UTC-midnight milliseconds. Search within ±15 hours
+ * of the target to cover every zone offset. If daylight saving skips the hour, the
+ * boundary falls at the end of the gap.
  */
-function workspaceDayStart(day: number, zone: string): Date {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-  });
-  // The local calendar date of an instant, as the UTC-midnight milliseconds of that date:
-  // numbers compare correctly for every year, where `YYYY-MM-DD` strings stop at 9999.
-  const localDay = (instant: number) => {
-    const field = Object.fromEntries(
-      parts.formatToParts(new Date(instant)).map((part) => [part.type, Number(part.value)])
-    );
-    const date = new Date(0);
-    date.setUTCFullYear(field.year!, field.month! - 1, field.day!);
-    return date.getTime();
-  };
-  let before = day - 15 * 3_600_000;
-  let reached = day + 15 * 3_600_000;
+function workspaceDayStart(day: number, zone: string, hour = 0): Date {
+  const localHour = workspaceClock(zone, day, hour !== 0);
+  const target = day + hour * 3_600_000;
+  let before = target - 15 * 3_600_000;
+  let reached = target + 15 * 3_600_000;
   while (reached - before > 1) {
     const middle = before + Math.floor((reached - before) / 2);
-    if (localDay(middle) < day) before = middle;
+    if (localHour(middle).getTime() < target) before = middle;
     else reached = middle;
   }
   return new Date(reached);
@@ -142,17 +175,21 @@ function workspaceDayStart(day: number, zone: string): Date {
 /**
  * The instants bounding the inclusive workspace dates `from`..`to`: the start
  * of `from` and the start of the day after `to`, both on the workspace clock
- * ({@link workspaceTimezone}). Filter event timestamps with `>= from` and `< to`.
+ * ({@link workspaceTimezone}). Each boundary defaults to midnight unless
+ * `startHourOn` supplies its local start hour for that date.
+ * Filter event timestamps with `>= from` and `< to`.
  */
 export function workspaceDateRange(
   from: string,
   to: string,
-  timeZone: string | null | undefined
+  timeZone: string | null | undefined,
+  startHourOn?: (day: string) => number
 ): { from: Date; to: Date } {
   const zone = workspaceTimezone(timeZone);
+  const start = (day: number) => workspaceDayStart(day, zone, startHourOn?.(dayKey(new Date(day))));
   return {
-    from: workspaceDayStart(Date.parse(`${from}T00:00:00.000Z`), zone),
-    to: workspaceDayStart(Date.parse(`${to}T00:00:00.000Z`) + 86_400_000, zone),
+    from: start(Date.parse(`${from}T00:00:00.000Z`)),
+    to: start(Date.parse(`${to}T00:00:00.000Z`) + 86_400_000),
   };
 }
 
@@ -179,27 +216,46 @@ function zoneOffsetMs(instant: number, zone: string): number {
 }
 
 const MINUTE_INPUT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/;
+const ISO_INSTANT = z.iso.datetime({ offset: true });
 
 /**
  * A `datetime-local` picker value (`2026-05-01T09:30`, no zone) read on the
- * workspace's wall clock, as an ISO instant. A value that already carries a
- * zone, or is not a picker value, passes through unchanged.
+ * workspace's wall clock, as an ISO instant. If it exactly matches the minute
+ * displayed for the original ISO instant, keep that instant verbatim. A new or
+ * changed ambiguous wall time resolves to the earlier instant. A value that
+ * already carries a zone, or is not a picker value, passes through unchanged.
  */
 export function workspaceInstantFromInput(
   raw: string,
-  timeZone: string | null | undefined
+  timeZone: string | null | undefined,
+  original?: string
 ): string {
   const match = MINUTE_INPUT.exec(raw);
   if (!match) return raw;
+  if (
+    original &&
+    ISO_INSTANT.safeParse(original).success &&
+    raw === workspaceMinuteInput(original, timeZone)
+  ) {
+    return original;
+  }
   const zone = workspaceTimezone(timeZone);
   const naive = Date.parse(`${match[1]}T${match[2]}:${match[3] ?? '00'}.000Z`);
   if (!Number.isFinite(naive)) return raw;
   let instant = naive - zoneOffsetMs(naive, zone);
   instant = naive - zoneOffsetMs(instant, zone);
+  // A fall-back may give this wall time a second, earlier instant at the
+  // pre-transition offset. Confirm the match so skipped times behave as before.
+  const earlier = naive - zoneOffsetMs(instant - 86_400_000, zone);
+  if (earlier < instant && earlier + zoneOffsetMs(earlier, zone) === naive) instant = earlier;
   return new Date(instant).toISOString().replace('.000Z', 'Z');
 }
 
-/** The `datetime-local` value for an instant on the workspace clock; empty when invalid. */
+/**
+ * The minute-precision `datetime-local` value on the workspace clock, or empty
+ * when invalid. Both occurrences of a repeated minute look the same, so pass
+ * the original instant separately to {@link workspaceInstantFromInput} on submit.
+ */
 export function workspaceMinuteInput(
   value: Date | string,
   timeZone: string | null | undefined

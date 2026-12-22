@@ -152,6 +152,7 @@ const CATEGORY_LABELS: Readonly<Record<string, string>> = {
 
 /** Exact actions whose generated name would read awkwardly. */
 const ACTION_LABELS: Readonly<Record<string, string>> = {
+  'camera.playback': 'Viewed camera recording',
   'auth.login': 'Signed in',
   'auth.logout': 'Signed out',
   'auth.loginFailed': 'Failed sign-in',

@@ -6,6 +6,7 @@ import { assertBranchTransferAllowed, BranchTransferPolicyError } from './branch
 import { postInterbranchTransferEntry } from './finance-postings';
 import { parseGs1DataMatrix } from './gs1-datamatrix';
 import { PharmacyInventoryError } from './inventory';
+import { transferLineTransitReason } from './inventory-operations';
 import { normalizeMedicineText } from './medicine';
 import { parseShelfLabelCode, shelfLabelCode } from './shelf-label-code';
 import {
@@ -308,7 +309,9 @@ async function lockMedicineStock(db: ScopedDb, scope: LedgerScope, medicineIds: 
   await lockStockRowsFrom(db, scope.organizationId, source, { batch: 'share', balance: true });
 }
 
-type Bucket = { id: string; disposition: PharmacyStockDisposition };
+type Bucket =
+  | { id: string; disposition: Exclude<PharmacyStockDisposition, 'IN_TRANSIT'> }
+  | { id: string; disposition: 'IN_TRANSIT'; transferLineId: string };
 
 async function reservedArrangement(db: ScopedDb, scope: LedgerScope, reservationId: string) {
   const posted = await db.pharmacyStockMovement.aggregate({
@@ -349,6 +352,9 @@ async function move(
         inventoryLotId: lot.id,
         stockLocationId: leg.id,
         disposition: leg.disposition,
+        ...(leg.disposition === 'IN_TRANSIT' && {
+          reason: transferLineTransitReason(leg.transferLineId),
+        }),
         kind,
         quantityUnits: units * sign,
         sealedPackDelta: arrangement.sealedPacks * sign,
@@ -1197,7 +1203,7 @@ export async function dispatchWarehouseTransfer(
       lot,
       r.quantityUnits,
       { id: stagingId, disposition: 'WAREHOUSE_RESERVED' },
-      { id: r.sourceStockLocationId, disposition: 'IN_TRANSIT' },
+      { id: r.sourceStockLocationId, disposition: 'IN_TRANSIT', transferLineId: line.id },
       'wh:dispatch:' + r.id,
       await reservedArrangement(db, scope, r.id)
     );

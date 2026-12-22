@@ -65,7 +65,7 @@ export function LoyaltyCustomerSearch({
         </StudioSelect>
       </label>
       <label className="grid w-full gap-2 text-sm sm:w-80">
-        Name, phone or loyalty number
+        Name or phone number
         <Input
           type="search"
           name="query"

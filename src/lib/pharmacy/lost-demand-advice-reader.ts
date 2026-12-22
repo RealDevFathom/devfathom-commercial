@@ -2,6 +2,8 @@ import 'server-only';
 
 import { outstandingTransferLine } from './transfer-manifest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { Prisma, type Medicine, type UnfulfilledDemandEvent } from '@/generated/prisma/client';
+import { ELIGIBLE_DEMAND_EVENT } from './demand-event-eligibility';
 import { blockReasonFor } from './inventory';
 import { loadStockCandidatesForRead } from './stock-ledger';
 import { procurementBranchIds } from './procurement-access';
@@ -336,6 +338,57 @@ async function alternateFacts(
   return alternates;
 }
 
+type DemandMedicine = Pick<Medicine, 'id' | 'productName' | 'brandName'> & {
+  strengths: StrengthRow[];
+};
+
+type DemandRow = Pick<
+  UnfulfilledDemandEvent,
+  | 'id'
+  | 'createdAt'
+  | 'saleId'
+  | 'visitId'
+  | 'visitType'
+  | 'status'
+  | 'estLossPkrMinor'
+  | 'requestedMedicineId'
+  | 'requestedText'
+  | 'strength'
+  | 'saleUnit'
+  | 'quantity'
+  | 'estimatedValueMinor'
+> & { medicine: DemandMedicine | null };
+
+/** Filter before the history limit without changing branch scope in a batched request. */
+function demandRows(db: ScopedDb, scope: LostDemandScope, since: Date, now: Date) {
+  return db.$queryRaw<DemandRow[]>(Prisma.sql`
+    WITH events AS (
+      SELECT id, "createdAt", "saleId", "visitId", "visitType", status, "estLossPkrMinor",
+             "requestedMedicineId", "requestedText", strength, "saleUnit", quantity,
+             "estimatedValueMinor"
+      FROM pharmacy_unfulfilled_demand_events
+      WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+        AND "createdAt" BETWEEN ${since}::timestamp AND ${now}::timestamp
+        AND ${ELIGIBLE_DEMAND_EVENT}
+      ORDER BY "createdAt" DESC
+      LIMIT ${MAX_EVENTS + 1}
+    )
+    SELECT e.*, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(
+      'id', m.id, 'productName', m."productName", 'brandName', m."brandName",
+      'strengths', COALESCE((
+        -- Match Prisma Decimal.toString() in saltStrengthKey without rounding through JS numbers.
+        SELECT jsonb_agg(jsonb_build_object(
+          'ingredientId', s."ingredientId", 'value', trim_scale(s.value)::text, 'unit', s.unit))
+        FROM pharmacy_medicine_strength_components s
+        WHERE s."organizationId" = m."organizationId" AND s."medicineId" = m.id
+      ), '[]'::jsonb)
+    ) END AS medicine
+    FROM events e
+    LEFT JOIN pharmacy_medicines m
+      ON m."organizationId" = ${scope.organizationId} AND m.id = e."requestedMedicineId"
+    ORDER BY e."createdAt" DESC`);
+}
+
 /**
  * Read-only. Loads recorded facts for one branch and returns the advice cards whose
  * configured triggers fired and that a human has not ignored since the last request.
@@ -354,33 +407,7 @@ export async function readLostDemandAdvice(
   const since = new Date(
     now.getTime() - Math.max(config.requestWindowDays, config.lossWindowDays) * DAY_MS
   );
-  const rows = await db.unfulfilledDemandEvent.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      branchId: scope.branchId,
-      createdAt: { gte: since, lte: now },
-    },
-    orderBy: { createdAt: 'desc' },
-    take: MAX_EVENTS + 1,
-    select: {
-      id: true,
-      createdAt: true,
-      saleId: true,
-      visitId: true,
-      visitType: true,
-      status: true,
-      estLossPkrMinor: true,
-      requestedMedicineId: true,
-      requestedText: true,
-      strength: true,
-      saleUnit: true,
-      quantity: true,
-      estimatedValueMinor: true,
-      medicine: {
-        select: { id: true, productName: true, brandName: true, strengths: true },
-      },
-    },
-  });
+  const rows = await demandRows(db, scope, since, now);
 
   // Never present a truncated request count or walk-out denominator as complete.
   if (rows.length > MAX_EVENTS)

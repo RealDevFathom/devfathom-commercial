@@ -1,5 +1,6 @@
 'use client';
 
+import { useApprovalSecretKind } from '@/components/pharmacy/own-approval-copy';
 import { StatusPill } from '@/components/ui/status-pill';
 import type { CashShiftReport, CashShiftTypeTotal } from '@/lib/pharmacy/cash-shift-report';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
@@ -34,7 +35,12 @@ function TypeTable({
   empty: string;
 }) {
   return (
-    <div className="min-w-0 overflow-x-auto">
+    <div
+      role="region"
+      aria-label="Cash shift totals"
+      tabIndex={0}
+      className="min-w-0 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
       <table className="w-full text-sm">
         <caption className="pb-1 text-left font-mono text-xs uppercase tracking-[0.08em] text-text-muted">
           {caption}
@@ -74,11 +80,60 @@ function TypeTable({
   );
 }
 
+function VarianceApproval({
+  approver,
+  closedById,
+}: {
+  approver: NonNullable<CashShiftReport['varianceApprovedBy']>;
+  closedById?: string;
+}) {
+  const secret = useApprovalSecretKind() === 'CODE' ? 'authenticator code' : 'PIN';
+  return (
+    <p className="text-sm text-text-muted">
+      Over or short approved by {approver.name ?? 'a former team member'}
+      {approver.id === closedById
+        ? ` (their own close, with their ${secret})`
+        : ` with their ${secret}`}
+      .
+    </p>
+  );
+}
+
 /**
  * DEV-958B: one cash shift's report: sales by payment method, refunds, cash in and out, the
  * cash expected and counted, the over or short, and who opened and closed it, when. The figures
  * come from the server (frozen on the shift at its close); nothing is worked out here.
  */
+export function LateOfflineCashLines({
+  rows,
+  currency,
+  timeZone,
+}: {
+  rows: NonNullable<CashShiftReport['lateOfflineCash']>;
+  currency: string;
+  timeZone: string;
+}) {
+  return (
+    <section className="space-y-1">
+      <h4 className="font-semibold text-text-strong">Late cash from offline sales</h4>
+      <ul>
+        {rows.map((row) => (
+          <li key={row.commandId} className="text-sm text-text-body">
+            Receipt {row.receiptNumber} · {currency} {formatMinor(row.amountMinor)} · Sold{' '}
+            {new Date(row.soldAt).toLocaleString('en-GB', {
+              timeZone: workspaceTimezone(timeZone),
+            })}{' '}
+            · Recorded{' '}
+            {new Date(row.recordedAt).toLocaleString('en-GB', {
+              timeZone: workspaceTimezone(timeZone),
+            })}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function CashShiftReportView({
   report,
   status,
@@ -96,6 +151,14 @@ export function CashShiftReportView({
   const cashLines: [string, number, boolean?][] = [
     [report.sequence === 1 ? 'Opening float' : 'Opening count', report.cash.openingFloatMinor],
     ['Cash sales', report.cash.cashSalesMinor],
+    ...(report.cash.rejectedOfflineCashMinor
+      ? [
+          ['Cash from a rejected offline sale', report.cash.rejectedOfflineCashMinor] as [
+            string,
+            number,
+          ],
+        ]
+      : []),
     ['Cash refunds', -report.cash.cashRefundsMinor],
     ['Paid in', report.cash.paidInMinor],
     ['Paid out', -report.cash.paidOutMinor],
@@ -107,6 +170,13 @@ export function CashShiftReportView({
       aria-labelledby={`shift-report-${report.shiftId}`}
       className="space-y-3 rounded-[var(--radius-sm)] border border-border-subtle bg-surface-card p-4"
     >
+      {report.lateOfflineCash?.length ? (
+        <LateOfflineCashLines
+          rows={report.lateOfflineCash}
+          currency={currency}
+          timeZone={timeZone}
+        />
+      ) : null}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
           <Heading
@@ -203,13 +273,7 @@ export function CashShiftReportView({
         <p className="text-sm text-text-body">Note: {report.varianceNote}</p>
       ) : null}
       {report.varianceApprovedBy ? (
-        <p className="text-sm text-text-muted">
-          Over or short approved by {report.varianceApprovedBy.name ?? 'a former team member'}
-          {report.varianceApprovedBy.id === report.closedBy?.id
-            ? ' (their own close, with their PIN)'
-            : ' with their PIN'}
-          .
-        </p>
+        <VarianceApproval approver={report.varianceApprovedBy} closedById={report.closedBy?.id} />
       ) : null}
     </section>
   );

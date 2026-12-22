@@ -6,11 +6,14 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   applyPharmacyTender,
   cashShiftRefusal,
+  lockPharmacyCashMode,
   requirePharmacyDayOpen,
   type PharmacyPaymentAdapter,
 } from '../settlement';
 import type { LedgerScope } from '../stock-ledger';
+import { LATE_APPROVAL_WARNING } from './counter-view';
 import { redactForLog } from './cardholder-data';
+import { recordTerminalRefundRoot } from './provider-refunds';
 import { OPEN_ATTEMPT_STATUSES } from './open-attempts';
 
 export { OPEN_ATTEMPT_STATUSES } from './open-attempts';
@@ -51,6 +54,7 @@ export type CardTerminalAttemptPatch = {
   Pick<
     CardTerminalAttempt,
     | 'providerRef'
+    | 'approvedAmountMinor'
     | 'approvalCode'
     | 'cardBrand'
     | 'cardLast4'
@@ -83,6 +87,7 @@ const AUDIT_EVENTS: Record<CardTerminalAttemptStatus, string> = {
   DECLINED: 'declined',
   ABANDONED: 'abandoned',
   MANUAL_REVIEW: 'manualReview',
+  LATE_APPROVAL_REVIEW: 'lateApproval',
   REVERSED: 'reversed',
 };
 
@@ -101,7 +106,7 @@ export function cardTerminalAuditEntry(
   detail: CardTerminalAuditDetail = {}
 ): Prisma.AuditLogUncheckedCreateInput {
   const event =
-    from === 'MANUAL_REVIEW' && attempt.status !== 'MANUAL_REVIEW'
+    (from === 'MANUAL_REVIEW' || from === 'LATE_APPROVAL_REVIEW') && !!attempt.resolvedById
       ? 'reviewResolved'
       : AUDIT_EVENTS[attempt.status];
   const metadata = redactForLog({
@@ -114,6 +119,7 @@ export function cardTerminalAuditEntry(
     from,
     to: attempt.status,
     amountMinor: attempt.amountMinor,
+    approvedAmountMinor: attempt.approvedAmountMinor,
     currency: attempt.currency,
     statusChecks: attempt.statusChecks,
     providerRef: attempt.providerRef,
@@ -339,6 +345,8 @@ export function prismaCardTerminalAttemptStore(
           select: { id: true },
         });
         if (open) throw new CardTerminalError('ATTEMPT_IN_PROGRESS');
+        // Outside the preflight savepoint so the mode stays fixed until the attempt commits.
+        await lockPharmacyCashMode(db, scope);
         await preflightTerminalCharge(db, scope, draft);
         // The preflight's day lock was taken inside its savepoint, and rolling the savepoint back
         // released it. Hold the day lock to commit, so a day close either sees this attempt or
@@ -370,6 +378,30 @@ export function prismaCardTerminalAttemptStore(
           );
           await guard(db);
         }
+        // Serialize reopening with creation of a replacement charge. Choose the independent
+        // review state before touching the one-open index, in the same transaction as audit.
+        if (
+          current.status === 'DECLINED' &&
+          patch.status === 'MANUAL_REVIEW' &&
+          patch.providerRef
+        ) {
+          await lockSale(db, scope, current.saleId);
+          const replacement = await db.pharmacyCardTerminalAttempt.findFirst({
+            where: {
+              ...scoped(scope),
+              saleId: current.saleId,
+              id: { not: current.id },
+              status: { in: [...OPEN_ATTEMPT_STATUSES] },
+            },
+            select: { id: true },
+          });
+          if (replacement)
+            patch = {
+              ...patch,
+              status: 'LATE_APPROVAL_REVIEW',
+              reviewReason: LATE_APPROVAL_WARNING,
+            };
+        }
         let count: number;
         try {
           ({ count } = await db.pharmacyCardTerminalAttempt.updateMany({
@@ -395,6 +427,19 @@ export function prismaCardTerminalAttemptStore(
         const next = await db.pharmacyCardTerminalAttempt.findFirst({
           where: { ...scoped(scope), id: current.id },
         });
+        if (
+          next &&
+          (current.status === 'MANUAL_REVIEW' || current.status === 'LATE_APPROVAL_REVIEW') &&
+          patch.resolvedById
+        ) {
+          await recordTerminalRefundRoot(db, scope, next, {
+            terminalConfirmed: current.providerRef !== null,
+            verifiedAmountMinor:
+              typeof detail?.verifiedAmountMinor === 'number'
+                ? detail.verifiedAmountMinor
+                : undefined,
+          });
+        }
         if (next) await audit(db, scope, next, current.status, detail);
         return next;
       }),

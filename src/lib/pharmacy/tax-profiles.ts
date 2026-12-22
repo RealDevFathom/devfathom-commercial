@@ -20,6 +20,60 @@ export type PharmacyTaxRuleInput = {
   roundingScale?: number;
 };
 
+type StoredProfile = {
+  name: string;
+  effectiveFrom: Date;
+  effectiveTo: Date | null;
+  approvalReference: string | null;
+  rules: {
+    productClass: string;
+    pctHsCode: string;
+    sroReference: string | null;
+    exemptionCode: string | null;
+    priceMode: string;
+    rate: { toString(): string };
+    roundingScale: number;
+  }[];
+};
+
+// Dates compare as first resolved from the input; the stored row may have been joined to a
+// neighbouring version, so a calendar-day replay is compared on the stored bounds too.
+function sameProfilePayload(
+  stored: StoredProfile,
+  input: { name: string; approvalReference: string; rules: PharmacyTaxRuleInput[] },
+  effectiveFrom: Date,
+  effectiveTo: Date | null | undefined
+) {
+  const ruleKey = (rule: {
+    productClass: string;
+    pctHsCode: string;
+    sroReference?: string | null;
+    exemptionCode?: string | null;
+    priceMode: string;
+    rate: { toString(): string } | string;
+    roundingScale?: number;
+  }) =>
+    [
+      rule.productClass,
+      rule.pctHsCode,
+      rule.sroReference ?? '',
+      rule.exemptionCode ?? '',
+      rule.priceMode,
+      Number(rule.rate.toString()),
+      rule.roundingScale ?? 2,
+    ].join('\u0000');
+  const left = stored.rules.map(ruleKey).sort();
+  const right = input.rules.map(ruleKey).sort();
+  return (
+    stored.name === input.name &&
+    stored.approvalReference === input.approvalReference &&
+    stored.effectiveFrom.getTime() === effectiveFrom.getTime() &&
+    (stored.effectiveTo?.getTime() ?? null) === (effectiveTo?.getTime() ?? null) &&
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
 export async function publishPharmacyTaxProfile(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string; actorId: string },
@@ -50,11 +104,6 @@ export async function publishPharmacyTaxProfile(
   )
     throw new PharmacyTaxProfileError('INVALID');
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope.organizationId}:${scope.branchId}:pharmacy-tax`}, 0))`;
-  const replay = await db.pharmacyTaxProfileVersion.findFirst({
-    where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
-    include: { rules: true },
-  });
-  if (replay) return replay;
   if (typeof input.effectiveFrom === 'string') {
     // The old date picker published this label as midnight UTC. Join a replacement
     // to that exact approved end while holding the same lock as the overlap check.
@@ -80,6 +129,18 @@ export async function publishPharmacyTaxProfile(
       select: { effectiveFrom: true },
     });
     if (following) effectiveTo = following.effectiveFrom;
+  }
+  const replay = await db.pharmacyTaxProfileVersion.findFirst({
+    where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
+    include: { rules: true },
+  });
+  if (replay) {
+    if (
+      replay.branchId !== scope.branchId ||
+      !sameProfilePayload(replay, input, effectiveFrom, effectiveTo)
+    )
+      throw new PharmacyTaxProfileError('IDEMPOTENCY_CONFLICT');
+    return replay;
   }
   if (effectiveTo && effectiveFrom >= effectiveTo) throw new PharmacyTaxProfileError('INVALID');
   const overlap = await db.pharmacyTaxProfileVersion.findFirst({

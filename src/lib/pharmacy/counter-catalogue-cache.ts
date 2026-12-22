@@ -1,5 +1,13 @@
 import type { CounterSearchRow } from './counter';
 
+/** Stock hints can outlive the batch that supplied the displayed price. */
+export function withoutLotQuote(row: CounterSearchRow): CounterSearchRow {
+  return {
+    ...row,
+    saleableUnits: row.saleableUnits.map((unit) => ({ ...unit, pricedLotWholeUnits: 0 })),
+  };
+}
+
 /**
  * A mounted operator's bounded, short-lived barcode catalogue hints. These are
  * never cart/price/stock authority: addLine still validates every sale on the
@@ -29,6 +37,8 @@ export class CounterCatalogueCache {
       !branchId ||
       !/^\d{6,}$/.test(code) ||
       row.matchedOn !== 'BARCODE' ||
+      // A sale changes both sticker and branch counts. An aggregate debit cannot refresh them.
+      row.labelLot ||
       !row.restriction.otc ||
       row.restriction.controlled ||
       row.restriction.rx ||
@@ -54,7 +64,7 @@ export class CounterCatalogueCache {
       // the actual lot on every add, including when a sale crosses a lot boundary.
       const onHandUnits = entry.row.onHandUnits - canonicalUnits;
       if (onHandUnits <= 0) this.entries.delete(key);
-      else entry.row = { ...entry.row, onHandUnits };
+      else entry.row = withoutLotQuote({ ...entry.row, onHandUnits });
     }
   }
 

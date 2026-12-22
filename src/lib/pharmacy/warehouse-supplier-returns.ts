@@ -10,15 +10,23 @@ export type HeldReturnAuthorization = {
   disposition: 'DAMAGED' | 'QUARANTINE';
 };
 
+export function normalizeSupplierName(name: string) {
+  return name.replace(/\s+/g, '').toLowerCase();
+}
+
 /** Each reviewed decision authorizes one whole line against its original vendor
  * and held balance. Submitted lines still own their units until dispatch. */
-export function eligibleHeldSupplierReturns(
+export async function eligibleHeldSupplierReturns(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string },
   lotIds?: string[]
-) {
-  if (lotIds?.length === 0) return Promise.resolve<HeldReturnAuthorization[]>([]);
-  return db.$queryRaw<HeldReturnAuthorization[]>(Prisma.sql`
+): Promise<HeldReturnAuthorization[]> {
+  if (lotIds?.length === 0) return [];
+  type Candidate = Omit<HeldReturnAuthorization, 'supplierId'> & {
+    supplierId: string | null;
+    directName: string | null;
+  };
+  const candidates = await db.$queryRaw<Candidate[]>(Prisma.sql`
     WITH decisions AS (
       SELECT q.id, q."inventoryLotId", q."stockLocationId", q."createdAt", q."supplierReturnLineId",
         CASE WHEN q."sourceKey" LIKE 'damage:%' THEN 'DAMAGED' ELSE 'QUARANTINE' END AS disposition,
@@ -28,7 +36,12 @@ export function eligibleHeldSupplierReturns(
         AND q.status = 'RETURN'
         ${lotIds ? Prisma.sql`AND q."inventoryLotId" IN (${Prisma.join(lotIds)})` : Prisma.empty}
     ), outstanding AS (
-      SELECT d.*, b."onHandUnits",
+      SELECT d.*, b."onHandUnits" - CASE WHEN d.disposition = 'QUARANTINE' THEN COALESCE((
+          SELECT SUM(a."quantityUnits") FROM pharmacy_recall_quarantine_actions a
+          WHERE a."organizationId" = b."organizationId" AND a."branchId" = b."branchId"
+            AND a."inventoryLotId" = b."inventoryLotId" AND a."stockLocationId" = b."stockLocationId"
+            AND a."reversedAt" IS NULL
+        ), 0) ELSE 0 END AS "onHandUnits",
         SUM(d."quantityUnits") OVER (
           PARTITION BY d."inventoryLotId", d."stockLocationId", d.disposition
           ORDER BY (d."supplierReturnLineId" IS NULL), d."quantityUnits", d."createdAt", d.id
@@ -52,15 +65,37 @@ export function eligibleHeldSupplierReturns(
         AND gl."inventoryLotId" IN (SELECT "inventoryLotId" FROM outstanding WHERE "supplierReturnLineId" IS NULL)
       GROUP BY gl."inventoryLotId"
     )
-    SELECT o.id, o."inventoryLotId", o."stockLocationId", vendor.id AS "supplierId", o."quantityUnits", o.disposition
+    SELECT o.id, o."inventoryLotId", o."stockLocationId", receipt."supplierId", o."quantityUnits", o.disposition,
+      CASE WHEN receipt."inventoryLotId" IS NULL THEN lot."supplierName" END AS "directName"
     FROM outstanding o
     JOIN pharmacy_inventory_lots lot ON lot."organizationId" = ${scope.organizationId}
       AND lot."branchId" = ${scope.branchId} AND lot.id = o."inventoryLotId"
+    -- The witnessed controlled register requires an outgoing AVAILABLE movement.
+    JOIN pharmacy_manufacturing_batches batch ON batch."organizationId" = lot."organizationId"
+      AND batch.id = lot."manufacturingBatchId"
+    JOIN pharmacy_medicines med ON med."organizationId" = batch."organizationId"
+      AND med.id = batch."medicineId" AND NOT med.controlled
     LEFT JOIN origin_receipts receipt ON receipt."inventoryLotId" = lot.id
-    JOIN pharmacy_suppliers vendor ON vendor."organizationId" = lot."organizationId"
-      AND ((receipt.vendors = 1 AND vendor.id = receipt."supplierId")
-        OR (receipt."inventoryLotId" IS NULL AND vendor.name = lot."supplierName"))
     WHERE o."supplierReturnLineId" IS NULL AND o.allocated <= o."onHandUnits"
+      AND (receipt."inventoryLotId" IS NULL OR receipt.vendors = 1)
     ORDER BY o."createdAt", o.id
   `);
+  // Receipt IDs remain authoritative across renames. Resolve a direct ledger
+  // name with exactly the same normalization as draft and submission checks,
+  // and never guess between two suppliers with the same normalized name.
+  const direct = new Map<string, string | null>();
+  if (candidates.some((row) => row.directName)) {
+    const vendors = await db.pharmacySupplier.findMany({
+      where: { organizationId: scope.organizationId },
+      select: { id: true, name: true },
+    });
+    for (const vendor of vendors) {
+      const key = normalizeSupplierName(vendor.name);
+      if (key) direct.set(key, direct.has(key) ? null : vendor.id);
+    }
+  }
+  return candidates.flatMap(({ directName, supplierId, ...line }) => {
+    const id = supplierId ?? (directName && direct.get(normalizeSupplierName(directName)));
+    return id ? [{ ...line, supplierId: id }] : [];
+  });
 }

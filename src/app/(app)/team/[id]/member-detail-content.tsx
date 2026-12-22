@@ -2,14 +2,13 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState, memo } from 'react';
+import { useId, useState, memo } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
   ArrowLeft,
   Mail,
   Phone,
-  Calendar,
   FolderKanban,
   CheckSquare,
   Circle,
@@ -57,8 +56,10 @@ import { isModuleGranted } from '@/lib/module-catalog';
 import { trpc } from '@/lib/trpc';
 import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
 import { MemberAccessPanel } from '../member-access-panel';
+import { MemberLeaveHistory } from './member-leave-history';
 import { format } from 'date-fns';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
@@ -68,12 +69,6 @@ const priorityConfig: Record<string, { color: string }> = {
   HIGH: { color: 'text-primary' },
   MEDIUM: { color: 'text-amber-500' },
   LOW: { color: 'text-muted-foreground' },
-};
-
-const leaveStatusConfig: Record<string, { bg: string; label: string }> = {
-  PENDING: { bg: 'bg-amber-500/10 text-amber-500', label: 'Pending' },
-  APPROVED: { bg: 'bg-emerald-500/10 text-emerald-500', label: 'Approved' },
-  REJECTED: { bg: 'bg-red-500/10 text-red-500', label: 'Rejected' },
 };
 
 // IMP-HR-01: per-type styling for the read-only leave-balances block.
@@ -116,12 +111,15 @@ function PharmacyMemberAccessCard({ memberId }: { memberId: string }) {
 export function MemberDetailContent({ memberId }: { memberId: string }) {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'ADMIN';
+  // A pharmacy has no projects or performance reviews, so those blocks are not shown.
+  const pharmacy = useEntitlements().vertical === 'PHARMACY';
   const { data: member, isLoading } = trpc.team.getById.useQuery({ id: memberId });
 
   // Hoisted so they batch with getById on mount instead of waterfalling behind
   // it. Gated to the same self-or-admin visibility the blocks render under, so
   // no extra requests are issued for users who can't see these sections.
-  const canViewPersonal = session?.user?.id === memberId || isAdmin;
+  const isSelf = session?.user?.id === memberId;
+  const canViewPersonal = isSelf || isAdmin;
   const statsQuery = trpc.teamStats.getForUser.useQuery(
     { userId: memberId },
     { staleTime: 60_000, enabled: canViewPersonal }
@@ -188,7 +186,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         </Link>
 
         <PageHeader
-          eyebrow="FIRM"
+          eyebrow={pharmacy ? 'Pharmacy' : 'FIRM'}
           className="mb-0"
           media={
             <Avatar className="h-16 w-16 sm:h-20 sm:w-20">
@@ -316,58 +314,61 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
       {/* DEV-959A: read-only sub-roles, for the administrators who manage members */}
       {isAdmin && <PharmacyMemberAccessCard memberId={memberId} />}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div className={cn('grid grid-cols-1 gap-5', !pharmacy && 'lg:grid-cols-3')}>
         {/* Projects */}
-        <Card className="lg:col-span-2 border-border/60">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                <FolderKanban className="h-3.5 w-3.5 text-blue-500" />
-              </div>
-              {/* A colleague's list holds only what this viewer could see anyway. */}
-              {member.workScope.projects === 'SHARED' ? 'Shared projects' : 'Projects'} (
-              {member.projectMembers.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {member.projectMembers.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">
-                {member.workScope.projects === 'SHARED'
-                  ? 'No projects you share'
-                  : 'No projects assigned'}
-              </p>
-            ) : (
-              <div className="divide-y divide-border/60">
-                {member.projectMembers.map((pm) => {
-                  return (
-                    <Link
-                      key={pm.project.id}
-                      href={`/projects/${pm.project.id}`}
-                      className="flex items-center justify-between py-3 group hover:bg-secondary/30 -mx-6 px-6 transition-colors"
-                    >
-                      <div>
-                        <p className="text-sm font-medium text-foreground group-hover:text-primary transition-colors">
-                          {pm.project.name}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {pm.project.type === 'CLIENT' ? 'Client' : 'Internal'} &middot; {pm.role}
-                        </p>
-                      </div>
-                      <span
-                        className={cn(
-                          'text-xs font-medium',
-                          projectStatusColors[pm.project.status]
-                        )}
+        {!pharmacy && (
+          <Card className="lg:col-span-2 border-border/60">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
+                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
+                  <FolderKanban className="h-3.5 w-3.5 text-blue-500" />
+                </div>
+                {/* A colleague's list holds only what this viewer could see anyway. */}
+                {member.workScope.projects === 'SHARED' ? 'Shared projects' : 'Projects'} (
+                {member.projectMembers.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {member.projectMembers.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  {member.workScope.projects === 'SHARED'
+                    ? 'No projects you share'
+                    : 'No projects assigned'}
+                </p>
+              ) : (
+                <div className="divide-y divide-border/60">
+                  {member.projectMembers.map((pm) => {
+                    return (
+                      <Link
+                        key={pm.project.id}
+                        href={`/projects/${pm.project.id}`}
+                        className="flex items-center justify-between py-3 group hover:bg-secondary/30 -mx-6 px-6 transition-colors"
                       >
-                        {pm.project.status.replace('_', ' ')}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                        <div>
+                          <p className="text-sm font-medium text-foreground group-hover:text-primary transition-colors">
+                            {pm.project.name}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {pm.project.type === 'CLIENT' ? 'Client' : 'Internal'} &middot;{' '}
+                            {pm.role}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'text-xs font-medium',
+                            projectStatusColors[pm.project.status]
+                          )}
+                        >
+                          {pm.project.status.replace('_', ' ')}
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Info + Tasks */}
         <div className="space-y-5">
@@ -378,7 +379,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
                   Department
                 </p>
                 <p className="text-sm font-medium text-foreground">
-                  {member.department.charAt(0) + member.department.slice(1).toLowerCase()}
+                  {enumLabel(member.department)}
                 </p>
               </div>
               <div>
@@ -459,67 +460,16 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         </div>
       </div>
 
-      {/* Leave requests */}
-      {member.leaveRequests &&
-        (
-          member.leaveRequests as Array<{
-            id: string;
-            type: string;
-            startDate: Date;
-            endDate: Date;
-            status: string;
-            reason: string | null;
-          }>
-        ).length > 0 && (
-          <Card className="border-border/60">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-500/10">
-                  <Calendar className="h-3.5 w-3.5 text-amber-500" />
-                </div>
-                Leave History
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="divide-y divide-border/60">
-                {(
-                  member.leaveRequests as Array<{
-                    id: string;
-                    type: string;
-                    startDate: Date;
-                    endDate: Date;
-                    status: string;
-                    reason: string | null;
-                  }>
-                ).map((lr) => {
-                  const lc = leaveStatusConfig[lr.status] || leaveStatusConfig.PENDING;
-                  return (
-                    <div key={lr.id} className="flex items-center justify-between py-3">
-                      <div>
-                        <p className="text-sm font-medium text-foreground">
-                          {lr.type.charAt(0) + lr.type.slice(1).toLowerCase()}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {format(new Date(lr.startDate), 'MMM d')} –{' '}
-                          {format(new Date(lr.endDate), 'MMM d, yyyy')}
-                          {lr.reason ? ` · ${lr.reason}` : ''}
-                        </p>
-                      </div>
-                      <span
-                        className={cn('rounded-full px-2.5 py-1 text-[11px] font-medium', lc.bg)}
-                      >
-                        {lc.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
-        )}
+      {(isSelf || member.leaveRequests?.length > 0) && (
+        <MemberLeaveHistory
+          key={member.id}
+          requests={Array.isArray(member.leaveRequests) ? member.leaveRequests : []}
+          selfId={isSelf && member.id === memberId ? memberId : undefined}
+        />
+      )}
 
       {/* Performance notes — visible to self or admins; admins can write */}
-      {canViewPersonal && (
+      {canViewPersonal && !pharmacy && (
         <PerformanceNotesBlock
           userId={memberId}
           canWrite={isAdmin}
@@ -710,6 +660,8 @@ function EditMemberForm({
   // owner's own PIN, checked on the server by the shared verifier.
   const [pin, setPin] = useState('');
   const pinInput = vertical === 'PHARMACY' && pin ? { pin } : {};
+  const departmentId = useId();
+  const statusId = useId();
   const departmentQuery = trpc.organizationAdmin.departments.useQuery(undefined, { retry: false });
   const [editName, setEditName] = useState(member.name);
   const [editTitle, setEditTitle] = useState(member.title);
@@ -727,7 +679,7 @@ function EditMemberForm({
   if (!departmentOptions.some((item) => item.key === member.department))
     departmentOptions.unshift({
       key: member.department,
-      name: member.department.charAt(0) + member.department.slice(1).toLowerCase(),
+      name: enumLabel(member.department),
     });
 
   const updateMember = trpc.team.adminUpdateMember.useMutation({
@@ -760,8 +712,14 @@ function EditMemberForm({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Department</label>
+            <label
+              htmlFor={departmentId}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Department
+            </label>
             <StudioSelect
+              id={departmentId}
               value={editDept}
               onChange={(e) => setEditDept(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -801,8 +759,11 @@ function EditMemberForm({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+            <label htmlFor={statusId} className="block text-xs font-medium text-foreground mb-1">
+              Status
+            </label>
             <StudioSelect
+              id={statusId}
               defaultValue={member.status}
               onChange={(e) =>
                 updateMember.mutate({

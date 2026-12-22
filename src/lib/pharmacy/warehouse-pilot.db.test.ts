@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { configureWarehouseTestDatabase } from '@/lib/test-support/warehouse-database';
@@ -140,6 +140,12 @@ describe('warehouse branch replenishment pilot under PostgreSQL RLS', () => {
       })
     );
     await inTenant((db) =>
+      db.organizationDepartment.createMany({
+        data: [{ organizationId, key: 'PHARMACY', name: 'Pharmacy' }],
+        skipDuplicates: true,
+      })
+    );
+    await inTenant((db) =>
       db.pharmacyBranch.createMany({
         data: branchIds.map((id, index) => ({
           organizationId,
@@ -232,6 +238,286 @@ describe('warehouse branch replenishment pilot under PostgreSQL RLS', () => {
     expect(balance).toMatchObject({ onHandUnits: 30, sealedPacks: 2, looseUnits: 10 });
   });
 
+  type Stock = Awaited<ReturnType<typeof stockFixture>>;
+
+  async function withdrawPackedLine(key: string, affected: Stock, sibling: Stock, units: number) {
+    const { createWarehouseOutbound, pickWarehouseLine, packWarehouseLine } =
+      await import('./warehouse-outbound');
+    const { approveTransfer, setManufacturingBatchState } = await import('./inventory-operations');
+    const { listWarehouseQuality } = await import('./warehouse-quality');
+    const order = await inTenant((db) =>
+      createWarehouseOutbound(db, scope, {
+        toBranchId: affected.destinations[0]!.branchId,
+        idempotencyKey: key + ':create',
+        lines: [affected, sibling].map((f) => ({
+          medicineId: f.medicineId,
+          destinationStockLocationId: f.destinations[0]!.id,
+          requestedUnits: f === affected ? units : 13,
+        })),
+      })
+    );
+    type Reservation = (typeof order.reservations)[number];
+    async function pack(r: Reservation, f: typeof affected) {
+      const scans = {
+        reservationId: r.id,
+        quantityUnits: r.quantityUnits,
+        productScan: f.medicineId,
+        lotScan: r.lotCode!,
+        stagingBinScan: f.staging.code,
+      };
+      await inTenant((db) =>
+        pickWarehouseLine(db, scope, {
+          ...scans,
+          sourceBinScan: f.source.code,
+          idempotencyKey: key + ':pick:' + r.id,
+        })
+      );
+      await inTenant((db) =>
+        packWarehouseLine(db, scope, { ...scans, idempotencyKey: key + ':pack:' + r.id })
+      );
+    }
+    const original = order.reservations.find((r) => r.inventoryLotId === affected.eligibleLotId)!;
+    const packedSibling = order.reservations.find(
+      (r) => r.inventoryLotId === sibling.eligibleLotId
+    )!;
+    const priorTransferId = order.transferId!;
+    await pack(original, affected);
+    await pack(packedSibling, sibling);
+    const approver = { ...scope, actorId: 'reviewer' };
+    await inTenant((db) => approveTransfer(db, approver, priorTransferId));
+    const batch = await inTenant((db) =>
+      db.pharmacyInventoryLot.findUniqueOrThrow({
+        where: { id: affected.eligibleLotId },
+        select: { manufacturingBatchId: true },
+      })
+    );
+    const releaser = await inTenant((db) =>
+      db.user.create({
+        data: {
+          organizationId,
+          email: randomUUID() + '@example.invalid',
+          name: 'Warehouse release reviewer',
+          department: 'PHARMACY',
+          title: 'Reviewer',
+          status: 'ACTIVE',
+        },
+        select: { id: true, name: true },
+      })
+    );
+    for (const state of ['QUARANTINED', 'ACTIVE'] as const) {
+      const updated = await inTenant((db) =>
+        setManufacturingBatchState(
+          db,
+          organizationId,
+          {
+            manufacturingBatchId: batch.manufacturingBatchId,
+            state,
+            reason: 'Quality assessment',
+          },
+          state === 'ACTIVE' ? releaser.id : scope.actorId
+        )
+      );
+      if (state === 'ACTIVE') {
+        expect(updated).toMatchObject({
+          releasedById: releaser.id,
+          releasedByName: releaser.name,
+          releasedAt: expect.any(Date),
+        });
+      }
+    }
+    const incident = (await inTenant((db) => listWarehouseQuality(db, scope))).find(
+      (row) => row.inventoryLotId === affected.eligibleLotId
+    )!;
+
+    return { order, original, packedSibling, priorTransferId, approver, pack, incident, releaser };
+  }
+
+  async function disposeWithdrawnPack(affected: Stock, witnessId: string) {
+    const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+    const { authorizeWriteOffWitness, recordWriteOffWitnessEvidence } =
+      await import('./write-off-witness');
+    const { writeOff } = await import('./inventory-operations');
+    const { postWriteOffEntry } = await import('./finance-postings');
+    const disposer = { ...scope, actorId: randomUUID() };
+    const witnessPin = String(randomInt(100000, 1000000));
+    const credentialHash = await hashOperatorCredential('PIN', witnessPin);
+    await inTenant(async (db) => {
+      await db.organization.update({
+        where: { id: organizationId },
+        data: { requireApprovalAuthenticator: false },
+      });
+      await db.user.create({
+        data: {
+          organizationId,
+          id: disposer.actorId,
+          email: disposer.actorId + '@example.invalid',
+          name: 'Stock operator',
+          department: 'PHARMACY',
+          title: 'Operator',
+        },
+      });
+      await db.pharmacyBranchAssignment.createMany({
+        data: [witnessId, disposer.actorId].map((userId) => ({
+          organizationId,
+          branchId: scope.branchId,
+          userId,
+        })),
+      });
+      await db.restaurantStaffProfile.create({
+        data: {
+          organizationId,
+          userId: witnessId,
+          displayName: 'Warehouse witness',
+          credentials: { create: { organizationId, type: 'PIN', credentialHash } },
+        },
+      });
+    });
+    await inTenant(async (db) => {
+      const witness = await authorizeWriteOffWitness(db, disposer, { witnessId, witnessPin });
+      const { movement, custody } = await writeOff(db, disposer, {
+        inventoryLotId: affected.eligibleLotId,
+        stockLocationId: affected.staging.id,
+        units: 10,
+        disposition: 'QUARANTINE',
+        witnessId,
+        reason: 'Approved destruction',
+        evidenceRef: 'Disposal certificate',
+        idempotencyKey: 'dispose:' + affected.eligibleLotId,
+      });
+      const audit = await recordWriteOffWitnessEvidence(db, disposer, witness, movement.id);
+      await postWriteOffEntry(db, disposer, {
+        stockMovementId: movement.id,
+        at: movement.occurredAt,
+      });
+      expect(movement).toMatchObject({
+        kind: 'WRITE_OFF',
+        disposition: 'QUARANTINE',
+        quantityUnits: -10,
+      });
+      expect(custody).toMatchObject({
+        movementId: movement.id,
+        actorId: disposer.actorId,
+        witnessId,
+      });
+      expect(audit.metadata).toMatchObject({ witnessId, pinVerified: true });
+    });
+  }
+
+  it.each(['completed', 'pending'] as const)(
+    'receives a same-lot replacement from another bin with a %s disposal on the cancelled line',
+    async (disposal) => {
+      const { transferStock } = await import('./stock-ledger');
+      const { replenishWarehouseOutbound } = await import('./warehouse-outbound');
+      const { approveTransfer, dispatchTransfer, receiveTransferLine } =
+        await import('./inventory-operations');
+      const { reviewWarehouseQuality } = await import('./warehouse-quality');
+      const key = 'dispose-refill-' + disposal;
+      const completed = disposal === 'completed';
+      const affected = await stockFixture(key + '-held', completed ? '25000054' : '25000056', 20);
+      const sibling = await stockFixture(key + '-sibling', completed ? '25000055' : '25000057', 13);
+      const {
+        order,
+        original,
+        packedSibling,
+        priorTransferId,
+        approver,
+        pack,
+        incident,
+        releaser,
+      } = await withdrawPackedLine(key, affected, sibling, 10);
+      await inTenant((db) =>
+        reviewWarehouseQuality(
+          db,
+          scope,
+          {
+            incidentId: incident.id,
+            decision: 'DISPOSE',
+            reason: 'Destroy the withdrawn pack',
+            evidenceRef: 'QA authorization',
+          },
+          { safety: true, inventory: false }
+        )
+      );
+      if (completed) await disposeWithdrawnPack(affected, releaser.id);
+
+      // Another bin gives the replacement a new line on the original manifest.
+      const source = sibling.source;
+      await inTenant((db) =>
+        transferStock(db, scope, {
+          inventoryLotId: affected.eligibleLotId,
+          fromStockLocationId: affected.source.id,
+          toStockLocationId: source.id,
+          units: 10,
+          at: new Date(),
+          idempotencyKeyPrefix: key + ':move',
+        })
+      );
+      const refill = await inTenant((db) =>
+        replenishWarehouseOutbound(db, scope, {
+          orderId: order.id,
+          idempotencyKey: key + ':refill',
+        })
+      );
+      expect(refill.transferId).toBe(priorTransferId);
+      expect(refill.reservations.find((r) => r.id === original.id)?.state).toBe('CANCELLED');
+      expect(refill.reservations.find((r) => r.id === packedSibling.id)?.state).toBe('PACKED');
+      const replacement = refill.reservations.find((r) => r.state === 'RESERVED')!;
+      expect(replacement).toMatchObject({
+        inventoryLotId: affected.eligibleLotId,
+        sourceStockLocationId: source.id,
+        quantityUnits: 10,
+      });
+      expect(replacement.transferLineId).not.toBe(original.transferLineId);
+      await pack(replacement, { ...affected, source });
+      await inTenant((db) => approveTransfer(db, approver, priorTransferId));
+      await inTenant((db) => dispatchTransfer(db, scope, priorTransferId, key + ':ship'));
+      const destination = affected.destinations[0]!;
+      const receiver = { ...scope, branchId: destination.branchId };
+      await inTenant((db) =>
+        receiveTransferLine(db, receiver, {
+          transferId: priorTransferId,
+          lineId: replacement.transferLineId,
+          receivedUnits: 10,
+          lotScan: replacement.lotCode!,
+          productScan: affected.medicineId,
+          binScan: destination.code,
+          idempotencyKeyPrefix: key + ':receipt',
+        })
+      );
+      await inTenant(async (db) => {
+        const originalHold = await db.pharmacyWarehouseQualityIncident.findUniqueOrThrow({
+          where: { id: incident.id },
+        });
+        expect(originalHold).toMatchObject({
+          transferId: priorTransferId,
+          stockLocationId: affected.staging.id,
+          status: 'DISPOSE',
+          quantityUnits: 10,
+          quarantineUnits: 10,
+          disposedUnits: completed ? 10 : 0,
+        });
+        const where = {
+          organizationId,
+          branchId: receiver.branchId,
+          stockLocationId: destination.id,
+        };
+        const balances = await db.pharmacyStockBalance.findMany({
+          where: { ...where, onHandUnits: { gt: 0 } },
+          select: { disposition: true, onHandUnits: true },
+        });
+        expect(balances).toEqual([
+          { disposition: completed ? 'AVAILABLE' : 'QUARANTINE', onHandUnits: 10 },
+        ]);
+        const holds = await db.pharmacyWarehouseQualityIncident.findMany({
+          where: { ...where, transferId: priorTransferId },
+          select: { reason: true, status: true },
+        });
+        expect(holds).toEqual(completed ? [] : [{ reason: originalHold.reason, status: 'OPEN' }]);
+      });
+    },
+    30000
+  );
+
   it.each(['dispatch', 'cancel'] as const)(
     'replenishes the released lot in its original bin before %s without reusing its cancelled line',
     async (outcome) => {
@@ -246,88 +532,26 @@ describe('warehouse branch replenishment pilot under PostgreSQL RLS', () => {
         outcome === 'dispatch' ? '25000051' : '25000053',
         13
       );
-      const {
-        createWarehouseOutbound,
-        replenishWarehouseOutbound,
-        pickWarehouseLine,
-        packWarehouseLine,
-        cancelWarehouseOutbound,
-        adoptWarehouseTransfer,
-      } = await import('./warehouse-outbound');
-      const { approveTransfer, dispatchTransfer, receiveTransferLine, setManufacturingBatchState } =
+      const { order, original, packedSibling, priorTransferId, approver, pack, incident } =
+        await withdrawPackedLine(key, affected, sibling, 7);
+      const { replenishWarehouseOutbound, cancelWarehouseOutbound, adoptWarehouseTransfer } =
+        await import('./warehouse-outbound');
+      const { approveTransfer, dispatchTransfer, receiveTransferLine } =
         await import('./inventory-operations');
-      const { listWarehouseQuality, reviewWarehouseQuality } = await import('./warehouse-quality');
-      const order = await inTenant((db) =>
-        createWarehouseOutbound(db, scope, {
-          toBranchId: affected.destinations[0]!.branchId,
-          idempotencyKey: key + ':create',
-          lines: [affected, sibling].map((f) => ({
-            medicineId: f.medicineId,
-            destinationStockLocationId: f.destinations[0]!.id,
-            requestedUnits: f === affected ? 7 : 13,
-          })),
-        })
-      );
-      type Reservation = (typeof order.reservations)[number];
-      async function pack(r: Reservation, f: typeof affected) {
-        const scans = {
-          reservationId: r.id,
-          quantityUnits: r.quantityUnits,
-          productScan: f.medicineId,
-          lotScan: r.lotCode!,
-          stagingBinScan: f.staging.code,
-        };
-        await inTenant((db) =>
-          pickWarehouseLine(db, scope, {
-            ...scans,
-            sourceBinScan: f.source.code,
-            idempotencyKey: key + ':pick:' + r.id,
-          })
-        );
-        await inTenant((db) =>
-          packWarehouseLine(db, scope, { ...scans, idempotencyKey: key + ':pack:' + r.id })
-        );
-      }
-      const original = order.reservations.find((r) => r.inventoryLotId === affected.eligibleLotId)!;
-      const packedSibling = order.reservations.find(
-        (r) => r.inventoryLotId === sibling.eligibleLotId
-      )!;
-      const priorTransferId = order.transferId!;
-      await pack(original, affected);
-      await pack(packedSibling, sibling);
-      const approver = { ...scope, actorId: 'reviewer' };
-      await inTenant((db) => approveTransfer(db, approver, priorTransferId));
-      const batch = await inTenant((db) =>
-        db.pharmacyInventoryLot.findUniqueOrThrow({
-          where: { id: affected.eligibleLotId },
-          select: { manufacturingBatchId: true },
-        })
-      );
-      for (const state of ['QUARANTINED', 'ACTIVE'] as const) {
-        await inTenant((db) =>
-          setManufacturingBatchState(
-            db,
-            organizationId,
-            {
-              manufacturingBatchId: batch.manufacturingBatchId,
-              state,
-              reason: 'Quality assessment',
-            },
-            scope.actorId
-          )
-        );
-      }
-      const incident = (await inTenant((db) => listWarehouseQuality(db, scope))).find(
-        (row) => row.inventoryLotId === affected.eligibleLotId
-      )!;
+      const { reviewWarehouseQuality } = await import('./warehouse-quality');
       await inTenant((db) =>
-        reviewWarehouseQuality(db, scope, {
-          incidentId: incident.id,
-          decision: 'RELEASE',
-          reason: 'Product cleared',
-          evidenceRef: 'Release record',
-          destinationBinCode: affected.source.code,
-        })
+        reviewWarehouseQuality(
+          db,
+          scope,
+          {
+            incidentId: incident.id,
+            decision: 'RELEASE',
+            reason: 'Product cleared',
+            evidenceRef: 'Release record',
+            destinationBinCode: affected.source.code,
+          },
+          { safety: true, inventory: false }
+        )
       );
       const siblingMoves = () =>
         inTenant((db) =>
@@ -587,10 +811,6 @@ describe('warehouse branch replenishment pilot under PostgreSQL RLS', () => {
     // Its legacy line has no warehouse reservation; all three supply readers must retain it.
     const receiving = { ...scope, branchId: destination.branchId, actorId: randomUUID() };
     await inTenant(async (db) => {
-      await db.organizationDepartment.createMany({
-        data: [{ organizationId, key: 'PHARMACY', name: 'Pharmacy' }],
-        skipDuplicates: true,
-      });
       await db.user.create({
         data: {
           id: receiving.actorId,
@@ -699,6 +919,111 @@ describe('warehouse branch replenishment pilot under PostgreSQL RLS', () => {
     );
     expect(pending.status).toBe('OPEN');
     expect(pending.reservations.map((r) => r.state).sort()).toEqual(['CANCELLED', 'DISPATCHED']);
+  });
+
+  it('keeps each manifest’s transit packaging when loose units arrive ahead of a sealed sibling', async () => {
+    const { createWarehouseOutbound, pickWarehouseLine, packWarehouseLine } =
+      await import('./warehouse-outbound');
+    const { approveTransfer, dispatchTransfer, transferLineTransitReason } =
+      await import('./inventory-operations');
+    const { receiveWarehouseTransferLine } = await import('./warehouse-quality');
+    const { breakPack } = await import('./stock-ledger');
+    const productScan = '25000087';
+    const { source, staging, destinations, medicineId, eligibleLotId } = await stockFixture(
+      'shared-transit',
+      productScan,
+      20
+    );
+    await inTenant((db) =>
+      breakPack(db, scope, {
+        inventoryLotId: eligibleLotId,
+        stockLocationId: source.id,
+        requiredLooseUnits: 1,
+        idempotencyKey: 'shared-transit:open',
+        at: new Date(),
+      })
+    );
+    async function send(destination: (typeof destinations)[number]) {
+      const key = 'shared-transit:' + destination.branchId;
+      const order = await inTenant((db) =>
+        createWarehouseOutbound(db, scope, {
+          toBranchId: destination.branchId,
+          lines: [{ medicineId, destinationStockLocationId: destination.id, requestedUnits: 10 }],
+          idempotencyKey: key + ':order',
+        })
+      );
+      const reservation = order.reservations[0]!;
+      const transferId = order.transferId!;
+      const scans = {
+        reservationId: reservation.id,
+        productScan,
+        lotScan: reservation.lotCode!,
+        stagingBinScan: staging.code,
+        quantityUnits: 10,
+      };
+      await inTenant((db) =>
+        pickWarehouseLine(db, scope, {
+          ...scans,
+          sourceBinScan: source.code,
+          idempotencyKey: key + ':pick',
+        })
+      );
+      await inTenant((db) =>
+        packWarehouseLine(db, scope, { ...scans, idempotencyKey: key + ':pack' })
+      );
+      await inTenant((db) =>
+        approveTransfer(db, { ...scope, actorId: 'second-approver' }, transferId)
+      );
+      await inTenant((db) => dispatchTransfer(db, scope, transferId, key + ':dispatch'));
+      const receive = () =>
+        inTenant((db) =>
+          receiveWarehouseTransferLine(
+            db,
+            { ...scope, branchId: destination.branchId },
+            {
+              transferId,
+              lineId: reservation.transferLineId,
+              receivedUnits: 10,
+              productScan,
+              lotScan: scans.lotScan,
+              binScan: destination.code,
+              idempotencyKeyPrefix: key + ':receive',
+            }
+          )
+        );
+      const ledger = () =>
+        inTenant((db) =>
+          db.pharmacyStockMovement.findMany({
+            where: {
+              organizationId,
+              branchId: scope.branchId,
+              inventoryLotId: eligibleLotId,
+              stockLocationId: source.id,
+              disposition: 'IN_TRANSIT',
+              reason: transferLineTransitReason(reservation.transferLineId),
+            },
+            select: { kind: true, sealedPackDelta: true, looseUnitDelta: true },
+            orderBy: { quantityUnits: 'desc' },
+          })
+        );
+      return { receive, ledger };
+    }
+    const sealed = await send(destinations[0]!);
+    const loose = await send(destinations[1]!);
+    await loose.receive();
+    await loose.receive();
+    expect(await loose.ledger()).toEqual([
+      { kind: 'TRANSFER_IN', sealedPackDelta: 0, looseUnitDelta: 10 },
+      { kind: 'TRANSFER_OUT', sealedPackDelta: 0, looseUnitDelta: -10 },
+    ]);
+    expect(await sealed.ledger()).toEqual([
+      { kind: 'TRANSFER_IN', sealedPackDelta: 1, looseUnitDelta: 0 },
+    ]);
+    await sealed.receive();
+    expect(await sealed.ledger()).toEqual([
+      { kind: 'TRANSFER_IN', sealedPackDelta: 1, looseUnitDelta: 0 },
+      { kind: 'TRANSFER_OUT', sealedPackDelta: -1, looseUnitDelta: 0 },
+    ]);
   });
 
   it('promises the last eligible pack once, verifies physical scans, and posts one dispatch and receipt across retries', async () => {
