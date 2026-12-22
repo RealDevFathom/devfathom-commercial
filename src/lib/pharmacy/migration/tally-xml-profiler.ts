@@ -713,8 +713,7 @@ function latestMrp(item: XmlElement): string {
     const rates = childrenNamed(details, 'MRPRATEDETAILS.LIST').filter(
       (rate) => childText(rate, 'MRPRATE') !== ''
     );
-    const chosen =
-      rates.find((rate) => sameName(childText(rate, 'STATENAME'), 'Any')) ?? rates[0];
+    const chosen = rates.find((rate) => sameName(childText(rate, 'STATENAME'), 'Any')) ?? rates[0];
     if (!chosen) continue;
     if (!best || from > best.from) best = { from, rate: childText(chosen, 'MRPRATE') };
   }
@@ -737,8 +736,7 @@ function partyBalance(
   let minor: bigint | null;
   if (suffix) {
     const magnitude = readMoneyMinor(suffix[1]!.replace(/^-/, ''));
-    minor =
-      magnitude === null ? null : suffix[2]!.toLowerCase() === 'dr' ? -magnitude : magnitude;
+    minor = magnitude === null ? null : suffix[2]!.toLowerCase() === 'dr' ? -magnitude : magnitude;
   } else {
     minor = readMoneyMinor(raw);
   }

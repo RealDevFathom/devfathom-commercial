@@ -188,6 +188,12 @@ function readOnlyDb(options: {
   templates: Record<string, unknown>[];
   catalog?: Record<string, unknown>[];
   drugCustomerIds?: string[];
+  subscriptions?: {
+    customerId: string;
+    medicineId: string;
+    nextDueAt: Date;
+    reminderLeadDays: number;
+  }[];
   /** What the database pager returns, already filtered and ordered: (customerId, kind). */
   eligible: { customerId: string; kind: 'REFILL_DUE_UTILITY' | 'NON_DRUG_MARKETING' }[];
   previousBranch?: string | null;
@@ -223,7 +229,7 @@ function readOnlyDb(options: {
     pharmacyMarketingTemplate: delegate('template', () => options.templates),
     pharmacyCustomer: delegate('customer', () => options.customers),
     patientConsent: delegate('consent', () => options.consents),
-    pharmacyRefillSubscription: delegate('refill', () => []),
+    pharmacyRefillSubscription: delegate('refill', () => options.subscriptions ?? []),
     $queryRaw: vi.fn(async (query: { sql: string; strings?: string[] } | string[], ...values) => {
       const text = Array.isArray(query)
         ? query.join('?')
@@ -281,6 +287,7 @@ describe('readWinBackPreview', () => {
   it('pages the list 50 at a time from the server and counts RFM segments', async () => {
     const { db } = fixture();
     const first = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(first.projectionMonths).toBe(3);
     expect(first.pageSize).toBe(WINBACK_PREVIEW_PAGE_SIZE);
     expect(WINBACK_PREVIEW_PAGE_SIZE).toBe(50);
     expect(first.total).toBe(120);
@@ -292,6 +299,8 @@ describe('readWinBackPreview', () => {
       text: OFFER.body,
       lastPurchaseDate: '2026-08-10',
       observedValueMinor: 250_000,
+      estimatedClvMinor: 312_500,
+      clvIsEstimate: true,
     });
     const last = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 3, now: NOW });
     expect(last.items).toHaveLength(20);
@@ -300,6 +309,59 @@ describe('readWinBackPreview', () => {
     expect(beyond.page).toBe(3);
     expect(Object.values(first.segmentCounts).reduce((a, b) => a + b, 0)).toBe(120);
     expect(first.scoredCustomers).toBe(120);
+  });
+
+  it('changes only the estimate and projection period, preserving every listed action and score', async () => {
+    const { db } = fixture();
+    const input = { branchId: 'b1', page: 2, now: NOW };
+    const baseline = await readWinBackPreview(db, 'org_1', input);
+    expect(baseline.items).toHaveLength(50);
+    for (const [projectionMonths, estimatedClvMinor] of [
+      [1, 270_833],
+      [6, 375_000],
+      [12, 500_000],
+    ]) {
+      const projected = await readWinBackPreview(db, 'org_1', { ...input, projectionMonths });
+      expect(projected).toEqual({
+        ...baseline,
+        projectionMonths,
+        items: baseline.items.map((item) => ({ ...item, estimatedClvMinor })),
+      });
+    }
+  });
+
+  it('keeps customers listed when a stored value or its projection exceeds safe integer paisa', async () => {
+    const amounts = [
+      BigInt(Number.MAX_SAFE_INTEGER) + BigInt(2),
+      BigInt(Number.MAX_SAFE_INTEGER),
+      BigInt(0),
+    ];
+    const customers = amounts.map((_, i) => ({
+      id: ids[i]!,
+      active: true,
+      patientId: `p-${ids[i]}`,
+      whatsappOptIn: true,
+    }));
+    const { db } = readOnlyDb({
+      churn: customers.map(({ id }, i) => ({ ...churn(id), monetaryMinor: amounts[i]! })),
+      customers,
+      eligible: customers.map(({ id }) => ({ customerId: id, kind: 'NON_DRUG_MARKETING' })),
+      consents: customers.map(({ patientId }) => consent(patientId, 'MARKETING')),
+      templates: [OFFER],
+    });
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(
+      preview.items.map((item) => [
+        item.customerId,
+        item.observedValueMinor,
+        item.estimatedClvMinor,
+        item.clvIsEstimate,
+      ])
+    ).toEqual([
+      [ids[0], null, null, true],
+      [ids[1], Number.MAX_SAFE_INTEGER, null, true],
+      [ids[2], 0, 0, true],
+    ]);
   });
 
   it('is organisation and branch scoped in every read, and reads only', async () => {
@@ -373,6 +435,80 @@ describe('readWinBackPreview', () => {
     expect(preview.items.map((item) => [item.customerId, item.kind])).toEqual([
       ['a', 'NON_DRUG_MARKETING'],
     ]);
+  });
+
+  it.each([
+    { due: false, reminders: true, utility: false },
+    { due: true, reminders: false, utility: false },
+    { due: true, reminders: true, utility: true },
+  ])(
+    'rechecks a new medicine subscription after offer pagination (due=$due, reminders=$reminders)',
+    async ({ due, reminders, utility }) => {
+      const { db, reads } = readOnlyDb({
+        churn: [churn('a')],
+        eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+        customers: [{ id: 'a', active: true, patientId: 'p-a', whatsappOptIn: true }],
+        consents: [
+          consent('p-a', 'MARKETING'),
+          ...(reminders ? [consent('p-a', 'REMINDERS')] : []),
+        ],
+        templates: [OFFER],
+        catalog: [{ id: 'med', productName: 'Glowmax', productFamily: 'PHARMACEUTICAL' }],
+        subscriptions: [
+          {
+            customerId: 'a',
+            medicineId: 'med',
+            nextDueAt: due ? NOW : new Date('2027-01-01'),
+            reminderLeadDays: 1,
+          },
+        ],
+      });
+      const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+      expect(preview.offerTemplateAvailable).toBe(true);
+      if (utility) {
+        expect(preview.items).toMatchObject([
+          {
+            customerId: 'a',
+            kind: 'REFILL_DUE_UTILITY',
+            includesOffer: false,
+            text: 'Your refill may be due soon. Reply YES if you would like the pharmacy team to contact you.',
+          },
+        ]);
+      } else {
+        expect(preview.items).toEqual([]);
+      }
+      expect(reads.find((read) => read.name === 'refill')?.args).toMatchObject({
+        where: {
+          organizationId: 'org_1',
+          branchId: 'b1',
+          customerId: { in: ['a'] },
+          status: 'ACTIVE',
+        },
+        select: { medicineId: true },
+      });
+      expect(reads).toContainEqual({
+        name: 'medicine',
+        args: expect.objectContaining({
+          where: expect.objectContaining({ organizationId: 'org_1', id: { in: ['med'] } }),
+        }),
+      });
+    }
+  );
+
+  it('never treats an unresolved refill product as retail or as a valid reminder', async () => {
+    const { db } = readOnlyDb({
+      churn: [churn('a')],
+      eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+      customers: [{ id: 'a', active: true, patientId: 'p-a', whatsappOptIn: true }],
+      consents: [consent('p-a', 'MARKETING'), consent('p-a', 'REMINDERS')],
+      templates: [OFFER],
+      subscriptions: [
+        { customerId: 'a', medicineId: 'unresolved', nextDueAt: NOW, reminderLeadDays: 1 },
+      ],
+    });
+    const result = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(result.offerTemplateAvailable).toBe(true);
+    expect(result.items).toEqual([]);
   });
 
   it('shows an empty list and flags the missing template', async () => {

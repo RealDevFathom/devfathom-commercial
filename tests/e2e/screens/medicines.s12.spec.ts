@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import path from 'node:path';
+import { watchRequestFailures } from './route-prefetch';
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 
@@ -101,7 +102,7 @@ function monitor(page: Page) {
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
-  page.on('requestfailed', (request) => {
+  watchRequestFailures(page, (request) => {
     failedRequests.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`);
   });
   page.on('response', (response) => {
@@ -313,8 +314,6 @@ test.describe('Medicine screens on a fresh pharmacy seed', () => {
     test.setTimeout(120_000);
     for (const settings of matrix) {
       await ownerScreen(browser, baseURL, owner, screens[0], settings, async (_page, events) => {
-        // The seeded owner is refused by both the catalogue queue and connector proposal queries.
-        test.fail();
         expect.soft(events.failedRequests, 'Failed browser requests').toEqual([]);
       });
     }

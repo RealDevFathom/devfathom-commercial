@@ -13,6 +13,7 @@ vi.mock('./settlement', async (importOriginal) => ({
   ...settlement,
 }));
 
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { closePharmacyDay, readPharmacyClose } from './day-close';
 
@@ -42,6 +43,8 @@ function fixture() {
     pharmacyTender: { findMany: vi.fn().mockResolvedValue([]) },
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
     user: { findMany: vi.fn().mockResolvedValue([{ id: 'owner', name: 'Owner' }]) },
+    // lateOfflineCash sets the branch RLS setting, then reads pharmacy_late_offline_cash: no late cash.
+    $queryRaw: vi.fn().mockResolvedValue([]),
   };
   return { db, drawers, scoped: db as unknown as ScopedDb };
 }
@@ -76,5 +79,12 @@ describe('append-only pharmacy day close', () => {
       varianceNote: '',
     });
     expect(db.pharmacyDailyClose.update).not.toHaveBeenCalled();
+    const lateCashReads = db.$queryRaw.mock.calls.filter(
+      ([query]) =>
+        query instanceof Prisma.Sql &&
+        query.sql.includes('pharmacy_late_offline_cash') &&
+        query.values.includes(businessDate)
+    );
+    expect(lateCashReads.length).toBeGreaterThanOrEqual(1);
   });
 });

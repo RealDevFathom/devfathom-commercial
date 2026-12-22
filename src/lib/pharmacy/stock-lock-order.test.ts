@@ -62,7 +62,7 @@ vi.mock('@/lib/restaurant/operator-credentials', async (importOriginal) => ({
 
 import { reservationCandidates, transitionCustomerOrder } from './customer-ordering';
 import { postGoodsReceipt } from './goods-receipt';
-import { changeSaleStatus, returnSaleLine } from './sales';
+import { changeSaleStatus, PharmacySaleError, returnSaleLine } from './sales';
 import {
   allocateForSale,
   allocateReservedForSale,
@@ -436,6 +436,54 @@ describe('sales, voids and returns take stock locks in the global order', () => 
     expect(trace.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       db.pharmacyStockMovement.create.mock.invocationCallOrder[0]!
     );
+  });
+
+  it('rejects a void when a controlled line appears between the snapshot and the claim', async () => {
+    const trace = recorder(scope);
+    const regular = { voucherId: null, medicine: { controlled: false } };
+    const controlled = { voucherId: null, medicine: { controlled: true } };
+    let status = 'OPEN';
+    const db = {
+      $queryRaw: trace.queryRaw,
+      $executeRaw: vi.fn(async () => 0),
+      pharmacySale: {
+        findFirst: vi.fn(async () => ({
+          id: 'sale',
+          status,
+          lines: status === 'OPEN' ? [regular] : [regular, controlled],
+        })),
+        updateMany: vi.fn(async ({ data }: { data: { status: string } }) => {
+          status = data.status;
+          return { count: 1 };
+        }),
+      },
+      pharmacyTender: { findMany: vi.fn(async () => []) },
+      pharmacySaleLineAllocation: { findMany: vi.fn(async () => []) },
+      pharmacyStockMovement: { findMany: vi.fn(async () => []) },
+      pharmacyControlledRegisterEntry: { findMany: vi.fn(async () => []) },
+      pharmacySaleEvent: { create: vi.fn(async () => ({})) },
+      pharmacySoldPackSerial: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    };
+    await expect(
+      changeSaleStatus(db as never, scope, 'sale', 'void', {
+        kind: 'COUNTER',
+        actorIsManager: true,
+      })
+    ).rejects.toStrictEqual(new PharmacySaleError('INVALID_STATE'));
+    // The mock records the tentative claim. In production the error rolls it back.
+    expect(status).toBe('VOID');
+    expect(db.pharmacySale.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { id: 'sale', organizationId: scope.organizationId, branchId: scope.branchId },
+      })
+    );
+    expect(witness.authorizeControlledRestoration).not.toHaveBeenCalled();
+    expect(db.pharmacyTender.findMany).not.toHaveBeenCalled();
+    expect(db.pharmacySaleLineAllocation.findMany).not.toHaveBeenCalled();
+    expect(db.pharmacyStockMovement.findMany).not.toHaveBeenCalled();
+    expect(db.pharmacyControlledRegisterEntry.findMany).not.toHaveBeenCalled();
+    expect(trace.locks()).toEqual([]);
   });
 
   it('takes the register lock before a controlled void reverses any stock', async () => {

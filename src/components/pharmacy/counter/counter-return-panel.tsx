@@ -1,4 +1,5 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 
 import { CounterMultiReturn } from './counter-multi-return';
@@ -23,7 +24,7 @@ import { browserUuid } from '@/lib/browser-uuid';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
-import { formatShopTime } from '@/lib/pharmacy/plain-language';
+import { formatShopTime } from '@/lib/pharmacy/counter-copy';
 import { workspaceTimezone } from '@/lib/timezone';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
@@ -1263,6 +1264,7 @@ export function ReturnForm({
                     >
                       {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                       {formatMinor(row.amountMinor - row.refundedMinor)} remaining
+                      {row.paymentDetails && ` · ${row.paymentDetails}`}
                     </option>
                   ))}
                   <option value="none">No refund now — record the return only</option>
@@ -1402,6 +1404,7 @@ export function ReturnForm({
                   >
                     {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                     {formatMinor(row.amountMinor - row.refundedMinor)} remaining
+                    {row.paymentDetails && ` · ${row.paymentDetails}`}
                   </option>
                 ))}
               </select>
@@ -1475,6 +1478,14 @@ export function ReturnForm({
           )}
           <section aria-label="Return and refund history" className="space-y-2">
             <h3 className="font-semibold">Return and refund history</h3>
+            {data.tenders
+              .filter((row) => row.paymentDetails)
+              .map((row) => (
+                <div key={row.id}>
+                  {row.type} · {formatMinor(row.amountMinor)} · {row.paymentDetails}
+                  <CounterPaymentPhoto onSaved={() => void history.refetch()} tenderId={row.id} />
+                </div>
+              ))}
             {data.returns.length === 0 && <p>No returns recorded.</p>}
             {data.returns.map((row) => (
               <p key={row.id}>

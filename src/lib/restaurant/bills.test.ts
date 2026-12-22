@@ -1155,7 +1155,9 @@ describeIfDatabase('bills command layer (real DB)', () => {
       orgId,
       async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-        const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+        const [backend] = await tx.$queryRaw<
+          Array<{ pid: number }>
+        >`SELECT pg_backend_pid() AS pid`;
         reportLockHeld(backend!.pid);
         await release;
       },
@@ -1195,9 +1197,9 @@ describeIfDatabase('bills command layer (real DB)', () => {
     }
 
     await expect(cut).resolves.toMatchObject({ orderId: opened.orderId, replayed: false });
-    expect(await read((tx) => tx.restaurantBill.count({ where: { orderId: opened.orderId } }))).toBe(
-      1
-    );
+    expect(
+      await read((tx) => tx.restaurantBill.count({ where: { orderId: opened.orderId } }))
+    ).toBe(1);
   });
 
   it('persists only the purchased line when cutting an order with a remake', async () => {

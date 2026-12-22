@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const state = vi.hoisted(() => ({
   member: null as unknown,
+  departments: [] as Array<{ key: string; name: string; active: boolean }>,
   vertical: 'AGENCY' as string,
   role: 'EMPLOYEE',
   createLeave: vi.fn(),
@@ -32,7 +33,13 @@ vi.mock('@/lib/trpc', () => ({
         getHrOverview: { invalidate: vi.fn() },
       },
     }),
+    organizationAdmin: {
+      departments: {
+        useQuery: () => ({ data: state.departments }),
+      },
+    },
     team: {
+      adminUpdateMember: { useMutation: () => ({}) },
       getById: { useQuery: () => ({ data: state.member, isLoading: false }) },
       listPerformanceNotes: { useQuery: () => idle },
       addPerformanceNote: { useMutation: () => ({}) },
@@ -92,8 +99,43 @@ beforeEach(() => {
   state.role = 'EMPLOYEE';
   vi.clearAllMocks();
   state.member = colleague({});
+  state.departments = [{ key: 'OPS', name: 'Operations', active: true }];
 });
 afterEach(cleanup);
+
+describe('member edit dropdowns', () => {
+  it.each([
+    { catalog: [], label: 'Front of house' },
+    {
+      catalog: [{ key: 'FRONT_OF_HOUSE', name: 'Lobby & VIP', active: false }],
+      label: 'Lobby & VIP',
+    },
+  ])('keeps the current department key when showing "$label"', ({ catalog, label }) => {
+    state.role = 'ADMIN';
+    state.member = colleague({ department: 'FRONT_OF_HOUSE' });
+    state.departments = catalog;
+    render(<MemberDetailContent memberId="colleague" />);
+    expect(screen.getByText('Front of house')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('combobox', { name: 'Department' })).toHaveTextContent(label);
+    expect(screen.getByLabelText('Department', { selector: 'select' })).toHaveValue(
+      'FRONT_OF_HOUSE'
+    );
+  });
+
+  it.each([
+    ['Department', 'Operations'],
+    ['Status', 'Active'],
+  ])('associates the visible %s label with its native field and trigger', (label, selected) => {
+    state.role = 'ADMIN';
+    render(<MemberDetailContent memberId="colleague" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const trigger = screen.getByRole('combobox', { name: label });
+    const native = screen.getByLabelText(label, { selector: 'select' });
+    expect(trigger).toHaveAttribute('data-native-control', native.id);
+    expect(trigger).toHaveTextContent(selected);
+  });
+});
 
 describe('member page with a colleague’s reduced work lists', () => {
   it('heads the lists as the viewer’s share, linking only the projects returned', () => {

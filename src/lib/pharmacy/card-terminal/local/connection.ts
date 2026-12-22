@@ -71,14 +71,19 @@ export async function connectTestMachine(
   // Resolve uncertainty immediately, even if the disconnected driver stalls during cleanup.
   async function bounded<T>(work: () => Promise<T>): Promise<T> {
     closed.signal.throwIfAborted();
-    const timer = setTimeout(onDisconnect, 5_000);
+    const timeoutMs = 5_000;
+    const deadline = performance.now() + timeoutMs;
+    const timer = setTimeout(onDisconnect, timeoutMs);
     let stop!: () => void;
     const interrupted = new Promise<never>((_, reject) => {
       stop = () => reject(new Error('Disconnected'));
       closed.signal.addEventListener('abort', stop, { once: true });
     });
     try {
-      return await Promise.race([interrupted, work()]);
+      const result = await Promise.race([interrupted, work()]);
+      // A delayed timer can lose the race to an already late frame.
+      if (performance.now() >= deadline) throw new Error('Timed out');
+      return result;
     } finally {
       clearTimeout(timer);
       closed.signal.removeEventListener('abort', stop);

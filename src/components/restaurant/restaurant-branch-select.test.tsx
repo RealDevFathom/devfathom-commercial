@@ -65,6 +65,7 @@ describe('RestaurantBranchSelect', () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     const first = await screen.findByRole('option', { name: 'Main · MAIN (default)' });
+    expect(screen.getByRole('listbox')).toHaveAccessibleName('Working branch');
     const second = screen.getByRole('option', { name: 'Second · SECOND' });
     expect(screen.queryByRole('option', { name: 'Closed' })).not.toBeInTheDocument();
     fireEvent.keyDown(first, { key: 'ArrowDown' });

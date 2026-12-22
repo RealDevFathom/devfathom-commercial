@@ -15,7 +15,9 @@ describe('Agency E2E owned fixture restoration', () => {
   test('licenses Notes for the agency demo package', () => {
     expect(seed).toContain("['notes', 'Notes', 'Knowledge', '/notes', true]");
     expect(seed).toContain("['api', 'API access', 'Developer', '/organization/api', false]");
-    expect(seed).toContain("['webhooks', 'Webhooks', 'Developer', '/organization/webhooks', false]");
+    expect(seed).toContain(
+      "['webhooks', 'Webhooks', 'Developer', '/organization/webhooks', false]"
+    );
     expect(seed).toContain('update: { enabled }');
     expect(seed).toMatch(/create: \{[\s\S]*?enabled,[\s\S]*?\}/);
     expect(seed).toMatch(

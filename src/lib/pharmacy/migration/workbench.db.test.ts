@@ -562,73 +562,75 @@ describeIfDatabase('PH-MIG workbench — #721 Tally XML and Marg Batch Stock pre
   });
 });
 
-describeIfDatabase('PH-MIG workbench — DEV-927 Marg and Tally stock with no batch or expiry', () => {
-  /** Profile and persist one file, then read its rows and exceptions back. */
-  async function stage(input: {
-    kind: 'MARG_EXCEL' | 'TALLY_XML';
-    fileName: string;
-    text: string;
-  }) {
-    const profiler = input.kind === 'MARG_EXCEL' ? margBatchStockProfiler : tallyXmlProfiler;
-    const table =
-      input.kind === 'MARG_EXCEL'
-        ? parseMargBatchStockText(input.text).table
-        : flattenTallyXml(input.text).table;
-    const result = profileTable(profiler, table, {
-      quantityUnit: input.kind === 'MARG_EXCEL' ? 'PACKS' : 'UNITS',
-      asOf: AS_OF,
-    });
-    return inOrgA(async (db) => {
-      const source = await deps.workbench.recordSource(db, {
-        kind: input.kind,
-        fileName: input.fileName,
-        bytes: input.text,
+describeIfDatabase(
+  'PH-MIG workbench — DEV-927 Marg and Tally stock with no batch or expiry',
+  () => {
+    /** Profile and persist one file, then read its rows and exceptions back. */
+    async function stage(input: {
+      kind: 'MARG_EXCEL' | 'TALLY_XML';
+      fileName: string;
+      text: string;
+    }) {
+      const profiler = input.kind === 'MARG_EXCEL' ? margBatchStockProfiler : tallyXmlProfiler;
+      const table =
+        input.kind === 'MARG_EXCEL'
+          ? parseMargBatchStockText(input.text).table
+          : flattenTallyXml(input.text).table;
+      const result = profileTable(profiler, table, {
+        quantityUnit: input.kind === 'MARG_EXCEL' ? 'PACKS' : 'UNITS',
+        asOf: AS_OF,
       });
-      const saved = await deps.workbench.persistProfile(db, {
-        sourceId: source.id,
-        label: `dev-927 ${input.kind}`,
-        profiler,
-        result,
+      return inOrgA(async (db) => {
+        const source = await deps.workbench.recordSource(db, {
+          kind: input.kind,
+          fileName: input.fileName,
+          bytes: input.text,
+        });
+        const saved = await deps.workbench.persistProfile(db, {
+          sourceId: source.id,
+          label: `dev-927 ${input.kind}`,
+          profiler,
+          result,
+        });
+        const rows = await db.pharmacyMigrationRow.findMany({
+          where: { batchId: saved.batchId },
+          orderBy: { rowNumber: 'asc' },
+          include: { exceptions: { select: { bucket: true, status: true, severity: true } } },
+        });
+        return { source, saved, rows };
       });
-      const rows = await db.pharmacyMigrationRow.findMany({
-        where: { batchId: saved.batchId },
-        orderBy: { rowNumber: 'asc' },
-        include: { exceptions: { select: { bucket: true, status: true, severity: true } } },
+    }
+
+    it('stages a Marg file with no batch and no expiry as not recorded, and refuses a passed expiry', async () => {
+      const { source, saved, rows } = await stage({
+        kind: 'MARG_EXCEL',
+        fileName: `marg-unrecorded-${suffix}.csv`,
+        text: [
+          'Item Name,Pack,Batch,Exp,Qty,MRP,Rate',
+          'Panadol,10x10,,,5,250.00,200.00',
+          'Brufen,20,BR-1,10/26,10,50.00,40.00',
+        ].join('\n'),
       });
-      return { source, saved, rows };
+
+      expect(rows[0]).toMatchObject({ batchNumber: null, expiryDate: null, exceptions: [] });
+      expect(rows[1]!.exceptions).toEqual([
+        { bucket: 'EXPIRED_STOCK', status: 'OPEN', severity: 'BLOCKING' },
+      ]);
+      expect(saved.buckets).toEqual({ EXPIRED_STOCK: 1 });
+
+      const review = stagedReference(rows[0]!, source, saved.batchId, 'PACKS', 'Qty');
+      expect(review).toMatchObject({
+        batchLabel: 'Batch not recorded',
+        expiryLabel: 'Expiry not recorded',
+        exceptions: [],
+      });
     });
-  }
 
-  it('stages a Marg file with no batch and no expiry as not recorded, and refuses a passed expiry', async () => {
-    const { source, saved, rows } = await stage({
-      kind: 'MARG_EXCEL',
-      fileName: `marg-unrecorded-${suffix}.csv`,
-      text: [
-        'Item Name,Pack,Batch,Exp,Qty,MRP,Rate',
-        'Panadol,10x10,,,5,250.00,200.00',
-        'Brufen,20,BR-1,10/26,10,50.00,40.00',
-      ].join('\n'),
-    });
-
-    expect(rows[0]).toMatchObject({ batchNumber: null, expiryDate: null, exceptions: [] });
-    expect(rows[1]!.exceptions).toEqual([
-      { bucket: 'EXPIRED_STOCK', status: 'OPEN', severity: 'BLOCKING' },
-    ]);
-    expect(saved.buckets).toEqual({ EXPIRED_STOCK: 1 });
-
-    const review = stagedReference(rows[0]!, source, saved.batchId, 'PACKS', 'Qty');
-    expect(review).toMatchObject({
-      batchLabel: 'Batch not recorded',
-      expiryLabel: 'Expiry not recorded',
-      exceptions: [],
-    });
-  });
-
-  it('stages a Tally item with no batch allocation as not recorded, with no exception', async () => {
-    const { saved, rows } = await stage({
-      kind: 'TALLY_XML',
-      fileName: `tally-unrecorded-${suffix}.xml`,
-      text: `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>
+    it('stages a Tally item with no batch allocation as not recorded, with no exception', async () => {
+      const { saved, rows } = await stage({
+        kind: 'TALLY_XML',
+        fileName: `tally-unrecorded-${suffix}.xml`,
+        text: `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>
         <TALLYMESSAGE><UNIT NAME="Nos"><ISSIMPLEUNIT>Yes</ISSIMPLEUNIT><DECIMALPLACES>0</DECIMALPLACES></UNIT></TALLYMESSAGE>
         <TALLYMESSAGE><STOCKITEM NAME="Cotton Roll"><BASEUNITS>Nos</BASEUNITS>
           <OPENINGBALANCE> 10 Nos</OPENINGBALANCE><OPENINGRATE>40.00/Nos</OPENINGRATE>
@@ -636,15 +638,16 @@ describeIfDatabase('PH-MIG workbench — DEV-927 Marg and Tally stock with no ba
           <STATENAME>Any</STATENAME><MRPRATE>55.00/Nos</MRPRATE></MRPRATEDETAILS.LIST></MRPDETAILS.LIST>
         </STOCKITEM></TALLYMESSAGE>
       </REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`,
-    });
+      });
 
-    expect(saved.exceptionCount).toBe(0);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      batchNumber: null,
-      expiryDate: null,
-      quantityCanonical: BigInt(10),
-      exceptions: [],
+      expect(saved.exceptionCount).toBe(0);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        batchNumber: null,
+        expiryDate: null,
+        quantityCanonical: BigInt(10),
+        exceptions: [],
+      });
     });
-  });
-});
+  }
+);

@@ -301,6 +301,13 @@ describe('DEV-830 counter branch scope (security scan F04)', () => {
     });
   });
 
+  it('#2397 passes the unlinked-bill requirement through the existing link gate', async () => {
+    const { caller } = fixture({ capabilities: ['pharmacy:counter'], assignedBranches: [BRANCH] });
+    const request = { ...link, onlyIfUnlinked: true } as const;
+    await caller.linkCustomer(request);
+    expect(vi.mocked(linkCustomerToSale).mock.calls[0]![2]).toEqual(request);
+  });
+
   it('lists only the branches a member is actively assigned to', async () => {
     const { db, caller } = fixture({ capabilities: ['pharmacy:counter'], assignedBranches: [] });
     await caller.counterBranches();

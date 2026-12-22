@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Reconstructed DEV-94 regressions: intentionally unexecuted in the recovery lane.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,7 +61,11 @@ if (command === 'pg_dump') {
   if (process.env.TARGET_EXISTS === '1') process.exit(1);
   fs.writeFileSync(path.join(root, 'created'), args.at(-1));
 } else if (command === 'pg_restore') {
-  if (args.includes('--list')) process.exit(process.env.BAD_ARCHIVE === '1' ? 1 : 0);
+  if (args.includes('--list')) {
+    if (process.env.ARCHIVE_HEADER !== undefined) console.log(process.env.ARCHIVE_HEADER);
+    else console.log(';     dbname: ' + process.env.PGDATABASE);
+    process.exit(process.env.BAD_ARCHIVE === '1' ? 1 : 0);
+  }
   const created = fs.readFileSync(path.join(root, 'created'), 'utf8');
   if (!args.includes('--dbname=' + created)) process.exit(1);
   if (process.env.RESTORE_FAIL === '1') process.exit(1);
@@ -241,6 +244,20 @@ describe('disposable PostgreSQL restore', () => {
     expect(result.stdout).toContain('successful Prisma migrations: 7');
     expect(JSON.stringify(log)).not.toContain('fixture-secret');
     expect(log.some((call) => call.command === 'dropdb')).toBe(false);
+  });
+
+  it.each([
+    '',
+    ';     dbname: Pharmacy',
+    ';     dbname: pharmacy_other',
+    ';     dbname: other\n;     dbname: pharmacy',
+  ])('refuses missing, wrong or ambiguous archive source before creation: %j', (header) => {
+    env.ARCHIVE_HEADER = header;
+    const result = run('restore', [sourceUri, target]);
+    expectRefused(result);
+    expect(result.stderr).toContain('archive source');
+    expect(result.stdout).not.toContain('Restore drill complete');
+    expectNoCreation();
   });
 
   it.each([

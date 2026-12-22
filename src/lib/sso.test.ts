@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   findFirst: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
+  lock: vi.fn(async () => [{ id: 'org_devfathom', seatLimit: 1 }]),
+  seatCount: vi.fn(async () => 1),
   entitlements: vi.fn(async () => ({ activeSeats: 1, seatLimit: 50 })),
   // WHA-290: JIT provisioning resolves the department from the tenant's own
   // catalog, so the fake tenant client has to answer for both.
@@ -28,7 +30,13 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
   withTenantDb: vi.fn(
     async (_organizationId: string, run: (db: unknown) => Promise<unknown>) =>
       await run({
-        user: { findFirst: mocks.findFirst, create: mocks.create, update: mocks.update },
+        $queryRaw: mocks.lock,
+        user: {
+          findFirst: mocks.findFirst,
+          create: mocks.create,
+          update: mocks.update,
+          count: mocks.seatCount,
+        },
         organization: { findUnique: mocks.organizationFindUnique },
         organizationDepartment: { findMany: mocks.departmentFindMany },
       })
@@ -67,6 +75,8 @@ describe('provisionIdentityUser', () => {
     // The lookup used the canonical form...
     expect(mocks.findFirst).toHaveBeenCalledWith({ where: { email: 'alex@company.com' } });
     // ...and nothing was provisioned.
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.seatCount).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
@@ -87,11 +97,40 @@ describe('provisionIdentityUser', () => {
 
     await provisionIdentityUser(connection, { email: 'New.Person@Company.COM', name: 'New' });
 
+    expect(mocks.lock).toHaveBeenCalledBefore(mocks.seatCount);
+    expect(mocks.seatCount).toHaveBeenCalledBefore(mocks.create);
     expect(mocks.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ email: 'new.person@company.com' }),
       })
     );
+  });
+
+  it('refuses a new account if another provisioner took the last seat after the snapshot', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.entitlements.mockResolvedValue({ activeSeats: 1, seatLimit: 2 });
+    mocks.seatCount.mockResolvedValueOnce(2);
+
+    await expect(provisionIdentityUser(connection, { email: 'new@company.com' })).rejects.toThrow(
+      'The organization seat limit has been reached.'
+    );
+    expect(mocks.entitlements).toHaveBeenCalledBefore(mocks.lock);
+    expect(mocks.lock).toHaveBeenCalledBefore(mocks.seatCount);
+    expect(mocks.seatCount).toHaveBeenCalledWith({
+      where: expect.objectContaining({ organizationId: connection.organizationId }),
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('propagates a lock failure without creating an account or reporting a full tenant', async () => {
+    const failure = new Error('Lock failed');
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.lock.mockRejectedValueOnce(failure);
+
+    await expect(provisionIdentityUser(connection, { email: 'new@company.com' })).rejects.toBe(
+      failure
+    );
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it('refuses to create a duplicate rather than letting the unique index surface', async () => {

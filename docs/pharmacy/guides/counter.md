@@ -31,6 +31,14 @@ Sign in with your own shop account. Ask the owner to give you access to the bran
 3. Click the matching medicine to add one in the size you chose. If you did not choose a size, check what was added. To choose the size, quantity, or batch before adding, use the sliders button beside the result. It is called **Quantity or batch first** and includes the medicine name. Check the details and click **Add to cart**.
 4. Check the item, size, quantity, and price in **Cart** before taking money. The price in the search list is for the whole pack.
 
+For eligible loose units and strips, Counter uses open stock in the selected lot first. It automatically opens only as many packs as needed and records each opening. Medicines marked for whole packs only stay sealed.
+
+**When a customer asks for something you cannot supply**
+
+- If pressing **Enter** or scanning a barcode finds no match, check the name or barcode. Choose an outcome to record a genuine request. **Unknown** also saves it. Typing, choosing **Skip**, or pressing **Escape** saves nothing.
+- If the medicine is listed but stock is short, use **Record shortage** for the quantity you cannot supply. You can choose an outcome afterwards.
+- To enter a request separately, choose **Customer asked for it**, fill in the details, and click **Save request**.
+
 ![Synthetic medicine search with one matching result and its size and price](img/counter-search.png)
 
 ### 3. Put a bill aside and pick it up again
@@ -52,6 +60,22 @@ Sign in with your own shop account. Ask the owner to give you access to the bran
 
 ![Receipt preview scrolled to the top, showing the Print receipt button](img/counter-receipt.png)
 
+**Manual card, bank transfer, and wallet payments**
+
+Check the approval on the card machine or confirm the money reached the shop’s account before recording payment.
+
+- **Card.** Enter the last four card digits or terminal reference together with the approval code. Never enter the full card number. You can leave both fields blank if the branch has **Require payment details** off, the default.
+- **Bank transfer.** Enter the bank reference if **Require payment details** is on. Otherwise the reference is optional.
+- **Raast, JazzCash, and Easypaisa** have separate branch rules. Always enter the payer’s name. Enter the last 4–6 transaction ID digits unless the branch allows you to skip them for that wallet and you choose to do so.
+
+After a manual card or bank transfer payment, staff with permission can attach, replace, or remove a photo until the business day closes. A photo cannot replace required details.
+
+**Reading staff payment summaries**
+
+New staff payment summaries show bank references in quotes. `Reference "Photo attached"` means someone typed those words as the bank reference. A separate **Photo attached** label means there is a photo on file.
+
+**Older saved day-close reports** may show a bank reference without quotes. Someone could have typed **Photo attached** as the reference. Check the payment itself before relying on that label.
+
 ### 5. Find a receipt for a return
 
 1. Click **Returns**. If you are a manager or owner, the button may read **Returns & refunds**.
@@ -63,23 +87,23 @@ Sign in with your own shop account. Ask the owner to give you access to the bran
 
 ## What the messages mean
 
-| What you see                                                               | What to do                                                                                                                                                                                   |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Drawer closed**                                                          | Open the drawer first. Type **0** only if it is empty. Ask a manager or owner to enter any starting cash.                                                                                    |
-| **No open bill**                                                           | There is no bill on the screen. Add an item to start one, or use **Open bills** to find an unpaid one.                                                                                       |
-| **1 held**                                                                 | A bill was put aside on this counter. Use **Resume** to bring it back. Its stock is still set aside.                                                                                         |
-| **Still searching… Scanning the barcode is faster.**                       | Wait for a result or scan the barcode. Do not add an item until you can check the match.                                                                                                     |
-| **Nothing in this catalog matches …**                                      | Check the name or scan again. If you still cannot find it, use **Capture as unfulfilled demand** and then **Save request** to record what the customer asked for. This does not make a sale. |
-| **Not enough stock for this quantity**                                     | Check the pack, strip, or unit you picked and count what is on the shelf. Reduce the quantity or tell the manager about the shortage.                                                        |
-| **Prescription only**, **Only a pharmacist can sell …**, or a safety block | Stop. Call the pharmacist. Do not take payment or hand over the blocked item.                                                                                                                |
-| **Paid · receipt …**                                                       | The payment was recorded. Use **Preview receipt** if you need to see it again. Do not charge the customer again.                                                                             |
-| **Payment is still unconfirmed**                                           | Do not take more money. Use **Check payment outcome** if it is offered. If you still cannot tell whether the payment went through, ask a manager.                                            |
-| **Offline** or **Sign-in not checked**                                     | The counter cannot check with the shop system. A price check is not a sale. If the screen says **Offline cash selling is off**, wait for the connection before making a sale.                |
-| **Day closed**                                                             | Stop. Ask the owner or a manager. You cannot start a new bill, take payment, or change the drawer while the day is closed.                                                                   |
+| What you see                                                               | What to do                                                                                                                                                                    |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Drawer closed**                                                          | Open the drawer first. Type **0** only if it is empty. Ask a manager or owner to enter any starting cash.                                                                     |
+| **No open bill**                                                           | There is no bill on the screen. Add an item to start one, or use **Open bills** to find an unpaid one.                                                                        |
+| **1 held**                                                                 | A bill was put aside on this counter. Use **Resume** to bring it back. Its stock is still set aside.                                                                          |
+| **Still searching… Scanning the barcode is faster.**                       | Wait for a result or scan the barcode. Do not add an item until you can check the match.                                                                                      |
+| **Nothing in this catalog matches …**                                      | Check the spelling or scan again. Press **Enter** for an unmatched name. Choose an outcome only if a customer asked for the item.                                             |
+| **Not enough stock for this quantity**                                     | Check the pack, strip, or unit you picked and count what is on the shelf. Reduce the quantity or tell the manager about the shortage.                                         |
+| **Prescription only**, **Only a pharmacist can sell …**, or a safety block | Stop. Call the pharmacist. Do not take payment or hand over the blocked item.                                                                                                 |
+| **Paid · receipt …**                                                       | The payment was recorded. Use **Preview receipt** if you need to see it again. Do not charge the customer again.                                                              |
+| **Payment is still unconfirmed**                                           | Do not take more money. Use **Check payment outcome** if it is offered. If you still cannot tell whether the payment went through, ask a manager.                             |
+| **Offline** or **Sign-in not checked**                                     | The counter cannot check with the shop system. A price check is not a sale. If the screen says **Offline cash selling is off**, wait for the connection before making a sale. |
+| **Day closed**                                                             | Stop. Ask the owner or a manager. You cannot start a new bill, take payment, or change the drawer while the day is closed.                                                    |
 
 ## What to do when something goes wrong
 
-- **Wrong item or quantity.** Fix the line before taking money. To cancel an unpaid bill, click **Void**, choose the reason, and click **Void bill**. You cannot bring back a bill you voided.
+- **Wrong item or quantity.** Fix the line before taking money. To cancel an unpaid bill, click **Void**, choose the reason, and click **Void bill**. You cannot bring back a bill you voided. Removing a line before payment or voiding the unpaid bill returns units from opened packs to loose stock. Even if all the units come back, the pack stays open.
 - **Search failed.** Click **Retry search**. If it still fails, check the connection and tell the manager. Do not pick a similar-looking medicine just to finish the bill.
 - **Payment stopped or the screen froze.** Keep the bill open. Check for a receipt or use **Review payment status** if it is offered. If you are not sure what happened, ask a manager before trying again.
 - **No printed receipt.** Finish or cancel in the print window first. If the window never opened, allow pop-ups for the shop site and retry **Print receipt**. If the printer is the problem, keep the receipt number for a reprint. Do not make a second sale.
@@ -89,7 +113,7 @@ Sign in with your own shop account. Ask the owner to give you access to the bran
 
 - It cannot let a cashier record starting cash, approve their own restricted sale, or give a refund.
 - It cannot make an expired, recalled, or set-aside batch safe to sell.
-- It does not replace the stock screen for receiving goods, correcting shelf counts, or opening stock packs for loose sales.
+- It does not replace the stock screen for receiving goods, correcting shelf counts, or recording packs opened outside a sale.
 - It cannot tell you the live shelf count from an offline price check. Offline sales depend on how the owner set up that counter.
 
 ## Problems found

@@ -34,6 +34,7 @@ const patientB = `whatsapp_consent_patient_b_${suffix}`;
 const customerA = `whatsapp_consent_customer_a_${suffix}`;
 const customerB = `whatsapp_consent_customer_b_${suffix}`;
 const admin = databaseUrl ? new pg.Client({ connectionString: databaseUrl }) : null;
+let roleCreated = false;
 let stop: pg.Client | null = null;
 let sender: pg.Client | null = null;
 
@@ -45,14 +46,19 @@ async function beginTenant(client: pg.Client, organizationId: string) {
   await client.query(`SELECT set_config('app.is_platform_admin', 'false', true)`);
 }
 
-async function claim(client: pg.Client, id: string, customerId: string | null = null) {
+async function claim(
+  client: pg.Client,
+  id: string,
+  customerId: string | null = null,
+  kind = customerId ? 'REFILL_REMINDER' : 'ORDER_CONFIRMATION'
+) {
   await beginTenant(client, orgA);
   // A real reservation carries the reserved marker; only it may be sent.
   await client.query(
     `INSERT INTO pharmacy_message_logs
        (id, "organizationId", "customerId", direction, kind, status, error, "dedupeKey", "updatedAt")
      VALUES ($1, $2, $3, 'OUTBOUND', $4, 'PENDING', 'SEND_RESERVED', $1, now())`,
-    [id, orgA, customerId, customerId ? 'REFILL_REMINDER' : 'ORDER_CONFIRMATION']
+    [id, orgA, customerId, kind]
   );
   await client.query('COMMIT');
 }
@@ -73,6 +79,8 @@ async function drain(logId: string, customerId: string, send: () => Promise<neve
 describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
   beforeAll(async () => {
     await admin!.connect();
+    // If seeding fails, ending this connection rolls back the temporary role too.
+    await admin!.query('BEGIN');
     await admin!.query(
       `CREATE ROLE "${role}" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${password}'`
     );
@@ -82,7 +90,6 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     );
     await admin!.query(`GRANT SELECT, UPDATE ON pharmacy_patients TO "${role}"`);
 
-    await admin!.query('BEGIN');
     await admin!.query(`SELECT set_config('app.is_platform_admin', 'true', true)`);
     await admin!.query(
       `INSERT INTO organizations
@@ -104,6 +111,7 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
       [customerA, orgA, patientA, customerB, orgB, patientB]
     );
     await admin!.query('COMMIT');
+    roleCreated = true;
 
     const runtimeUrl = new URL(databaseUrl!);
     runtimeUrl.username = role;
@@ -127,15 +135,24 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     await Promise.allSettled([stop?.query('ROLLBACK'), sender?.query('ROLLBACK')]);
     await Promise.allSettled([stop?.end(), sender?.end()]);
     await mocks.runtimeDb?.$disconnect();
-    if (admin) {
+    if (!admin) return;
+    try {
+      if (!roleCreated) return;
       await admin.query('BEGIN');
       await admin.query(`SELECT set_config('app.is_platform_admin', 'true', true)`);
       await admin.query(`DELETE FROM organizations WHERE id IN ($1, $2)`, [orgA, orgB]);
+      // The fixture owns no objects. PostgreSQL 16 can grant CREATEROLE
+      // without SET ROLE, in which case DROP OWNED fails after every run.
+      await admin.query(
+        `REVOKE SELECT, INSERT, UPDATE ON pharmacy_customers, pharmacy_message_logs FROM "${role}"`
+      );
+      await admin.query(`REVOKE SELECT, UPDATE ON pharmacy_patients FROM "${role}"`);
+      await admin.query(`REVOKE USAGE ON SCHEMA public FROM "${role}"`);
+      await admin.query(`DROP ROLE "${role}"`);
       await admin.query('COMMIT');
-      await admin.query(`DROP OWNED BY "${role}"`);
-      await admin.query(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await admin.end();
     }
-    await admin?.end();
   });
 
   it('suppresses a claimed reminder after a committed opt-out and isolates tenants', async () => {
@@ -218,6 +235,54 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     await sender!.query('COMMIT');
     return rows;
   };
+
+  it('cancels an English Khata reminder after waiting for a committed switch to Urdu', async () => {
+    const logId = `khata_language_${suffix}`;
+    await beginTenant(stop!, orgA);
+    await stop!.query(
+      `UPDATE pharmacy_customers SET "whatsappOptIn" = true, "preferredLanguage" = 'en'
+       WHERE id = $1`,
+      [customerA]
+    );
+    await stop!.query('COMMIT');
+    await claim(sender!, logId, customerA, 'KHATA_REMINDER');
+
+    const entry = {
+      organizationId: orgA,
+      customerId: customerA,
+      kind: 'KHATA_REMINDER' as const,
+      dedupeKey: logId,
+    };
+    const send = vi.fn(async () => accepted);
+    const deliver = () => sendClaimedMessage(entry, logId, send, false, 'en');
+
+    // Hold the preference write until the sender actually waits on this transaction.
+    await beginTenant(stop!, orgA);
+    await stop!.query(`UPDATE pharmacy_customers SET "preferredLanguage" = 'ur' WHERE id = $1`, [
+      customerA,
+    ]);
+    const attempt = deliver();
+    let blocked = false;
+    try {
+      for (let i = 0; i < 100 && !blocked; i++) {
+        const state = await stop!.query(
+          `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE usename = current_user AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`
+        );
+        blocked = state.rows[0].waiting;
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } finally {
+      await stop!.query('COMMIT');
+    }
+    expect(await attempt).toBe('LANGUAGE_CHANGED');
+    expect(blocked).toBe(true);
+    expect(await deliver()).toBe('DUPLICATE');
+    expect(send).not.toHaveBeenCalled();
+    expect(await statusOf(logId)).toEqual([
+      { status: 'CANCELLED_STALE', error: 'LANGUAGE_CHANGED_BEFORE_SEND' },
+    ]);
+  });
 
   it('lets only one of several concurrent sends for one log row reach the provider', async () => {
     const logId = `concurrent_plain_${suffix}`;

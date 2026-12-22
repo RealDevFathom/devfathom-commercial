@@ -60,7 +60,13 @@ const noBranch = new Set<Procedure>([
   'counterSaveKeymap',
 ]);
 const branchCases = cases.filter((name) => !noBranch.has(name));
-const ownerSettings = new Set<Procedure>(['saveDiscountMaximum', 'saveBillDiscountSetting']);
+const ownerRefusals = {
+  saveDiscountMaximum: MAX_DISCOUNT_CHANGE_REFUSED,
+  saveBillDiscountSetting: BILL_DISCOUNT_CHANGE_REFUSED,
+  saveCounterDefaultSaleUnit: 'Only the owner can change the starting sale unit.',
+  saveCounterPaymentDetails: 'Only the owner can change the payment details requirement.',
+} satisfies Partial<Record<Procedure, string>>;
+const ownerSettings = new Set<Procedure>(Object.keys(ownerRefusals) as Procedure[]);
 const noCapability = new Set<Procedure>([
   'billDiscountSetting',
   'discountMaximum',
@@ -197,7 +203,7 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
     await request(staff, async (db, api) => {
       const before = await writes(db);
       const denied = await outcome(call(api, name, sibling));
-      // The two owner-only settings read the organization's value while deciding who may change it.
+      // Owner-only settings read the live owner identity or organization before changes.
       const comparison = ownerSettings.has(name) ? api : caller(guardOnly(db), staff);
       expect(denied).toEqual(await outcome(call(comparison, name, sibling, missing)));
       if (name === 'dayReopenAccess') expect(denied).toEqual({ value: { authorized: false } });
@@ -332,26 +338,26 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
     }
   );
 
-  it.each([...ownerSettings])('%s refuses support before owner authentication', async (name) => {
-    await request(
-      owner,
-      async (db, api) => {
-        expect(await caller(db, owner).discountMaximum({ branchId: home })).toMatchObject({
-          canChange: true,
-        });
-        const before = await writes(db);
-        await expect(call(api, name, home)).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message:
-            name === 'saveDiscountMaximum'
-              ? MAX_DISCOUNT_CHANGE_REFUSED
-              : BILL_DISCOUNT_CHANGE_REFUSED,
-        });
-        expect(await writes(db)).toEqual(before);
-      },
-      true
-    );
-  });
+  it.each(Object.entries(ownerRefusals) as [keyof typeof ownerRefusals, string][])(
+    '%s refuses support before owner authentication',
+    async (name, message) => {
+      await request(
+        owner,
+        async (db, api) => {
+          expect(await caller(db, owner).discountMaximum({ branchId: home })).toMatchObject({
+            canChange: true,
+          });
+          const before = await writes(db);
+          await expect(call(api, name, home)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+            message,
+          });
+          expect(await writes(db)).toEqual(before);
+        },
+        true
+      );
+    }
+  );
 
   describe.each(mutations.filter((name) => !ownerSettings.has(name)))(
     '%s support policy',

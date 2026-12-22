@@ -17,7 +17,7 @@ vi.mock('@/lib/trpc', () => ({
             name: 'Alex Member',
             email: 'alex@example.test',
             title: 'Staff',
-            department: 'OPERATIONS',
+            department: 'FRONT_OF_HOUSE',
             role: 'EMPLOYEE',
           },
         }),
@@ -45,6 +45,10 @@ function submit() {
   fireEvent.change(screen.getByLabelText(/Phone/), { target: { value: '+15551234567' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
 }
+it('shows a readable department name on the invitation', () => {
+  render(<AcceptInviteForm token="invitation" />);
+  expect(screen.getByText('Front of house', { selector: 'dd' })).toBeVisible();
+});
 it('activates the account and signs in before entering role-based landing', async () => {
   submit();
   await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith('/dashboard?landing=1'));

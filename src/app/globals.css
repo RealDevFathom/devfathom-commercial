@@ -1492,6 +1492,11 @@
   outline-offset: 3px;
 }
 
+/* Keep the focus outline inside the scrollable Select popup’s rounded corners. */
+[data-slot='select-item']:focus-visible {
+  outline-offset: -5px;
+}
+
 @media (forced-colors: active) {
   :focus-visible {
     outline-color: Highlight;

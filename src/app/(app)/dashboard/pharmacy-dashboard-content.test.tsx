@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   sources: null as unknown,
   branches: undefined as unknown,
   loadingSeries: false,
+  cashRefundTotalsOnly: false,
   series: [] as {
     date: string;
     salesMinor: number;
@@ -80,10 +81,11 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: (input: unknown, options?: { enabled?: boolean }) => {
           if (options?.enabled !== false) state.tradeInputs.push(input);
           return query(
-            state.loadingSeries || state.tradeError
+            state.loadingSeries || state.tradeError?.data.code === 'PRECONDITION_FAILED'
               ? undefined
               : {
                   points: state.series,
+                  cashRefundTotalsOnly: state.cashRefundTotalsOnly,
                   closedDays: 2,
                   total: state.series.at(-1),
                   rows: state.compare,
@@ -173,6 +175,7 @@ beforeEach(() => {
   state.lastImportedDay = null;
   state.sources = null;
   state.loadingSeries = false;
+  state.cashRefundTotalsOnly = false;
   state.expiry = undefined;
   state.approvals = [];
   state.enabledModules = [...WITHOUT_REPORTS, 'pharmacy-reports'];
@@ -673,6 +676,58 @@ describe('owner chart dashboard', () => {
     show();
     expect(screen.queryByText(/imported|previous system|Abuzar/i)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
+  });
+  it('keeps sales detail while presenting only scalar cash and refund amounts to Finance', () => {
+    state.cashRefundTotalsOnly = true;
+    state.branches = query({
+      owner: false,
+      administrator: true,
+      branches: [{ id: 'b1', name: 'Main' }],
+    });
+    Object.assign(state.series.at(-1)!, { cashVarianceMinor: -50000, shortBranches: ['b1'] });
+    show();
+    expect(screen.getAllByText('Assigned branches')).toHaveLength(2);
+    expect(screen.getByText('−Rs 500')).toBeVisible();
+    expect(screen.getByText('Rs 2')).toBeVisible();
+    expect(screen.queryByText(/Short at Main|Balanced at|days closed/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /^(Cash over or short|Refunds)/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /^Sales today/ })).toBeVisible();
+  });
+
+  it('hides previously loaded refunds and variance after a dashboard assignment refusal', () => {
+    const page = show();
+    const amounts = () => screen.queryAllByRole('link', { name: /^(Cash over or short|Refunds)/ });
+    expect(amounts()).toHaveLength(2);
+    state.tradeError = {
+      message: 'Branch is outside your dashboard scope.',
+      data: { code: 'FORBIDDEN' },
+    };
+    page.rerender(<PharmacyDashboardContent role="ADMIN" organizationName="Crescent" />);
+    expect(amounts()).toHaveLength(0);
+  });
+  it('withholds employee refund totals while rechecking the live branch assignment', () => {
+    state.branches = query({ branches: [{ id: 'b1', name: 'Main' }] });
+    state.catalog = query({
+      permissions: { financial: true, owner: false },
+      metrics: CATALOG_METRICS,
+      currency: 'PKR',
+    });
+    const previous = {
+      freshness: { asOf: new Date().toISOString(), source: 'synthetic ledger' },
+      permissions: { operational: true, financial: true },
+      metrics: { refundsMinor: 98765 },
+    };
+    const layout = pharmacyDashboardDefault('EMPLOYEE');
+    state.preferences = query({
+      ...layout,
+      widgets: layout.widgets.map((widget) => ({ ...widget, visible: widget.key === 'trade' })),
+    });
+    state.command = query(previous);
+    const page = render(<PharmacyDashboardContent role="EMPLOYEE" />);
+    expect(screen.getByText(/987\.65/)).toBeVisible();
+    state.command = query(previous, { isFetching: true });
+    page.rerender(<PharmacyDashboardContent role="EMPLOYEE" />);
+    expect(screen.queryByText(/987\.65/)).toBeNull();
   });
   it('shows the import file message when All-time sales cannot be read', () => {
     state.search = 'view=all-time&preset=all';

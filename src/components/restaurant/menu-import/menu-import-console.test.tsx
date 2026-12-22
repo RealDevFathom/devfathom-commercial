@@ -561,6 +561,28 @@ describe('Restaurant menu-import console', () => {
       );
     });
 
+    it('describes both merge selectors with the current row’s hints, even while disabled', () => {
+      renderConsole();
+      const hintIds = new Set<string>();
+      for (const name of ['Edit Grilled Chicken', 'Edit Mutton Karahi']) {
+        fireEvent.click(screen.getByRole('button', { name }));
+        const product = screen.getByRole('combobox', { name: 'Merge into existing product' });
+        const variant = screen.getByRole('combobox', { name: 'Merge into variant' });
+        expect(product).toHaveAccessibleDescription(
+          'Required for a merge; ignored when accepting as new.'
+        );
+        expect(variant).toBeDisabled();
+        expect(variant).toHaveAccessibleDescription('Optional. Only when a product is selected.');
+        for (const field of [product, variant]) {
+          const hintId = field.getAttribute('aria-describedby')!;
+          expect(document.getElementById(hintId)).toBeVisible();
+          expect(selectFieldControl(field)).toHaveAttribute('aria-describedby', hintId);
+          hintIds.add(hintId);
+        }
+      }
+      expect(hintIds.size).toBe(4);
+    });
+
     it('blocks a merge until a target product is chosen, then sends it', () => {
       renderConsole();
 

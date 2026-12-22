@@ -3,7 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { formatMinor } from '@/lib/pharmacy/receipt-number';
 import { trpc } from '@/lib/trpc';
 import { StagedMedicineCreation } from './staged-medicine-creation';
 

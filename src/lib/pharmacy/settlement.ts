@@ -1,3 +1,4 @@
+import { postJournalEntry } from '@/lib/finance/journal';
 import {
   recordTerminalRefundRoot,
   reversedTenderRefundIds,
@@ -40,7 +41,10 @@ import {
   type ManualTenderType,
   aggregateTenderTotals,
   MANUAL_CARD_PROVIDER,
+  legacyCardSlip,
   manualCardCaptureSchema,
+  optionalCardCaptureSchema,
+  optionalTransferCaptureSchema,
   bankTransferCaptureSchema,
 } from './manual-payments';
 import { readManualPaymentSettings } from './manual-payment-settings';
@@ -277,7 +281,8 @@ export type PharmacyTenderOutcome =
 export async function readPharmacyTenderOutcome(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>
+  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>,
+  legacy?: { legacyCardDigest: string; slipDigest?: string }
 ): Promise<PharmacyTenderOutcome> {
   const unknown = { status: 'UNKNOWN', replayUnsafe: true } as const;
   try {
@@ -318,7 +323,7 @@ export async function readPharmacyTenderOutcome(
       prior.deviceId !== input.deviceId ||
       prior.key !== input.idempotencyKey ||
       prior.commandType !== 'tender' ||
-      prior.payloadHash !== hash(input)
+      prior.payloadHash !== (legacy?.legacyCardDigest ?? hash(input))
     )
       return unknown;
 
@@ -371,6 +376,22 @@ export async function readPharmacyTenderOutcome(
     )
       return unknown;
 
+    if (legacy) {
+      // Match both the original command and the terminal evidence on its posted tender.
+      // The latter digest excludes an optional buyer name, which is not stored on a tender.
+      if (
+        input.type !== 'CARD' ||
+        tender.provider !== MANUAL_CARD_PROVIDER ||
+        !tender.confirmedById ||
+        tender.confirmedById !== scope.actorId ||
+        !legacyCardSlip(tender.providerRef, tender.approvalCode) ||
+        hash({ ...input, providerRef: tender.providerRef, approvalCode: tender.approvalCode }) !==
+          (legacy.slipDigest ?? legacy.legacyCardDigest)
+      )
+        return unknown;
+      return { status: 'ACCEPTED', replayUnsafe: true, result };
+    }
+
     if (
       isManualTender(input.type) &&
       (tender.provider !== 'MANUAL_MERCHANT' ||
@@ -380,10 +401,11 @@ export async function readPharmacyTenderOutcome(
     )
       return unknown;
     if (
-      input.approvalCode !== undefined &&
+      input.type === 'CARD' &&
+      (tender.provider === MANUAL_CARD_PROVIDER || input.approvalCode !== undefined) &&
       (tender.provider !== MANUAL_CARD_PROVIDER ||
-        tender.providerRef !== input.providerRef?.trim() ||
-        tender.approvalCode !== input.approvalCode.trim())
+        (tender.providerRef ?? null) !== (input.providerRef?.trim() ?? null) ||
+        (tender.approvalCode ?? null) !== (input.approvalCode?.trim() ?? null))
     )
       return unknown;
 
@@ -608,6 +630,10 @@ export type PharmacyDrawerOperator =
 
 /** Options for an online counter call; replay and delivery paths omit them. */
 export type PharmacySettlementOptions = {
+  /** Internal settlement of money already counted in offline suspense. */
+  fundedFromOfflineSuspense?: true;
+  fundedFromClosedCount?: true;
+  offlineSoldDay?: string;
   requireCurrentBusinessDate?: boolean;
   /** Authorized refund procedure can recognize the obligation without paying cash. */
   recordProviderRefundOwed?: boolean;
@@ -845,6 +871,18 @@ export async function applyPharmacyTender(
   // The integrated provider path runs only when a provider adapter is supplied.
   const manualCard = input.type === 'CARD' && !input.adapter;
   const bankTransfer = input.type === 'BANK_TRANSFER';
+  // Missing evidence is allowed only under the branch policy locked in this transaction.
+  const needsPolicy =
+    (manualCard && (input.providerRef === undefined || input.approvalCode === undefined)) ||
+    (bankTransfer && input.providerRef === undefined);
+  let requireDetails = true;
+  if (needsPolicy) {
+    const [branch] = await db.$queryRaw<
+      { requirePaymentDetails: boolean }[]
+    >(Prisma.sql`SELECT "requirePaymentDetails" FROM pharmacy_branches
+      WHERE id=${scope.branchId} AND "organizationId"=${scope.organizationId} AND active FOR SHARE`);
+    requireDetails = branch?.requirePaymentDetails !== false;
+  }
   if (manualCard || bankTransfer) {
     if (
       input.payerName !== undefined ||
@@ -898,7 +936,9 @@ export async function applyPharmacyTender(
       throw new PharmacySettlementError('INVALID_MANUAL_CAPTURE');
     }
   } else if (manualCard) {
-    const capture = manualCardCaptureSchema.safeParse({
+    const capture = (
+      requireDetails ? manualCardCaptureSchema : optionalCardCaptureSchema
+    ).safeParse({
       providerRef: input.providerRef,
       approvalCode: input.approvalCode,
     });
@@ -915,7 +955,9 @@ export async function applyPharmacyTender(
     await assertPrepaidPin(db, scope.organizationId, sale.customerId, options.prepaidPin);
     provider = PREPAID_PROVIDER;
   } else if (bankTransfer) {
-    const capture = bankTransferCaptureSchema.safeParse({ providerRef: input.providerRef });
+    const capture = (
+      requireDetails ? bankTransferCaptureSchema : optionalTransferCaptureSchema
+    ).safeParse({ providerRef: input.providerRef });
     if (!capture.success) throw new PharmacySettlementError('INVALID_MANUAL_CAPTURE');
     providerRef = capture.data.providerRef;
     // The signed-in cashier confirms the transfer reached the bank account.
@@ -976,7 +1018,7 @@ export async function applyPharmacyTender(
       idempotencyKey: `prepaid:spend:${tender.id}`,
     });
   await postTenderEntry(db, scope, { tenderId: tender.id, at: tender.createdAt });
-  if (drawerSessionId)
+  if (drawerSessionId && !options.fundedFromOfflineSuspense && !options.fundedFromClosedCount)
     await withCashShiftRefusal(
       db.pharmacyDrawerMovement.create({
         data: {
@@ -998,7 +1040,7 @@ export async function applyPharmacyTender(
       db,
       scope,
       sale,
-      input,
+      { ...input, ...(options.offlineSoldDay ? { offlineSoldDay: options.offlineSoldDay } : {}) },
       receiptNumber,
       providerPostingAt
     );
@@ -1523,7 +1565,13 @@ export function computePharmacyClose(source: CloseSource) {
 }
 
 export type DrawerMovement = {
-  kind: 'OPENING_FLOAT' | 'CASH_SALE' | 'CASH_REFUND' | 'PAID_IN' | 'PAID_OUT';
+  kind:
+    | 'REJECTED_OFFLINE_CASH'
+    | 'OPENING_FLOAT'
+    | 'CASH_SALE'
+    | 'CASH_REFUND'
+    | 'PAID_IN'
+    | 'PAID_OUT';
   amountMinor: number;
 };
 
@@ -1739,6 +1787,129 @@ export async function lockOpenPharmacyDrawer(db: ScopedDb, scope: LedgerScope, d
   });
   if (!stillOpen) throw new PharmacySettlementError('DRAWER_NOT_OPEN');
   return drawer;
+}
+
+type OfflineCashReceipt = {
+  deviceId: string;
+  commandId: string;
+  receiptNumber: number;
+  amountMinor: number;
+  soldAt: Date;
+};
+/** Locate the original till under the same day lock as shift and day close. */
+async function originalOfflineTill(db: ScopedDb, scope: LedgerScope, input: OfflineCashReceipt) {
+  const clock = await readPharmacyDayClock(db, scope);
+  const soldDay = pharmacyBusinessDate(clock, input.soldAt);
+  await lockPharmacyDay(db, scope, soldDay);
+  const [drawer] = await db.$queryRaw<
+    { id: string; cashShifts: boolean; status: string; businessDate: Date }[]
+  >`SELECT id,"cashShifts",status,"businessDate" FROM pharmacy_drawer_sessions
+    WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} AND "deviceId"=${input.deviceId}
+    AND "openedAt"<=${input.soldAt} AND ("closedAt" IS NULL OR "closedAt">=${input.soldAt}) ORDER BY "openedAt" DESC,id LIMIT 1 FOR UPDATE`;
+  const [shift] = drawer?.cashShifts
+    ? await db.$queryRaw<
+        { id: string; status: string }[]
+      >`SELECT id,status FROM pharmacy_cash_shifts
+    WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} AND "drawerSessionId"=${drawer.id}
+    AND "openedAt"<=${input.soldAt} AND ("closedAt" IS NULL OR "closedAt">=${input.soldAt}) ORDER BY sequence DESC LIMIT 1 FOR UPDATE`
+    : [];
+  return { drawer, shift, clock };
+}
+async function appendLateCash(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: OfflineCashReceipt,
+  shiftId: string | null,
+  recordedAt: Date,
+  recordedDay: Date
+) {
+  await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
+  await db.$executeRaw`INSERT INTO pharmacy_late_offline_cash ("commandId","organizationId","branchId","deviceId","shiftId","receiptNumber","amountMinor","soldAt","recordedAt","recordedDay")
+      VALUES (${input.commandId},${scope.organizationId},${scope.branchId},${input.deviceId},${shiftId},${input.receiptNumber},${input.amountMinor},${input.soldAt},${recordedAt},${recordedDay})`;
+}
+
+/** A reviewed cash sale booked today was already counted and posted as an over at close. */
+export async function applyClosedCountToOfflineTender(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: OfflineCashReceipt,
+  tenderId: string
+) {
+  const { shift, clock } = await originalOfflineTill(db, scope, input);
+  const at = new Date();
+  await appendLateCash(db, scope, input, shift?.id ?? null, at, pharmacyBusinessDate(clock, at));
+  const leg = { branchId: scope.branchId, amountMinor: input.amountMinor, sourceLineId: tenderId };
+  await postJournalEntry(db, scope, {
+    sourceKind: 'PHARMACY_OFFLINE_CASH_RESOLUTION',
+    sourceId: input.commandId,
+    branchId: scope.branchId,
+    occurredAt: at,
+    idempotencyKey: 'closed-day-offline-cash:' + input.commandId,
+    description: 'Apply cash counted at close to offline receipt ' + input.receiptNumber,
+    lines: [
+      { ...leg, accountCode: 'CASH_OVER_SHORT', side: 'DEBIT' },
+      { ...leg, accountCode: 'CASH', side: 'CREDIT' },
+    ],
+  });
+}
+
+export async function recordRejectedOfflineCash(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: OfflineCashReceipt
+) {
+  assertPositiveMinor(input.amountMinor);
+  const { drawer, shift, clock } = await originalOfflineTill(db, scope, input);
+  const recordedAt = new Date();
+  let sourceLineId = input.commandId;
+  let debitAccount: 'CASH' | 'CASH_OVER_SHORT' = 'CASH';
+  if (
+    drawer?.status === 'OPEN' &&
+    (!drawer.cashShifts || shift?.status === 'OPEN') &&
+    !(await pharmacyDayClosedForTrading(db, scope, drawer.businessDate))
+  ) {
+    const movement = await withCashShiftRefusal(
+      db.pharmacyDrawerMovement.create({
+        data: {
+          organizationId: scope.organizationId,
+          drawerSessionId: drawer.id,
+          kind: 'REJECTED_OFFLINE_CASH',
+          amountMinor: input.amountMinor,
+          actorId: scope.actorId,
+          reason: `Offline receipt ${input.receiptNumber}`,
+        },
+      })
+    );
+    sourceLineId = movement.id;
+  } else {
+    // The physical close already debited cash for the over. Reclassify that variance.
+    debitAccount = 'CASH_OVER_SHORT';
+    await appendLateCash(
+      db,
+      scope,
+      input,
+      shift?.id ?? null,
+      recordedAt,
+      pharmacyBusinessDate(clock, recordedAt)
+    );
+  }
+  const leg = {
+    amountMinor: input.amountMinor,
+    branchId: scope.branchId,
+    sourceLineId,
+  };
+  await postJournalEntry(db, scope, {
+    sourceKind: 'PHARMACY_REJECTED_OFFLINE_CASH',
+    sourceId: input.commandId,
+    branchId: scope.branchId,
+    occurredAt: recordedAt,
+    description: 'Cash from a rejected offline sale',
+    idempotencyKey: `rejected-offline-cash:${input.commandId}`,
+    lines: [
+      { ...leg, accountCode: debitAccount, side: 'DEBIT' },
+      { ...leg, accountCode: 'OFFLINE_CASH_SUSPENSE', side: 'CREDIT' },
+    ],
+  });
 }
 
 export async function recordPharmacyCashMovement(
@@ -2026,7 +2197,16 @@ export async function cutPharmacyDailyClose(
         branchId: scope.branchId,
         businessDate: input.businessDate,
       },
-      select: { id: true, type: true, amountMinor: true, confirmedById: true },
+      select: {
+        id: true,
+        type: true,
+        amountMinor: true,
+        confirmedById: true,
+        provider: true,
+        providerRef: true,
+        paymentPhoto: { select: { id: true } },
+        approvalCode: true,
+      },
     }),
   ]);
   const reversedRefunds = await reversedTenderRefundIds(

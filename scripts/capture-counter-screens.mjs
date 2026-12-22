@@ -74,8 +74,10 @@ const SHOTS = [
   ['a1-bill-1440-dark', 'sale', 1440, 900, { theme: 'dark' }],
   ['a6-search-1440', 'search', 1440, 900, { type: 'amox' }],
   ['a6-search-1366x768', 'search', 1366, 768, { type: 'amox' }],
-  ['a6-staged-1366x768', 'staged', 1366, 768, { type: 'amox', arrow: true }],
+  ['a6-staged-1366x768', 'staged', 1366, 768, { type: 'amox', stageWithKeyboard: true }],
   ['bill-1366x768', 'sale', 1366, 768, {}],
+  ['paid-1366x768', 'paid', 1366, 768, {}],
+  ['paid-375', 'paid', 375, 812, { theme: 'dark', reduced: true }],
   ['bill-1366x768-dark', 'sale', 1366, 768, { theme: 'dark' }],
   ['b5-search-error-1024', 'error', 1024, 768, { type: 'risek' }],
   ['b6-loading-1024', 'loading', 1024, 768, {}],
@@ -123,21 +125,47 @@ try {
       `http://127.0.0.1:${port}/?scenario=${scenario}&theme=${options.theme ?? 'light'}&lines=${options.lines ?? 0}`
     );
     await page.waitForTimeout(800);
-    if (options.type) {
+    if (scenario === 'sale' || scenario === 'paid') {
+      const cart = page.getByRole('table', { name: 'Cart lines' });
+      await expect(cart.getByRole('rowheader')).toContainText([
+        'PKR 34.50 per strip',
+        'PKR 520.00 per pack',
+        'PKR 210.00 per strip',
+        'PKR 95.00 per unit',
+      ]);
+      if (scenario === 'paid') {
+        await expect(page.getByLabel('Bill status')).toContainText('Receipt 419');
+        await expect(cart.locator('input, button')).toHaveCount(0);
+      } else {
+        const quantities = cart.getByRole('cell').getByLabel(/^Quantity:/);
+        await expect(quantities).toHaveCount(4);
+        await expect(quantities.first()).toHaveValue('2');
+        await expect(quantities.first()).toBeEditable();
+      }
+    }
+    if (options.type || options.lines) {
+      if (options.lines)
+        await expect(page.getByLabel('Bill status')).toContainText(`${options.lines} line`);
       const field = page.getByLabel('Scan or search');
-      await field.fill(options.type);
-      await page.waitForTimeout(600);
+      await field.fill(options.type ?? 'amox');
+      const results = page.getByRole('list', { name: 'Search results' });
+      if (scenario === 'error') {
+        await expect(page.locator('[data-counter-results]').getByRole('alert')).toBeVisible();
+      } else {
+        await expect(results).toBeVisible();
+      }
       if (options.pick) {
-        await page
-          .getByRole('list', { name: 'Search results' })
-          .getByRole('button')
+        await results
+          .getByRole('button', { name: /^Quantity or batch first/ })
           .first()
           .click();
-        await page.waitForTimeout(300);
-      }
-      if (options.arrow) {
+      } else if (options.stageWithKeyboard || options.lines) {
         await field.press('ArrowDown');
-        await page.waitForTimeout(300);
+        await field.press('Shift+Enter');
+      }
+      if (options.pick || options.stageWithKeyboard || options.lines) {
+        await expect(page.getByRole('region', { name: 'Next line' })).toBeVisible();
+        await expect(results).toBeHidden();
       }
     }
     if (options.more) {
@@ -151,13 +179,7 @@ try {
       await page.waitForTimeout(200);
     }
     if (options.lines) {
-      const field = page.getByLabel('Scan or search');
       const bill = page.getByLabel('Bill status');
-      await expect(bill).toContainText(`${options.lines} line`);
-      await field.fill('amox');
-      await page.getByRole('list', { name: 'Search results' }).waitFor();
-      await field.press('ArrowDown');
-      await field.press('Shift+Enter');
       const add = page.getByRole('button', { name: /Add to cart/ });
       await expect(add).toBeEnabled();
       await page.keyboard.press('F6');
@@ -195,6 +217,7 @@ try {
         await expect(page.getByLabel('Scan or search')).toBeFocused();
       }
     }
+    await page.evaluate(() => document.fonts.ready);
     const facts = await page.evaluate(() => {
       const visible = (element) => {
         const box = element.getBoundingClientRect();
@@ -208,16 +231,21 @@ try {
           }
           node = node.parentElement;
         }
-        return box.bottom <= innerHeight + 1 && box.top >= -1;
+        if (box.bottom > innerHeight + 1 || box.top < -1) return false;
+        // A fixed payment bar or open search panel can cover a row inside its scrollport.
+        const middle = box.left + box.width / 2;
+        return [box.top + 1, box.bottom - 1].every((y) =>
+          element.contains(document.elementFromPoint(middle, y))
+        );
       };
       const cut = (element) => element.scrollWidth > element.clientWidth + 1;
       const list = document.querySelector('[aria-label="Search results"]');
-      const resultButtons = list ? [...list.querySelectorAll(':scope > li > button')] : [];
+      const resultRows = list?.checkVisibility() ? [...list.querySelectorAll(':scope > li')] : [];
       const rows = [...document.querySelectorAll('[aria-label="Cart lines"] tbody tr:first-child')];
       return {
         pageOverflowX: document.documentElement.scrollWidth > innerWidth,
-        results: resultButtons.length,
-        resultsFullyVisible: resultButtons.filter(visible).length,
+        results: resultRows.length,
+        resultsFullyVisible: resultRows.filter(visible).length,
         billLines: rows.length,
         billLinesFullyVisible: rows.filter(visible).length,
         billCellsCut: rows.flatMap((row) => [...row.querySelectorAll('th, td')]).filter(cut).length,
@@ -226,6 +254,18 @@ try {
     await page.screenshot({ path: resolve(artifacts, `${file}.png`) });
     report.push({ file, width, height, ...facts, errors: errors.slice(0, 3) });
     console.log(JSON.stringify(report.at(-1)));
+    if (file === 'a6-search-1366x768' || file === 'c3-search-375') {
+      const minimum = file === 'a6-search-1366x768' ? 5 : 3;
+      expect(
+        facts.resultsFullyVisible,
+        `${file} requires at least ${minimum} fully visible search results, saw ${facts.resultsFullyVisible}`
+      ).toBeGreaterThanOrEqual(minimum);
+    }
+    if (scenario === 'sale' || scenario === 'paid') {
+      expect(facts.pageOverflowX, file).toBe(false);
+      expect(facts.billCellsCut, file).toBe(0);
+      expect(errors, file).toEqual([]);
+    }
     await context.close();
   }
 } finally {

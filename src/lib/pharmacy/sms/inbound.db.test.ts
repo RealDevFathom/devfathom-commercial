@@ -237,6 +237,10 @@ describeDatabase('SMS consent and replay claims under PostgreSQL RLS', () => {
   it.each([
     { name: 'same last four but different phone', phones: [{ phone: '+12035550100' }] },
     { name: 'inactive customer', phones: [{ phone: `+${sender}`, active: false }] },
+    {
+      name: 'formatted duplicate sender',
+      phones: [{ phone: sender }, { phone: '+1 (202) 555 01 00' }],
+    },
     { name: 'ambiguous active customers', phones: [{ phone: `+${sender}` }, { phone: sender }] },
   ])('refuses $name without writing consent or sending', async ({ phones }) => {
     const { organizationId } = await fixture(phones);

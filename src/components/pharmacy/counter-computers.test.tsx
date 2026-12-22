@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   counters: vi.fn(),
   gaps: vi.fn(),
+  history: vi.fn(),
+  matches: vi.fn(),
+  reconnect: vi.fn(() => ({ data: { hours: 8, canChange: false } })),
   branches: vi.fn(),
   enroll: vi.fn(),
   bind: vi.fn(),
@@ -15,9 +18,15 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyOffline: { counters: { invalidate: vi.fn() } } }),
     pharmacySales: { counterBranches: { useQuery: mocks.branches } },
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: true } }) } },
     pharmacyOffline: {
       counters: { useQuery: mocks.counters },
       receiptNumberGaps: { useQuery: mocks.gaps },
+      refusedReceipts: { useQuery: mocks.history },
+      reconnectLimit: { useQuery: mocks.reconnect },
+      setReconnectLimit: { useMutation: () => ({ isPending: false }) },
+      matchingUnpaidSales: { useQuery: mocks.matches },
+      resolveCash: { useMutation: () => ({ isPending: false }) },
       offlineCashSelling: { useQuery: () => ({ data: { enabled: false } }) },
       rotate: { useMutation: () => ({ isPending: false, reset: vi.fn() }) },
       revoke: { useMutation: () => ({ isPending: false, mutateAsync: mocks.revoke }) },
@@ -125,6 +134,12 @@ describe('counter computers screen', () => {
 
     expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Main (MAIN)');
     expect(screen.getByRole('button', { name: 'Enrol this computer' })).toBeVisible();
+    expect(mocks.history).not.toHaveBeenCalled();
+    expect(screen.queryByText('Offline receipt history')).not.toBeInTheDocument();
+    const selling = screen.getByRole('switch', { name: 'Offline cash selling' });
+    expect(selling).toHaveAttribute('aria-checked', 'false');
+    expect(selling).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('spinbutton', { name: 'Maximum hours offline' })).toBeDisabled();
     expect(screen.queryByText(/add or activate a branch/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/ask the owner to assign you/i)).not.toBeInTheDocument();
   });
@@ -239,5 +254,195 @@ describe('counter computers screen', () => {
     const { container } = show('Asia/Karachi');
     expect(container).not.toHaveTextContent('rotated from the computer that holds it');
     expect(container).not.toHaveTextContent('Revoking from another computer');
+  });
+});
+
+describe('offline receipt history', () => {
+  const reader = () => (
+    <PharmacyCounterComputersConsole canManage={false} canReadHistory organizationId="org" />
+  );
+  const refused = {
+    id: 'event-private',
+    deviceId: 'device-private',
+    device: { name: 'Side till' },
+    receiptNumber: 7841,
+    kind: 'REFUSED',
+    reason: 'DRAWER_NOT_OPEN',
+    createdAt: new Date('2026-12-07T21:05:00.000Z'),
+  };
+  const rejected = {
+    ...refused,
+    id: 'event-rejected',
+    receiptNumber: 7840,
+    kind: 'REJECTED',
+    reason: 'MANAGER_REJECTED',
+  };
+  const data = { rows: [refused, rejected], nextCursor: null };
+
+  beforeEach(() => {
+    mocks.branches.mockReturnValue({
+      data: {
+        branches: [
+          { id: 'b1', code: 'MAIN', name: 'Main', city: 'Karachi' },
+          { id: 'b2', code: 'EAST', name: 'East', city: 'Karachi' },
+        ],
+        timezone: 'Asia/Karachi',
+      },
+    });
+    mocks.history.mockReturnValue({ data });
+  });
+
+  it('does not query history until a branch is assigned', () => {
+    mocks.branches.mockReturnValue({
+      data: { branches: [], setupReason: 'BRANCH_NOT_ASSIGNED', canFixSetup: false },
+    });
+    render(reader());
+    expect(screen.getByText(/ask the owner to assign you/i)).toBeVisible();
+    expect(mocks.history).not.toHaveBeenCalled();
+  });
+
+  it('keeps enrolment alongside permitted history and hides unrecognized reason text', () => {
+    const { rerender, container } = show('Asia/Karachi');
+    const row = { ...refused, reason: 'Private note' };
+    mocks.history.mockReturnValue({ data: { rows: [row], nextCursor: null } });
+    rerender(<PharmacyCounterComputersConsole canManage canReadHistory organizationId="org" />);
+    expect(screen.getByRole('button', { name: 'Enrol this computer' })).toBeVisible();
+    expect(screen.getByText('Refused')).toBeVisible();
+    expect(container).not.toHaveTextContent('Private note');
+  });
+
+  it('shows branch summaries on the pharmacy clock without exposing private data or actions', () => {
+    const extra = {
+      customerName: 'Private Customer',
+      phone: '03001112222',
+      total: 98765,
+      evidence: { note: 'Private note' },
+    };
+    mocks.history.mockReturnValue({
+      data: { ...data, rows: [{ ...refused, ...extra }, rejected] },
+    });
+    const { container } = render(reader());
+
+    expect(screen.getByRole('heading', { name: 'Offline receipt history' })).toBeVisible();
+    expect(container).toHaveTextContent('Side till');
+    expect(container).toHaveTextContent('7841');
+    expect(container).toHaveTextContent('7840');
+    expect(container).toHaveTextContent(/08-Dec-2026, 2:05 am/i);
+    expect(screen.getByText('Refused')).toBeVisible();
+    expect(screen.getByText('Rejected')).toBeVisible();
+    expect(container).toHaveTextContent('The drawer was closed.');
+    expect(container).toHaveTextContent('Rejected by a manager');
+    expect(container).not.toHaveTextContent(
+      /private|03001112222|98765|cash|amount|PKR|DRAWER_NOT_OPEN|MANAGER_REJECTED/i
+    );
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', {
+        name: /enrol|revoke|rotate|approve|reject|retry|replay|print/i,
+      })
+    ).not.toBeInTheDocument();
+    expect(mocks.counters).not.toHaveBeenCalled();
+    expect(mocks.gaps).not.toHaveBeenCalled();
+    expect(mocks.matches).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+
+  it('offers the assigned supervisor a single review for held cash without enrolment controls', () => {
+    mocks.matches.mockReturnValue({ data: { rows: [] } });
+    mocks.history.mockReturnValue({
+      data: {
+        rows: [
+          { ...rejected, cashState: 'held' },
+          { ...refused, kind: 'RETRIED', reason: 'MANAGER_RETRIED', cashState: null },
+          {
+            ...refused,
+            id: 'quarantined',
+            kind: 'QUARANTINED',
+            reason: 'MANAGER_QUARANTINED',
+            cashState: 'resolved',
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    const { container } = render(reader());
+    expect(screen.getByText('Resolve held cash')).toBeVisible();
+    expect(screen.getByText('Cash resolved')).toBeVisible();
+    expect(screen.getByText('Booked after review')).toBeVisible();
+    expect(screen.getByText('Quarantined')).toBeVisible();
+    expect(container).not.toHaveTextContent(/MANAGER_|Write off as cash/);
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(mocks.counters).not.toHaveBeenCalled();
+    expect(mocks.matches).toHaveBeenCalledWith(
+      { branchId: 'b1', eventId: rejected.id, after: undefined },
+      expect.objectContaining({ enabled: false })
+    );
+  });
+
+  it('uses the server cursor after 25 rows and starts a new branch on its first page', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      ...refused,
+      id: `event-${99 - i}`,
+      receiptNumber: 7900 - i,
+    }));
+    const nextCursor = { at: refused.createdAt.toISOString(), id: 'event-75' };
+    mocks.history.mockImplementation(({ branchId, after }) => {
+      if (branchId === 'b2') return { data: { rows: [], nextCursor: null } };
+      return { data: after ? data : { rows, nextCursor } };
+    });
+    render(reader());
+    expect(screen.getAllByText('Refused')).toHaveLength(25);
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(mocks.history.mock.lastCall?.[0]).toEqual({ branchId: 'b1', after: nextCursor });
+    expect(screen.getByText('Rejected')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getAllByText('Refused')).toHaveLength(25);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    const branch = screen.getByRole('combobox', { name: 'Branch' });
+    mocks.history.mockClear();
+    fireEvent.change(document.getElementById(branch.dataset.nativeControl!)!, {
+      target: { value: 'b2' },
+    });
+    expect(screen.getByText('No offline receipt history for this branch.')).toBeVisible();
+    expect(screen.queryByText('Rejected')).not.toBeInTheDocument();
+    expect(mocks.history.mock.calls[0]?.[0]).toEqual({ branchId: 'b2', after: undefined });
+  });
+
+  it('offers a reload after a failed read without showing raw errors or cached rows', () => {
+    const refetch = vi.fn();
+    mocks.history.mockReturnValue({
+      data,
+      isError: true,
+      error: new Error('Private note'),
+      refetch,
+    });
+    const { container } = render(reader());
+    expect(container).toHaveTextContent('Receipt history could not be loaded.');
+    expect(container).not.toHaveTextContent(/Private note|7841/);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it('hides previously visible receipts during refresh and after permission is revoked', () => {
+    const { container, rerender } = render(reader());
+    expect(container).toHaveTextContent('7841');
+    mocks.history.mockReturnValue({ data, isFetching: true });
+    rerender(reader());
+    expect(container).toHaveTextContent('Loading receipt history');
+    expect(container).not.toHaveTextContent('7841');
+
+    mocks.history.mockReturnValue({
+      data,
+      isError: true,
+      error: { data: { code: 'FORBIDDEN' }, message: 'Private note' },
+    });
+    rerender(reader());
+    expect(container).toHaveTextContent(/do not have permission to view/i);
+    expect(container).not.toHaveTextContent(/Private note|7841|Side till/);
+    expect(screen.queryByRole('button', { name: /reload|next|previous/i })).not.toBeInTheDocument();
   });
 });

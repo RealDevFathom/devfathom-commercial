@@ -15,6 +15,7 @@ const store = vi.hoisted(() => ({
   wahaConnected: true,
   organizations: vi.fn(),
   refillScans: vi.fn(),
+  lockCustomerConsent: vi.fn(async (): Promise<void> => undefined),
   cycles: [] as Array<Record<string, unknown>>,
   captures: [] as Array<Record<string, unknown>>,
   accounts: [] as Array<Record<string, unknown>>,
@@ -34,7 +35,7 @@ vi.mock('@/lib/entitlements', () => ({
 vi.mock('../consent-writer', () => ({
   // Row locking is covered by the message-log tests; consent writes append a version.
   lockPatientConsent: async () => undefined,
-  lockCustomerConsent: async () => undefined,
+  lockCustomerConsent: store.lockCustomerConsent,
   writePatientConsent: async (
     _db: unknown,
     _organizationId: string,
@@ -262,6 +263,7 @@ function failingWhatsApp(definitive: boolean): WhatsAppProvider {
 
 beforeEach(() => {
   store.wahaConnected = true;
+  store.lockCustomerConsent.mockReset();
   store.cycles = [];
   store.captures = [refillCapture];
   store.accounts = [];
@@ -800,6 +802,47 @@ describe('independent SMS sender when WAHA is disconnected', () => {
     expect(store.logs).toMatchObject([{ channel: 'SMS', refillCaptureId: 'capture-1' }]);
   });
 
+  it.each([
+    ['en', 'ur'],
+    ['ur', 'en'],
+  ])('cancels a claimed Khata SMS once when language changes from %s to %s', async (from, to) => {
+    store.customers = [customer(null, from)];
+    const sms = new MockSmsProvider(smsConfig);
+    const provider = new MockWhatsAppProvider(config);
+    const run = () =>
+      processDueWhatsAppKhataReminders({
+        now: NOW,
+        config,
+        provider,
+        smsConfig,
+        smsProvider: sms,
+        account,
+      });
+    // A preference update commits after the SMS claim, just before the locked send-time read.
+    store.lockCustomerConsent.mockImplementationOnce(async () => {
+      expect(store.logs[0]).toMatchObject({
+        channel: 'SMS',
+        kind: 'KHATA_REMINDER',
+        status: 'PENDING',
+      });
+      store.customers = [customer(null, to)];
+    });
+
+    expect(await run()).toMatchObject({
+      failed: 0,
+      sms: { failed: 1, sent: 0, prepared: 0, unknown: 0, duplicate: 0 },
+    });
+    expect(store.logs[0]).toMatchObject({
+      status: 'CANCELLED_STALE',
+      error: 'LANGUAGE_CHANGED_BEFORE_SEND',
+    });
+    const firstClaim = store.logs.map((row) => ({ ...row }));
+    expect(await run()).toMatchObject({ failed: 0, sms: { failed: 0, sent: 0, prepared: 0 } });
+    expect(store.logs).toEqual(firstClaim);
+    expect(sms.calls).toEqual([]);
+    expect(provider.calls).toEqual([]);
+  });
+
   it.each(['owner khata', 'capture', 'subscription'])(
     'prepares %s once without claiming WhatsApp',
     async (kind) => {
@@ -811,9 +854,11 @@ describe('independent SMS sender when WAHA is disconnected', () => {
           : kind === 'capture'
             ? processDueWhatsAppRefillReminders(options)
             : processDueSubscriptionRefillReminders(options);
-      expect(await run()).toMatchObject({ scanned: 1, sent: 0, sms: { prepared: 1 } });
+      expect(await run()).toMatchObject({ scanned: 1, sent: 0, sms: { prepared: 1, failed: 0 } });
       await run();
       expect(sms.calls).toHaveLength(1);
+      if (kind === 'owner khata')
+        expect(sms.calls[0]!.body).toContain('of your pharmacy account is overdue');
       expect(sms.calls[0]!.body).toContain('STOP');
       expect(sms.calls[0]!.body).not.toMatch(/Panadol|medicine-1/i);
       expect(store.logs.every((row) => row.channel === 'SMS')).toBe(true);

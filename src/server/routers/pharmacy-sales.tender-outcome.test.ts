@@ -18,6 +18,7 @@ vi.mock('@/server/audit', () => ({
 }));
 
 import { hasModule } from '@/lib/entitlements';
+import { paymentDetailLabel } from '@/lib/pharmacy/manual-payments';
 import { pharmacyRegulatoryFixture } from '@/lib/test-support/pharmacy-regulatory';
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
@@ -171,6 +172,83 @@ beforeEach(() => {
 });
 
 describe('pharmacySales.tenderOutcome', () => {
+  function legacyCardFixture() {
+    const f = fixture({ ...input, type: 'CARD', cashReceivedMinor: undefined });
+    delete f.parsed.cashReceivedMinor;
+    return f;
+  }
+
+  it.each([false, true])(
+    'checks a legacy card slip by digest under counter permissions (buyer %s)',
+    async (buyer) => {
+      const f = legacyCardFixture();
+      const card = { ...f.parsed, type: 'CARD' as const };
+      const slip = { ...card, providerRef: 'R1234567890123', approvalCode: 'OK42' };
+      const legacyCardDigest = digest(buyer ? { ...slip, buyerName: 'Buyer' } : slip);
+      const read = { ...card, legacyCardDigest, ...(buyer && { slipDigest: digest(slip) }) };
+      f.prior.payloadHash = legacyCardDigest;
+      const tender = {
+        ...(await f.tenderRead()),
+        provider: 'MANUAL_TERMINAL',
+        confirmedById: 'actor-1',
+        providerRef: slip.providerRef,
+        approvalCode: slip.approvalCode,
+      };
+      f.tenderRead.mockResolvedValue(tender);
+      expect(paymentDetailLabel(tender)).toBe('No slip details');
+      expect(paymentDetailLabel({ ...tender, providerRef: 'RRN123456789012' })).toBe(
+        'RRN123456789012 · OK42'
+      );
+      await expect(f.caller().tenderOutcome(read)).resolves.toEqual({
+        status: 'ACCEPTED',
+        replayUnsafe: true,
+        result: stored,
+      });
+      expect(f.context.audit?.detail.skipInput).toBe(true);
+      const unknown = { status: 'UNKNOWN', replayUnsafe: true };
+      await expect(
+        f.caller().tenderOutcome({ ...read, legacyCardDigest: digest('other') })
+      ).resolves.toEqual(unknown);
+      await expect(f.caller().tenderOutcome({ ...read, amountMinor: 101 })).resolves.toEqual(
+        unknown
+      );
+      for (const confirmedById of [null, undefined, 'another-cashier']) {
+        f.tenderRead.mockResolvedValue({ ...tender, confirmedById });
+        await expect(f.caller().tenderOutcome(read)).resolves.toEqual(unknown);
+      }
+      f.tenderRead.mockResolvedValue({ ...tender, approvalCode: 'OK43' });
+      await expect(f.caller().tenderOutcome(read)).resolves.toEqual(unknown);
+      f.tenderRead.mockResolvedValue({ ...tender, providerRef: '1234' });
+      await expect(f.caller().tenderOutcome(read)).resolves.toEqual(unknown);
+      f.assigned.length = 0;
+      await expect(f.caller().tenderOutcome(read)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      f.noWrites();
+    }
+  );
+
+  it('rejects legacy card slip credentials and restricts their digest to the read', async () => {
+    const f = legacyCardFixture();
+    const card = { ...f.parsed, type: 'CARD' as const };
+    const slip = { ...card, providerRef: 'R1234567890123', approvalCode: 'OK42' };
+    const read = { ...card, legacyCardDigest: digest(slip) };
+    for (const value of [read, slip, { ...slip, ...read }]) {
+      await expect(f.caller().tender(value)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        f.caller().discardTenderAttempt({
+          attempt: value,
+          approval: { staffProfileId: 'manager', pin: '1234' },
+          reason: 'Test',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    await expect(f.caller().tenderOutcome(slip)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(f.caller().tenderOutcome({ ...slip, ...read })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(f.keyRead).not.toHaveBeenCalled();
+    expect(f.transaction).not.toHaveBeenCalled();
+  });
+
   it('binds the cash-memo buyer to the original tender recovery payload', async () => {
     const f = fixture();
     const named = { ...input, buyerName: 'B'.repeat(200) };

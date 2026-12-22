@@ -21,12 +21,12 @@ This is the starting point for all DevFathom documentation. Find the row that de
 - Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
 - The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
-## Coming next
+## Guides awaiting review
 
-These guides are planned but not written yet:
+These drafts are for internal review. Each guide needs a recorded CTO decision on its exact text before publication.
 
-- **Agency guide**: for agency owners and staff.
-- **Operations and security guides** await CTO approval.
+- [Agency guide](product/agency-guide.md) and [agency glossary](product/agency-glossary.md) for owners and staff.
+- [AWS staging](ops/aws-staging.md), [environment variables](ops/environment-variables.md), [staging triage](ops/runbook.md) and [security overview](ops/security-overview.md) for read-only review. The infrastructure hold remains in effect.
 
 The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 
@@ -57,4 +57,3 @@ These documents already existed before this guide set and are still useful:
 - Module PRDs: [POS & terminal](product/modules/pos-terminal.md), [Kitchen Display System](product/modules/kds.md)
 - [Documentation QA](qa.md)
 - [AWS deployment](deploy/aws.md)
-- For CTO review, see the draft [AWS staging overview](ops/aws-staging.md), [runbook](ops/runbook.md), [environment variables](ops/environment-variables.md) and [security overview](ops/security-overview.md). The infrastructure hold remains in effect.

@@ -1,3 +1,4 @@
+import { paymentDetailLabel } from './manual-payments';
 import { reversedTenderRefundIds } from './card-terminal/provider-refunds';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
@@ -27,6 +28,7 @@ import {
   resolveVisit,
   serverUnitPriceMinor,
   MAX_COUNTER_DEMAND_QUANTITY,
+  UNCONFIRMED_COUNTER_MISS,
 } from './lost-sales';
 import type { LostSaleOutcome } from './lost-sales';
 import {
@@ -231,7 +233,9 @@ export class PharmacySaleError extends Error {
       | 'INVALID_STATE'
       | 'INVALID_QUANTITY'
       | 'INVALID_SALE_UNIT'
+      | 'INVALID_PRICE'
       | 'PRICE_ABOVE_MRP'
+      | 'LINE_PRICE_CHANGED'
       | 'MARGIN_GUARDRAIL'
       | 'DISCOUNT_ABOVE_MAXIMUM'
       | 'APPROVAL_REQUIRED'
@@ -435,6 +439,8 @@ type AddSaleLineInput = {
   canonicalUnitsPerSaleUnit: number;
   discountKind?: 'DISCOUNT' | 'PROMOTION' | 'COMPLIMENTARY';
   discountMinor?: number;
+  /** Refuse a percentage discount if allocation changes the gross it was calculated on. */
+  expectedGrossMinor?: number;
   /** DEV-27: a stored voucher to redeem; it sets the discount and its approval. */
   voucherId?: string;
   /**
@@ -499,6 +505,7 @@ export async function replaySaleLine(db: ScopedDb, scope: LedgerScope, input: Ad
     previous.saleUnit !== input.saleUnit ||
     previous.quantity !== input.quantity ||
     previous.canonicalUnitsPerSaleUnit !== input.canonicalUnitsPerSaleUnit ||
+    (input.expectedGrossMinor !== undefined && previous.grossMinor !== input.expectedGrossMinor) ||
     previous.voucherId !== (input.voucherId ?? null) ||
     discountChanged
   )
@@ -598,11 +605,20 @@ export async function assertSaleUnitConversion(
  * `applyCounterPromotions` (#727) is set only by the online counter. Offline replay and
  * reserved customer orders keep the price they quoted, so they never opt in.
  */
+type ReviewedOfflinePrice = {
+  id: string;
+  printedMrpMinor: number;
+  unitsPerPack: number;
+  roundingIncrementMinor: number;
+  lineTotalMinor: number;
+};
+
 export async function addSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
   input: AddSaleLineInput,
   options: {
+    reviewedPrice?: ReviewedOfflinePrice;
     applyCounterPromotions?: boolean;
     /** DEV-830: offline replay checks the sale unit against the setup at the signed sale time. */
     saleUnitAt?: Date;
@@ -614,7 +630,9 @@ export async function addSaleLine(
     input,
     undefined,
     options.applyCounterPromotions,
-    options.saleUnitAt
+    options.saleUnitAt,
+    undefined,
+    options.reviewedPrice
   );
 }
 
@@ -625,7 +643,7 @@ export async function addSaleLine(
 export async function addReservedSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<AddSaleLineInput, 'override' | 'scannedPack'>,
+  input: Omit<AddSaleLineInput, 'override' | 'scannedPack' | 'expectedGrossMinor'>,
   reservation: ReservedSaleAllocation
 ) {
   return addSaleLineWithAllocation(db, scope, input, reservation);
@@ -805,7 +823,8 @@ async function addSaleLineWithAllocation(
    * DEV-977B: a changed line keeps its place on the bill (and the receipt), which is ordered by
    * when each line was first rung up. The change itself is dated by its own LINE_ADDED event.
    */
-  placedAt?: Date
+  placedAt?: Date,
+  reviewedPrice?: ReviewedOfflinePrice
 ) {
   // #414: a sale opened while the licence was valid must not keep dispensing after it
   // lapses. Every line path (counter, controlled, offline replay, customer orders)
@@ -896,6 +915,24 @@ async function addSaleLineWithAllocation(
     medicineId: input.medicineId,
     ...(input.shelfLabelLotId ? { expectedInventoryLotId: input.shelfLabelLotId } : {}),
     requiredUnits: canonicalUnits,
+    counterSale: reservation
+      ? undefined
+      : {
+          id: input.saleId,
+          unit: input.saleUnit,
+          unitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+          // Offline replay carries the signed sale time and must keep its original lot and shelf.
+          offlineReplay: saleUnitAt !== undefined,
+          allowPackRebalance:
+            saleUnitAt === undefined &&
+            input.saleUnit === 'PACK' &&
+            medicine.otc &&
+            !medicine.rx &&
+            !medicine.restricted &&
+            !medicine.controlled &&
+            !medicine.highAlert &&
+            !medicine.lasa,
+        },
     at: new Date(),
     idempotencyKeyPrefix: `sale:${input.idempotencyKey}`,
     override,
@@ -956,14 +993,21 @@ async function addSaleLineWithAllocation(
   for (const part of allocation.allocations) {
     const lot = lotById.get(part.inventoryLotId);
     if (!lot) throw new PharmacySaleError('NOT_FOUND');
+    if (
+      reviewedPrice &&
+      (reviewedPrice.id !== lot.id || reviewedPrice.unitsPerPack !== lot.unitsPerPack)
+    )
+      throw new PharmacySaleError('INVALID_PRICE');
     const price = priceFromLot({
-      printedMrpMinor: lot.printedMrpMinor,
+      printedMrpMinor: reviewedPrice?.printedMrpMinor ?? lot.printedMrpMinor,
       canonicalUnitsInPack: lot.unitsPerPack,
       canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
-      roundingIncrementMinor: mrpRoundingIncrementForLot(mrpRules, {
-        packLevelId: lot.packLevelId,
-        batchNumber: lot.batch.batchNumber,
-      }),
+      roundingIncrementMinor:
+        reviewedPrice?.roundingIncrementMinor ??
+        mrpRoundingIncrementForLot(mrpRules, {
+          packLevelId: lot.packLevelId,
+          batchNumber: lot.batch.batchNumber,
+        }),
     });
     pricedAllocations.push({ units: part.units, unitPriceMinor: price.unitPriceMinor });
     ceiling = Math.max(ceiling, price.proRataCeilingMinor);
@@ -974,7 +1018,11 @@ async function addSaleLineWithAllocation(
     input.quantity,
     input.canonicalUnitsPerSaleUnit
   );
+  if (reviewedPrice && grossMinor !== reviewedPrice.lineTotalMinor)
+    throw new PharmacySaleError('INVALID_PRICE');
   const regulated = medicine.rx || medicine.restricted || medicine.controlled;
+  if (input.expectedGrossMinor !== undefined && input.expectedGrossMinor !== grossMinor)
+    throw new PharmacySaleError('LINE_PRICE_CHANGED');
   // #727: priced after allocation has finished waiting for its stock locks. A voucher,
   // manual discount or complimentary line is never combined with an automatic promotion.
   const promotionEvaluatedAt = new Date();
@@ -1727,6 +1775,20 @@ export async function changeSaleStatus(
   if (claimed.count !== 1) throw new PharmacySaleError('INVALID_STATE');
 
   if (action === 'void') {
+    // An add or removal may have committed while the claim waited for the sale row.
+    // Count only the lines still on this bill. A new controlled line without a witness
+    // requires a retry. PIN checks must precede the sale lock (DEV-825). The router
+    // catches a refused PIN inside the transaction, which would commit the void here.
+    const lockedSale = await db.pharmacySale.findFirst({
+      where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
+      select: {
+        lines: { select: { voucherId: true, medicine: { select: { controlled: true } } } },
+      },
+    });
+    if (!lockedSale) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
+    if (!witness && lockedSale.lines.some((line) => line.medicine.controlled))
+      throw new PharmacySaleError('INVALID_STATE');
+
     // DEV-623: a split payment leaves a bill OPEN (and it can then be held), so a
     // void must not strand money taken on it. Every tender is refunded first, on
     // the refund path's own manager/owner gate. Read after the claim: the sale
@@ -1775,7 +1837,7 @@ export async function changeSaleStatus(
     // DEV-819: a voided unpaid bill gives back the voucher uses its lines took. The sale row is
     // claimed above, so this runs once per void.
     const voucherUses = new Map<string, number>();
-    for (const line of sale.lines)
+    for (const line of lockedSale.lines)
       if (line.voucherId)
         voucherUses.set(line.voucherId, (voucherUses.get(line.voucherId) ?? 0) + 1);
     for (const [voucherId, uses] of voucherUses)
@@ -1883,7 +1945,7 @@ export async function readReturnHistory(db: ScopedDb, scope: LedgerScope, saleId
           allocations: { include: { lot: { include: { batch: true } } } },
         },
       },
-      tenders: { include: { refunds: true } },
+      tenders: { include: { refunds: true, paymentPhoto: { select: { id: true } } } },
       returns: {
         include: { lines: true, unidentifiedHolds: { include: { verificationTask: true } } },
       },
@@ -1954,6 +2016,7 @@ export async function readReturnHistory(db: ScopedDb, scope: LedgerScope, saleId
   const tenders = sale.tenders.map((tender) => ({
     id: tender.id,
     type: tender.type,
+    ...(paymentDetailLabel(tender) ? { paymentDetails: paymentDetailLabel(tender) } : {}),
     // DEV-863: a prepaid wallet tender is restored to the customer's balance, never paid in cash.
     prepaid: tender.provider === PREPAID_PROVIDER,
     amountMinor: tender.amountMinor,
@@ -2683,6 +2746,13 @@ export async function captureDemand(
     : [];
   if (input.saleId && !bill) throw new PharmacySaleError('NOT_FOUND');
   if (shareBillDemand && bill) {
+    // An old automatic search miss must never absorb a cashier's confirmed request.
+    const snapshot = input.inventoryRuleSnapshot;
+    const confirmedRequest =
+      typeof snapshot === 'object' &&
+      snapshot !== null &&
+      'source' in snapshot &&
+      (snapshot.source === 'COUNTER_NO_MATCH_CONFIRMED' || snapshot.source === 'CUSTOMER_REQUEST');
     const existing = await db.unfulfilledDemandEvent.findFirst({
       where: {
         organizationId: scope.organizationId,
@@ -2692,6 +2762,7 @@ export async function captureDemand(
         requestedMedicineId: input.requestedMedicineId ?? null,
         ...(!input.requestedMedicineId && {
           requestedText: { equals: input.requestedText!.trim(), mode: 'insensitive' as const },
+          ...(confirmedRequest && { NOT: UNCONFIRMED_COUNTER_MISS }),
         }),
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -2885,7 +2956,12 @@ export async function demandAggregate(
     },
     _count: { _all: true },
     _sum: { quantity: true, estimatedValueMinor: true, estimatedMarginMinor: true },
-    orderBy: { _count: { requestedMedicineId: 'desc' } },
+    orderBy: [
+      { _count: { id: 'desc' } },
+      { requestedMedicineId: 'asc' },
+      { requestedText: 'asc' },
+      { reason: 'asc' },
+    ],
   });
   const medicineIds = [...new Set(rows.flatMap((row) => row.requestedMedicineId ?? []))];
   const medicines = medicineIds.length
@@ -2897,10 +2973,11 @@ export async function demandAggregate(
   const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
-    method: 'Requests staff recorded at the counter, grouped by item and reason',
+    method: 'Recorded demand events grouped by item and reason.',
     window: { from, to },
-    exclusions: ['searches without an explicit event', 'abandoned carts'],
-    confidence: 'Only requests staff wrote down are counted, so the real figure may be higher',
+    exclusions: ['searches without a recorded event', 'abandoned carts'],
+    confidence:
+      'Older searches with no match may have been recorded automatically and can make demand look higher. Missed requests can make it look lower.',
     rows: rows.map((row) => ({
       ...row,
       medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,

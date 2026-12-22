@@ -384,9 +384,9 @@ describe('resolveModifierSnapshots', () => {
     const optionLookup = vi.spyOn(db.restaurantModifierOption, 'findMany');
     const attachmentLookup = vi.spyOn(db.restaurantProductModifierGroup, 'findMany');
 
-    await expect(resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_1'])).rejects.toMatchObject(
-      { reason: 'MODIFIER_DUPLICATE' }
-    );
+    await expect(resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_1'])).rejects.toMatchObject({
+      reason: 'MODIFIER_DUPLICATE',
+    });
     expect(optionLookup).not.toHaveBeenCalled();
     expect(attachmentLookup).not.toHaveBeenCalled();
   });
@@ -445,9 +445,9 @@ describe('resolveModifierSnapshots', () => {
       productGroups: { prod_1: [{ id: 'grp_1', name: 'Sauce', maxSelect: 1 }] },
     });
 
-    await expect(resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_2'])).rejects.toMatchObject(
-      { reason: 'MODIFIER_SELECTION_COUNT' }
-    );
+    await expect(resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_2'])).rejects.toMatchObject({
+      reason: 'MODIFIER_SELECTION_COUNT',
+    });
   });
 
   it('rejects a selection when an attached group allows no selections', async () => {
@@ -501,9 +501,9 @@ describe('resolveModifierSnapshots', () => {
       },
     });
 
-    await expect(
-      resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_2'])
-    ).resolves.toHaveLength(2);
+    await expect(resolveModifierSnapshots(db, 'prod_1', ['opt_1', 'opt_2'])).resolves.toHaveLength(
+      2
+    );
   });
 });
 

@@ -49,6 +49,7 @@ const input = {
   requestKey: 'request-a',
   outcome: 'DELIVERED' as const,
 };
+let captures: Array<{ id: string; customerId: string; campaignId: string }>;
 let attempts: PharmacyCampaignDispatchAttempt[];
 let events: PharmacyCampaignDeliveryEvent[];
 let optedOut: boolean;
@@ -75,8 +76,9 @@ beforeEach(() => {
   failPersist = false;
   index = 0;
   policyRow = null;
-  const capture = { id: 'capture-a', customerId: 'customer-a', campaignId: 'campaign-a' };
+  captures = [{ id: 'capture-a', customerId: 'customer-a', campaignId: 'campaign-a' }];
   db = {
+    auditLog: { create: vi.fn().mockResolvedValue({}) },
     $queryRaw: vi.fn().mockResolvedValue([{ id: 'p', patientId: 'p' }]),
     pharmacyMarketingSendPolicy: { findUnique: async () => policyRow },
     pharmacyWhatsAppAccountEvent: {
@@ -84,8 +86,9 @@ beforeEach(() => {
         accountEvents.find((row) => row.field === where.field) ?? null,
     },
     pharmacyCampaignCapture: {
-      findMany: async () => [capture],
-      findFirst: async () => capture,
+      findMany: async () => captures,
+      findFirst: async ({ where }: { where: { id: string } }) =>
+        captures.find((capture) => capture.id === where.id),
       count: async () => 0,
     },
     pharmacyCustomer: {
@@ -100,6 +103,7 @@ beforeEach(() => {
       findFirst: async () => ({ granted: true, revokedAt: null, recordedAt: now }),
     },
     pharmacyCampaign: {
+      findMany: async () => [{ id: input.campaignId }],
       findFirst: async () => ({
         id: 'campaign-a',
         status: 'CAPTURED',
@@ -131,8 +135,9 @@ beforeEach(() => {
       }),
     },
     pharmacyCampaignDispatchAttempt: {
-      findMany: async () =>
-        [...attempts]
+      findMany: async ({ where }: { where: { captureId?: string } }) =>
+        attempts
+          .filter((attempt) => !where.captureId || attempt.captureId === where.captureId)
           .reverse()
           .map((a) => ({ ...a, events: events.filter((e) => e.attemptId === a.id) })),
       create: async ({ data }: { data: PharmacyCampaignDispatchAttempt }) => {
@@ -242,6 +247,35 @@ it('leaves a committed reservation after persistence failure; retry cannot resen
   ).toMatchObject({ unknown: 1 });
   expect(events).toHaveLength(0);
 });
+it('does not publish a delivery without its audit or repeat an unresolved reservation', async () => {
+  vi.mocked(db.auditLog.create).mockRejectedValueOnce(new Error('audit unavailable'));
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toThrow(
+    'audit unavailable'
+  );
+  expect(attempts).toHaveLength(1);
+  expect(events).toEqual([]);
+  const replay = await dispatchSandboxCampaign(
+    transaction,
+    { ...input, requestKey: 'retry-after-audit-failure', retry: true },
+    now
+  );
+  expect(replay).toMatchObject({ unknown: 1, delivered: 0 });
+  expect(db.auditLog.create).toHaveBeenCalledTimes(1);
+});
+
+it.each(['TIMEOUT', 'FAULT'] as const)(
+  'audits %s as unknown without recording a rejection',
+  async (outcome) => {
+    await dispatchSandboxCampaign(transaction, { ...input, outcome }, now);
+    expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({
+        targetId: attempts[0].id,
+        result: { state: 'UNKNOWN' },
+      }),
+    });
+  }
+);
+
 it('persists STOP suppression without calling the adapter', async () => {
   optedOut = true;
   const result = await dispatchSandboxCampaign(transaction, input, now);
@@ -263,6 +297,71 @@ it('closes the dispatch window inside the organization policy quiet hours', asyn
     expect.objectContaining({ state: 'SUPPRESSED', reason: 'WINDOW_CLOSED' }),
   ]);
 });
+it('rechecks the clock for each recipient in a due batch and never repeats a suppression', async () => {
+  captures.push({ id: 'capture-b', customerId: 'customer-b', campaignId: input.campaignId });
+  const batch = {
+    branchId: scope.branchId,
+    campaignIds: [input.campaignId],
+    requestKey: 'batch-a',
+  };
+  const before = new Date('2026-10-06T21:59:59Z');
+  const cutoff = new Date('2026-10-06T22:00:00Z');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(before);
+    const advancing: MarketingTransaction = async (run) => {
+      const result = await transaction(run);
+      if (events.length) vi.setSystemTime(cutoff);
+      return result;
+    };
+    await dispatchDueSandboxCampaigns(advancing, batch);
+    expect(attempts.map((a) => a.reservedAt)).toEqual([before, cutoff]);
+    expect(events.map((e) => e.state)).toEqual(['PROVIDER_ACCEPTED', 'DELIVERED', 'SUPPRESSED']);
+    expect(events[2]).toMatchObject({ reason: 'WINDOW_CLOSED', occurredAt: cutoff });
+    vi.setSystemTime(new Date('2026-10-07T10:00:00Z'));
+    await dispatchDueSandboxCampaigns(transaction, batch);
+    expect(attempts).toHaveLength(2);
+    expect(events).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  'checks quiet hours after the reservation commits (explicit date: %s)',
+  async (fixed) => {
+    const before = new Date('2026-10-06T21:59:59Z');
+    const cutoff = new Date('2026-10-06T22:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(before);
+      const advancing: MarketingTransaction = async (run) => {
+        const result = await transaction(run);
+        if (attempts.length) vi.setSystemTime(cutoff);
+        return result;
+      };
+      const result = await dispatchSandboxCampaign(advancing, input, fixed ? before : undefined);
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0].reservedAt).toEqual(before);
+      if (fixed) {
+        expect(result).toMatchObject({ accepted: 1, delivered: 1, suppressed: 0 });
+        expect(events.map((e) => e.occurredAt)).toEqual([before, before]);
+      } else {
+        expect(result).toMatchObject({ accepted: 0, delivered: 0, suppressed: 1 });
+        expect(events).toEqual([
+          expect.objectContaining({
+            state: 'SUPPRESSED',
+            reason: 'WINDOW_CLOSED',
+            occurredAt: cutoff,
+          }),
+        ]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
 it('retains contradictory evidence regardless of callback ordering', () => {
   const rows = [
     { state: 'DELIVERED', reason: null },

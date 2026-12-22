@@ -92,6 +92,7 @@ export async function verifyRefundPin(
     pin: string;
     action?: string;
     requestedById?: string;
+    requireApprovalMode?: true;
     administratorApproval?: true;
   },
   now = new Date(),
@@ -169,7 +170,10 @@ export async function verifyRefundPin(
     secret: pin,
     action: input.action ?? 'pharmacy.refund',
     requestedById: requester,
-    purpose: input.administratorApproval || requester !== actorId ? 'APPROVAL' : 'OWN_ACTION',
+    purpose:
+      input.requireApprovalMode || input.administratorApproval || requester !== actorId
+        ? 'APPROVAL'
+        : 'OWN_ACTION',
     now,
   };
   const verified = input.administratorApproval
@@ -216,6 +220,7 @@ export function authenticateRefundPin(input: {
   pin: string;
   /** The person requesting a different reviewer's approval. */
   requestedById?: string;
+  requireApprovalMode?: true;
   administratorApproval?: true;
   /** The refunding procedure, for the audit row. */
   action: string;

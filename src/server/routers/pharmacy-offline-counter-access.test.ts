@@ -89,6 +89,7 @@ const fakeDb = {
   $queryRaw: vi.fn(async () => []),
   pharmacyBranch: {
     findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findFirstOrThrow: vi.fn(async () => ({ name: 'Test branch', offlineReconnectHours: 2 })),
     findMany: vi.fn(async () => [{ id: BRANCH }, { id: 'branch_other' }]),
   },
   user: {
@@ -221,6 +222,9 @@ describe('DEV-831 offline counter operator authorization', () => {
     const snapshot = await call('snapshot', token);
     expect(snapshot.status).toBe(200);
     expect(mocks.issueOfflineSnapshot).toHaveBeenCalledTimes(5);
+    for (const [, , signed] of mocks.issueOfflineSnapshot.mock.calls) {
+      expect(signed.expiresAt.getTime() - signed.issuedAt.getTime()).toBe(2 * 3_600_000);
+    }
     // Past the gate, replay validates the signed command body.
     const replay = await call('replay', token, {});
     expect(replay.status).toBe(400);
@@ -289,10 +293,10 @@ describe('DEV-831 offline counter operator authorization', () => {
     expect((await call('snapshot', token)).status).toBe(200);
   });
 
-  it('keeps quota and reject on admin:access', async () => {
+  it('keeps quota and receipt review on admin:access', async () => {
     const token = await establish();
     state.grants = new Set(['pharmacy:orders', 'pharmacy:counter']);
-    for (const operation of ['quota', 'reject'] as const) {
+    for (const operation of ['quota', 'reject', 'retry', 'quarantine'] as const) {
       const response = await call(operation, token, {});
       expect(response.status, operation).toBe(403);
       expect(await response.json(), operation).toEqual({ error: 'forbidden' });
@@ -303,16 +307,31 @@ describe('DEV-831 offline counter operator authorization', () => {
     expect(mocks.reserveReceiptNumberBlock).toHaveBeenCalledTimes(1);
   });
 
-  it('denies lease, quota and reject to a manager not assigned to the terminal branch', async () => {
+  it('denies lease, quota and receipt review to a manager outside the terminal branch', async () => {
     const token = await establish();
     state.grants = new Set(['admin:access']);
     state.assignedBranches = new Set(['branch_other']);
-    for (const operation of ['lease', 'quota', 'reject'] as const) {
+    for (const operation of ['lease', 'quota', 'reject', 'quarantine'] as const) {
       const response = await call(operation, token, {});
       expect(response.status, operation).toBe(403);
       expect(await response.json(), operation).toEqual({ error: 'branch_forbidden' });
     }
     expect(mocks.reserveReceiptNumberBlock).not.toHaveBeenCalled();
+  });
+
+  it('requires live counter access and a branch assignment for a manager to retry a sale', async () => {
+    const token = await establish();
+    state.grants = new Set(['admin:access', 'pharmacy:orders']);
+    const denied = await call('retry', token);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'forbidden' });
+    state.grants.add('pharmacy:counter');
+    state.assignedBranches = new Set(['branch_other']);
+    const elsewhere = await call('retry', token);
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toEqual({ error: 'branch_forbidden' });
+    expect(mocks.recordOfflineCommand).not.toHaveBeenCalled();
+    expect(mocks.createSale).not.toHaveBeenCalled();
   });
 
   it('refuses a mere organization administrator a lease without a branch assignment (OW3)', async () => {

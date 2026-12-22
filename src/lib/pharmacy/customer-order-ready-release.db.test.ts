@@ -95,8 +95,8 @@ async function asSuperuser(sql: string, params: unknown[]) {
 const pastDeadline = (orderId: string) =>
   asSuperuser(
     `UPDATE pharmacy_customer_orders
-     SET "createdAt" = now() - interval '5 hours',
-         "reservationExpiresAt" = now() - interval '2 hours'
+     SET "createdAt" = (now() AT TIME ZONE 'UTC') - interval '5 hours',
+         "reservationExpiresAt" = (now() AT TIME ZONE 'UTC') - interval '2 hours'
      WHERE id = $1`,
     [orderId]
   );

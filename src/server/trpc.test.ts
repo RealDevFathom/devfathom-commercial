@@ -61,6 +61,7 @@ import {
   entitlementIndependentHistoryProcedure,
   hrProcedure,
   protectedProcedure,
+  publicProcedure,
   router,
 } from './trpc';
 import { restaurantStaffRouter } from './routers/restaurant-staff';
@@ -97,6 +98,76 @@ describe('createTRPCContext request actor resolution', () => {
       code: 'NOT_FOUND',
       message: 'Workspace not found.',
     });
+  });
+});
+
+describe('preview request queue', () => {
+  it.each([
+    { previous: null, fails: false },
+    { previous: 'original', fails: true },
+  ])(
+    'isolates a sibling while nested reads share the preview branch (fails=$fails)',
+    async ({ previous, fails }) => {
+      let branch = previous;
+      const db = {
+        async $queryRaw(sql: TemplateStringsArray, value: string) {
+          if (sql[0].includes("current_setting('app.current_branch_id', true)")) {
+            return [{ previous: branch }];
+          }
+          expect(sql.join('?')).toContain("set_config('app.current_branch_id', ?, true)");
+          branch = value;
+          return [];
+        },
+      } as unknown as TRPCContext['db'];
+      mocks.resolveTenantActor.mockResolvedValueOnce({ organization: { id: 'org-1' } });
+      const context = await createTRPCContext({ db, serializeBranchReads: true });
+      const bound = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const reader = router({ read: publicProcedure.query(() => branch) });
+      const caller = router({
+        sibling: reader,
+        preview: publicProcedure.query(async ({ ctx }) => {
+          await ctx.db.$queryRaw`SELECT set_config('app.current_branch_id', ${'temporary'}, true)`;
+          bound.resolve();
+          await resume.promise;
+          expect(await reader.createCaller(ctx).read()).toBe('temporary');
+          if (fails) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Preview failed' });
+          return 'ok';
+        }),
+      }).createCaller(context);
+
+      const preview = caller.preview();
+      await Promise.race([bound.promise, preview]);
+      const sibling = caller.sibling.read();
+      resume.resolve();
+      await Promise.all([
+        fails
+          ? expect(preview).rejects.toThrow('Preview failed')
+          : expect(preview).resolves.toBe('ok'),
+        expect(sibling).resolves.toBe(previous ?? ''),
+      ]);
+      expect(branch).toBe(previous ?? '');
+    }
+  );
+
+  it.each(['capture', 'restore'])('blocks later reads if branch %s fails', async (step) => {
+    const $queryRaw = vi.fn().mockResolvedValue([{ previous: null }]);
+    if (step === 'restore') $queryRaw.mockResolvedValueOnce([{ previous: null }]);
+    $queryRaw.mockRejectedValueOnce(new Error('Database failure'));
+    mocks.resolveTenantActor.mockResolvedValueOnce({ organization: { id: 'org-1' } });
+    const context = await createTRPCContext({
+      db: { $queryRaw } as unknown as TRPCContext['db'],
+      serializeBranchReads: true,
+    });
+    const sibling = vi.fn(() => 'ok');
+    const caller = router({
+      preview: publicProcedure.query(() => 'ok'),
+      sibling: publicProcedure.query(sibling),
+    }).createCaller(context);
+
+    await expect(caller.preview()).rejects.toThrow('Database failure');
+    await expect(caller.sibling()).rejects.toThrow('Could not restore the transaction branch.');
+    expect(sibling).not.toHaveBeenCalled();
   });
 });
 

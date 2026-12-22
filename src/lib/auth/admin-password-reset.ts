@@ -104,8 +104,5 @@ export async function passwordResetDenial(
     db.user.findUnique({ where: { id: input.targetId }, select: RESET_PARTY_SELECT }),
   ]);
   if (!actor || !target) return 'Member not found.';
-  return passwordResetDenialFor(
-    { ...actor, id: input.actorId },
-    { ...target, id: input.targetId }
-  );
+  return passwordResetDenialFor({ ...actor, id: input.actorId }, { ...target, id: input.targetId });
 }

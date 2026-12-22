@@ -391,8 +391,8 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
       expect((await state(tx, f)).pharmacy_safety_stocks).toEqual(before.pharmacy_safety_stocks);
     }));
 
+  const reviewedEdits = ['proposeCatalogueEdit', 'setRetailDetails'] as const;
   const replayGaps = [
-    'proposeCatalogueEdit',
     'addAlias',
     'addBarcode',
     'createIngredient',
@@ -402,16 +402,27 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
     'revisePackLevel',
     'setPackBarcode',
     'setPackPrice',
-    'setRetailDetails',
     'recordReviewDecision',
     'supersedePublication',
   ] as const;
 
-  it.each(replayGaps)('%s accepts the first authorized submission', (name) =>
+  it.each([...reviewedEdits, ...replayGaps])('%s accepts the first authorized submission', (name) =>
     isolated(async (tx, f) => {
       const before = await state(tx, f);
       await as<unknown>(tx, f.reviewer, calls(f)[name]);
       expect(await state(tx, f)).not.toEqual(before);
+    })
+  );
+
+  it.each(reviewedEdits)('%s returns the existing pending edit for an identical retry', (name) =>
+    isolated(async (tx, f) => {
+      const run = calls(f)[name];
+      const before = await state(tx, f);
+      const first = await as(tx, f.reviewer, run);
+      const after = await state(tx, f);
+      expect(after).not.toEqual(before);
+      expect(await as(tx, f.reviewer, run)).toMatchObject({ id: first.id, status: 'PENDING' });
+      expect(await state(tx, f)).toEqual(after);
     })
   );
 
@@ -474,6 +485,36 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
         expect((await calls(f).drapReferenceSearch(api)).matches).toEqual([]);
         expect(await calls(f).referenceCandidates(api)).toEqual([]);
       });
+    }));
+
+  it('publishes whole-pack-only changes in either direction only after review', () =>
+    isolated(async (tx, f) => {
+      const medicineId = f.id('medicine');
+      const published = () => as(tx, f.editor, calls(f).get);
+      expect(await published()).toMatchObject({ id: medicineId, wholePackOnly: false });
+      for (const wholePackOnly of [true, false]) {
+        const edit = await as(tx, f.editor, (api) =>
+          api.proposeCatalogueEdit({ medicineId, changes: { wholePackOnly } })
+        );
+        const retried = await as(tx, f.editor, (api) =>
+          api.proposeCatalogueEdit({ medicineId, changes: { wholePackOnly } })
+        );
+        expect(retried.id).toBe(edit.id);
+        const queue = await as(tx, f.reviewer, calls(f).catalogueEdits);
+        expect(queue.find((row) => row.id === edit.id)).toMatchObject({
+          medicineId,
+          status: 'PENDING',
+          ownEdit: false,
+          stale: false,
+          changes: { wholePackOnly },
+        });
+        expect(await published()).toMatchObject({ wholePackOnly: !wholePackOnly });
+        const decision = await as(tx, f.reviewer, (api) =>
+          api.decideCatalogueEdit({ editId: edit.id, decision: 'APPROVE' })
+        );
+        expect(decision).toMatchObject({ id: edit.id, status: 'APPROVED' });
+        expect(await published()).toMatchObject({ id: medicineId, wholePackOnly });
+      }
     }));
 
   it('does not create a duplicate draft when the same registration is saved twice', () =>

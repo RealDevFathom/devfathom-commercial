@@ -71,7 +71,7 @@ import type { TenantBrand } from '@/lib/tenant-brand';
 import { isModuleGranted, moduleForPath, verticalForModuleKey } from '@/lib/module-catalog';
 import type { EntitlementView } from '@/lib/module-catalog';
 import type { Action } from '@/lib/abac/policies';
-import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/navigation-titles';
 
 type NavGroup = 'Workspace' | 'Restaurant' | 'Pharmacy' | 'Hospitality' | 'Firm';
 
@@ -545,6 +545,7 @@ export const navigation: NavItem[] = [
     href: '/pharmacy/settings/counters',
     icon: MonitorSmartphone,
     adminOnly: true,
+    memberCapabilities: ['admin:access'],
     group: 'Pharmacy',
     module: 'pharmacy-counter',
   },

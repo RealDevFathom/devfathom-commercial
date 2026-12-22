@@ -248,10 +248,7 @@ describe('#730 findUpsellSuggestions', () => {
   });
 
   it('ignores a candidate that matches no fired rule', async () => {
-    const { db } = dbWith(
-      [inhaler()],
-      [lot('thermo', { productName: 'Digital Thermometer' })]
-    );
+    const { db } = dbWith([inhaler()], [lot('thermo', { productName: 'Digital Thermometer' })]);
     expect(await findUpsellSuggestions(db as never, scope, { medicineIds: ['inhaler'] })).toEqual(
       []
     );

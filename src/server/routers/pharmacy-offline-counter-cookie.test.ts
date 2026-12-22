@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   role: 'ADMIN' as string,
   grants: new Set<string>(),
   support: null as unknown,
+  isSupportSession: false,
   // OW3: what the live user row says about the actor (branch reach reads it).
   reachKind: 'owner' as ReachKind,
   assigned: [] as string[],
@@ -40,7 +41,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/tenancy/tenant-actor', () => ({
   resolveTenantActor: vi.fn(async () => ({
     organization: { id: ORG },
-    session: { user: { id: ACTOR, role: state.role, organizationId: ORG } },
+    session: {
+      user: {
+        id: ACTOR,
+        role: state.role,
+        organizationId: ORG,
+        isSupportSession: state.isSupportSession,
+      },
+    },
     support: state.support,
   })),
 }));
@@ -72,6 +80,7 @@ const fakeDb = {
   $queryRaw: vi.fn(async () => []),
   pharmacyBranch: {
     findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findFirstOrThrow: vi.fn(async () => ({ name: 'Test branch', offlineReconnectHours: 2 })),
     findMany: vi.fn(async () => [{ id: BRANCH }]),
   },
   user: {
@@ -111,6 +120,7 @@ beforeEach(() => {
   state.reachKind = 'owner';
   state.assigned = [BRANCH];
   state.support = null;
+  state.isSupportSession = false;
   state.grants = new Set(['admin:access', 'pharmacy:orders', 'pharmacy:counter']);
   mocks.can.mockImplementation(async (_subject: unknown, action: string) =>
     state.grants.has(action)
@@ -133,7 +143,7 @@ beforeEach(() => {
 const cookie = `df_pharmacy_counter_device=${encodeURIComponent(SECRET)}`;
 
 function counter(
-  operation: 'establish' | 'snapshot' | 'approval-proof',
+  operation: Parameters<typeof route.pharmacyCounterRoute>[0],
   headers: Record<string, string>,
   method = 'POST'
 ) {
@@ -242,6 +252,21 @@ describe('DEV-957 counter route: cookie credential', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['support', 'session-flag'])(
+    'refuses %s before authorizing a device or reviewing a receipt',
+    async (mode) => {
+      state.support = mode === 'support' ? { id: 'support' } : null;
+      state.isSupportSession = mode === 'session-flag';
+      for (const operation of ['approval-proof', 'reject', 'retry', 'quarantine'] as const) {
+        const response = await counter(operation, { cookie, origin: ORIGIN });
+        expect(response.status, operation).toBe(401);
+        expect(await response.json(), operation).toEqual({ error: 'unauthorized' });
+      }
+      expect(mocks.resolveBySecret).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses the cookie from another origin', async () => {
     const response = await counter('establish', { cookie, origin: 'https://evil.test' });
