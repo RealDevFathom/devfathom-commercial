@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 23 December 2026 · 16:47 PKT — Shared D14 fixture for demo typecheck
+
+**For Main’s existing #2995/#2996 reconciliation.** The full TypeScript error reported by [#2994](https://github.com/RealDevFathom/devfathom-commercial/pull/2994) at `85be74e2` points to `tests/pack4/pharmacy-offline.d14.db.test.ts`. Both that test and the offline router match `develop` at the checked refs. [#2995](https://github.com/RealDevFathom/devfathom-commercial/pull/2995) `2081949b` and [#2996](https://github.com/RealDevFathom/devfathom-commercial/pull/2996) `a7e404e1` both add the four missing procedure entries in the same hunk (`reconnectLimit`, `setReconnectLimit`, `matchingUnpaidSales`, `resolveCash`); they differ only in the synthetic setter input (24 versus 2 hours), not a product default. Keep one fixture and verify restricted D14 and full TypeScript on the combined head. No third fix on #2994; no change to the offline-selling hold. Source and exact open heads checked; compiler and DB suites not rerun.
+
 ## 23 December 2026 · 03:45 PKT — Purchasing pack search merged
 
 [PR #2998](https://github.com/RealDevFathom/devfathom-commercial/pull/2998), head `812b0bfcfc7739bfbdf6da7a8ac7793ce3a661a1`, merged at `e90e2659f3fa40ddeeffe846baf61c8fd7dd548f`. Requisitions, purchase orders and direct Goods in now combine medicine search and exact pack selection in one field. The PR reports 369 focused tests, a production build and 18 successful Chromium searches against a disposable 19,000-medicine database. It did not run the complete multi-role journeys or post transactions. Full repository typecheck not claimed. Main turn `01a29fe0-4f4f-723b-b921-c3c55ea28ca6` was still running at the check; no listed child turns were active. No issue closures; 36 issues and 37 PRs open.
