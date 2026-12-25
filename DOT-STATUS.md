@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 22:45 PKT — Merged storefront correction under targeted re-review
+
+The [same independent reviewer](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable) admitted turn `01a2ae4e-f4ea-7291-85c5-c2d09a9f9e4e` to check only its two storefront findings on combined develop commit `5207d2b8f464c92d5f3672448b0e21bcd8ae0782`. This is verification of a different, corrected head, not a repeat of #2999 or of Main’s 4,245 checks. Effort xhigh for the public access and owner deactivation boundaries. Main retains all code and integration ownership. Read-only; no deployment, live activation, or issue closure.
+
 ## 25 December 2026 · 22:35 PKT — Combined integration verified merged to develop
 
 Main completed turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. GitHub confirms [#2995](https://github.com/RealDevFathom/devfathom-commercial/pull/2995) merged to `develop` as [`5207d2b8f464c92d5f3672448b0e21bcd8ae0782`](https://github.com/RealDevFathom/devfathom-commercial/commit/5207d2b8f464c92d5f3672448b0e21bcd8ae0782); #2364, #2991, #2992, #2996 and #2999 are also marked merged through the combined history. Six additional PR records merged this interval, 63 to develop since December 19. Main’s combined-candidate evidence reports 4,245 distinct tests in 182 selected files, full TypeScript, 317/317 build pages, 457 migrations on a disposable database, and browser passes for University, Hotel and storefront including emergency unpublishing and coherent inventory snapshots. GitHub Actions were disabled. These are reported Cloud checks, not a production deployment, external approval, or retained-database QA-12 evidence.
