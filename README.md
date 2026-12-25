@@ -24,6 +24,8 @@ platform control desk used by DevFathom operators to onboard and run tenants.
 
 ## Verticals
 
+[Watch the Agency, Restaurant, Pharmacy and Hospitality demos](./docs/demo/videos/README.md).
+
 ### 💊 Pharmacy — `src/app/(app)/pharmacy`
 
 - **Counter (POS)** — dispensing, drawer sessions, daily close, refunds, khata
