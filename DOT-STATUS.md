@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 19:13 PKT — #2999 independent review requests changes
+
+[Review task](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable), turn `01a2ad86-1822-760f-9677-7524e0027560`, completed at `b823298d96c4a34c04c24b58c3000b0352cff830`. **For Main: hold integration and public activation.** Two medium findings: (1) `src/lib/pharmacy/store/catalog/read.ts:45–71,130–138` can combine old publication state with newer stock under read-committed isolation. Make publication and stock coherent, or reject a changed revision before returning, with a synthetic concurrent regression. (2) `src/lib/pharmacy/store/catalog/settings.ts:164–201` validates unrelated catalogue settings even when disabling; an inactive selected branch can block taking the store offline. Make owner deactivation independent of draft validity while preserving live authorization, revision and audit, with regression coverage. Source of both independently confirmed; no live probe, code change or rerun of Main’s 445 checks. Verify the ingress trust boundary for forwarded host before deployment; no leakage established.
+
+Main retains implementation and integration. This is a tracker handoff, not a GitHub review or formal approval. Re-review the corrected head; clear D14 TS1360, the Wallet authenticator gate, and the historical migration wrapper gate through their existing owners, then obtain exact-head QA and formal approvals. Keep all rollout holds and the separate published-catalogue vs order-activation decisions; no duplicate worker, no live activation. #2429 stays open.
+
 ## 25 December 2026 · 19:05 PKT — Independent review claimed for #2999
 
 [Storefront review](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable), turn `01a2ad86-1822-760f-9677-7524e0027560`, admitted for a read-only technical review at `b823298d96c4a34c04c24b58c3000b0352cff830`. Effort xhigh for public tenant/branch access and release boundaries. GitHub showed no submitted reviews, Main’s external review did not complete, and no other claim for this head was found. Do not duplicate this review or rerun completed tests. Main retains all implementation and integration decisions. This does not replace formal approvals, clear the three failing repository checks, or lift any rollout hold.
