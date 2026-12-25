@@ -1,10 +1,13 @@
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
 -- Members of a group are separately checkable stays with independent folios.
-ALTER TABLE "hotel_reservations" ADD COLUMN "groupId" TEXT;
-CREATE INDEX "hotel_reservations_group_idx" ON "hotel_reservations" ("organizationId","branchId","groupId");
+ALTER TABLE "hotel_reservations" ADD COLUMN IF NOT EXISTS "groupId" TEXT;
+CREATE INDEX IF NOT EXISTS "hotel_reservations_group_idx" ON "hotel_reservations" ("organizationId","branchId","groupId");
 
 -- A waitlist request consumes no stock and has no ledger. Promotion records the
 -- first allocated reservation after rechecking price and physical availability.
-CREATE TABLE "hotel_waitlist_entries" (
+CREATE TABLE IF NOT EXISTS "hotel_waitlist_entries" (
   "id" TEXT PRIMARY KEY,
   "organizationId" TEXT NOT NULL,
   "branchId" TEXT NOT NULL,
@@ -30,9 +33,12 @@ CREATE TABLE "hotel_waitlist_entries" (
   CONSTRAINT "hotel_waitlist_rate_fkey" FOREIGN KEY ("organizationId","branchId","ratePlanId","roomTypeId") REFERENCES "hotel_rate_plans" ("organizationId","branchId","id","roomTypeId") ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT "hotel_waitlist_reservation_fkey" FOREIGN KEY ("organizationId","branchId","reservationId") REFERENCES "hotel_reservations" ("organizationId","branchId","id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
-CREATE INDEX "hotel_waitlist_queue_idx" ON "hotel_waitlist_entries" ("organizationId","branchId","createdAt");
+CREATE INDEX IF NOT EXISTS "hotel_waitlist_queue_idx" ON "hotel_waitlist_entries" ("organizationId","branchId","createdAt");
 ALTER TABLE "hotel_waitlist_entries" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "hotel_waitlist_entries" FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "hotel_waitlist_entries_tenant_isolation" ON "hotel_waitlist_entries";
 CREATE POLICY "hotel_waitlist_entries_tenant_isolation" ON "hotel_waitlist_entries"
   USING (current_setting('app.is_platform_admin',true)='true' OR "organizationId"=NULLIF(current_setting('app.current_organization_id',true),''))
   WITH CHECK (current_setting('app.is_platform_admin',true)='true' OR "organizationId"=NULLIF(current_setting('app.current_organization_id',true),''));
+
+COMMIT;

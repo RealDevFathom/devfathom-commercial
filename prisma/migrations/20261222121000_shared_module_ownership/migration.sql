@@ -1,4 +1,6 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
+
 SET LOCAL app.is_platform_admin = 'true';
 
 -- Correct the catalog in place. Preserve IDs, names, activation flags, package

@@ -1,4 +1,7 @@
-CREATE TABLE hotel_stay_extras (
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+CREATE TABLE IF NOT EXISTS hotel_stay_extras (
  id text PRIMARY KEY, "organizationId" text NOT NULL, "branchId" text NOT NULL,
  "folioId" text NOT NULL, "catalogItemId" text NOT NULL,
  recurrence "HotelExtraRecurrence" NOT NULL CHECK (recurrence <> 'NONE'),
@@ -13,7 +16,10 @@ CREATE TABLE hotel_stay_extras (
 );
 ALTER TABLE hotel_stay_extras ENABLE ROW LEVEL SECURITY;
 ALTER TABLE hotel_stay_extras FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS hotel_stay_extras_tenant_isolation ON hotel_stay_extras;
 CREATE POLICY hotel_stay_extras_tenant_isolation ON hotel_stay_extras USING (
  current_setting('app.is_platform_admin',true)='true' OR
  "organizationId"=nullif(current_setting('app.current_organization_id',true),'')
 );
+
+COMMIT;

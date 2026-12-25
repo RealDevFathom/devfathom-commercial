@@ -1,3 +1,6 @@
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
 CREATE OR REPLACE FUNCTION hotel_reservation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE p hotel_properties%ROWTYPE; r hotel_rooms%ROWTYPE;
 BEGIN
@@ -55,3 +58,5 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+COMMIT;

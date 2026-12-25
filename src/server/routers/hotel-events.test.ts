@@ -90,7 +90,7 @@ const receipt = {
 const settlement = {
   ...current,
   amountMinor: 100000,
-  idempotencyKey: 'cc174255-44df-4632-beb0-31f18ceb6d74',
+  idempotencyKey: '00000000-0000-4000-8000-000000000001',
 };
 const db = {
   $queryRaw: vi.fn(),

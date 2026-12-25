@@ -1,6 +1,9 @@
-CREATE UNIQUE INDEX hotel_journey_templates_scope_key ON hotel_journey_templates ("organizationId", "branchId", id);
+BEGIN;
+SET LOCAL lock_timeout = '5s';
 
-CREATE TABLE hotel_guest_consents (
+CREATE UNIQUE INDEX IF NOT EXISTS hotel_journey_templates_scope_key ON hotel_journey_templates ("organizationId", "branchId", id);
+
+CREATE TABLE IF NOT EXISTS hotel_guest_consents (
   id TEXT PRIMARY KEY, "organizationId" TEXT NOT NULL, "branchId" TEXT NOT NULL,
   "guestId" TEXT NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN ('SERVICE','MARKETING')),
   channel "HotelJourneyChannel" NOT NULL, language "HotelJourneyLanguage" NOT NULL,
@@ -11,10 +14,10 @@ CREATE TABLE hotel_guest_consents (
   CONSTRAINT hotel_consent_guest_fkey FOREIGN KEY ("organizationId","branchId","guestId") REFERENCES hotel_guests ("organizationId","branchId",id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT hotel_consent_version_key UNIQUE ("organizationId","branchId","guestId",purpose,channel,version)
 );
-CREATE TRIGGER hotel_consent_append_only BEFORE UPDATE OR DELETE ON hotel_guest_consents
+CREATE OR REPLACE TRIGGER hotel_consent_append_only BEFORE UPDATE OR DELETE ON hotel_guest_consents
   FOR EACH ROW EXECUTE FUNCTION hotel_money_append_only();
 
-CREATE TABLE hotel_journey_messages (
+CREATE TABLE IF NOT EXISTS hotel_journey_messages (
   id TEXT PRIMARY KEY, "organizationId" TEXT NOT NULL, "branchId" TEXT NOT NULL,
   "reservationId" TEXT NOT NULL, "templateId" TEXT NOT NULL, "dispatchKey" TEXT NOT NULL,
   "consentVersion" INT NOT NULL CHECK ("consentVersion" > 0),
@@ -24,11 +27,11 @@ CREATE TABLE hotel_journey_messages (
   CONSTRAINT hotel_message_template_fkey FOREIGN KEY ("organizationId","branchId","templateId") REFERENCES hotel_journey_templates ("organizationId","branchId",id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT hotel_message_dispatch_key UNIQUE ("organizationId","branchId","reservationId","dispatchKey")
 );
-CREATE INDEX hotel_message_outbox_idx ON hotel_journey_messages ("organizationId","branchId","createdAt");
-CREATE TRIGGER hotel_message_append_only BEFORE UPDATE OR DELETE ON hotel_journey_messages
+CREATE INDEX IF NOT EXISTS hotel_message_outbox_idx ON hotel_journey_messages ("organizationId","branchId","createdAt");
+CREATE OR REPLACE TRIGGER hotel_message_append_only BEFORE UPDATE OR DELETE ON hotel_journey_messages
   FOR EACH ROW EXECUTE FUNCTION hotel_money_append_only();
 
-CREATE TABLE hotel_guest_offers (
+CREATE TABLE IF NOT EXISTS hotel_guest_offers (
   id TEXT PRIMARY KEY, "organizationId" TEXT NOT NULL, "branchId" TEXT NOT NULL,
   "reservationId" TEXT NOT NULL, "extraId" TEXT NOT NULL, name TEXT NOT NULL, currency TEXT NOT NULL,
   "netMinor" INT NOT NULL CHECK ("netMinor" >= 0), "taxMinor" INT NOT NULL CHECK ("taxMinor" >= 0),
@@ -49,6 +52,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['hotel_guest_consents','hotel_journey_messages','hotel_guest_offers'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
     EXECUTE format($policy$
       CREATE POLICY %I ON %I
       USING (current_setting('app.is_platform_admin',true)='true' OR "organizationId"=NULLIF(current_setting('app.current_organization_id',true),''))
@@ -56,3 +60,5 @@ BEGIN
     $policy$, t || '_tenant_isolation', t);
   END LOOP;
 END $$;
+
+COMMIT;

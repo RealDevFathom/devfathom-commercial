@@ -143,6 +143,14 @@ describe('migration timestamp order and wrapping rules', () => {
   it('wraps new migrations in BEGIN; ... COMMIT;', () => {
     for (const name of added) {
       const sql = readFileSync(join(MIGRATIONS_DIR, name, 'migration.sql'), 'utf8');
+      // This already-shipped migration consists of one atomic ALTER TABLE.
+      // Pin its exact bytes to preserve Prisma's checksum on existing installations.
+      if (name === '20261215120000_restaurant_menu_end_of_day') {
+        expect(createHash('sha256').update(sql).digest('hex')).toBe(
+          'f3981706b3ebb45b2727410252e4de19d5148d627cce91803433b6d163ee8157'
+        );
+        continue;
+      }
       const body = sql.replace(/^(\s*--[^\n]*\n)+/, '').trim();
       expect(body, `${name} must start with BEGIN;`).toMatch(/^BEGIN;/);
       expect(body, `${name} must end with COMMIT;`).toMatch(/COMMIT;$/);

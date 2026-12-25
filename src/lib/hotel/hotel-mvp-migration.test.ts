@@ -34,8 +34,8 @@ const TABLES = [
 ];
 
 describe('hotel MVP migration', () => {
-  it.each(TABLES)('creates %s (no IF NOT EXISTS) and maps it in the Prisma schema', (table) => {
-    expect(sql).toContain(`CREATE TABLE "${table}" (`);
+  it.each(TABLES)('creates %s safely on replay and maps it in the Prisma schema', (table) => {
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS "${table}" (`);
     expect(schema).toContain(`@@map("${table}")`);
   });
 
@@ -44,7 +44,7 @@ describe('hotel MVP migration', () => {
     expect(sql).toContain("EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t)");
     expect(sql).toContain('_tenant_isolation');
     expect(sql).not.toContain('app.current_hotel_property_id');
-    expect(sql).not.toContain('IF NOT EXISTS');
+    expect(sql).toContain('DROP POLICY IF EXISTS %I ON %I');
   });
 
   it('has one folio ledger with bigint money and one sign convention', () => {
@@ -98,8 +98,8 @@ describe('hotel MVP migration', () => {
   });
 
   it('keeps one room status: the parallel housekeeping table is dropped, not mapped', () => {
-    expect(fixes).toContain('DROP TABLE "hotel_room_housekeeping";');
-    expect(fixes).toContain('DROP TYPE "HotelHousekeepingStatus";');
+    expect(fixes).toContain('DROP TABLE IF EXISTS "hotel_room_housekeeping";');
+    expect(fixes).toContain('DROP TYPE IF EXISTS "HotelHousekeepingStatus";');
     expect(schema).not.toContain('@@map("hotel_room_housekeeping")');
     expect(schema).not.toContain('enum HotelHousekeepingStatus');
   });
@@ -118,7 +118,6 @@ describe('hotel MVP migration', () => {
     expect(fixes).toContain('refunded + NEW."amountMinor" > original."amountMinor"');
     expect(fixes).toMatch(/"refundsPaymentId"\s*FOR UPDATE;/);
     expect(schema).toContain('map: "hotel_folio_payments_refunds_idx"');
-    // No idempotent DDL; the plpgsql guards' `IF NOT EXISTS (SELECT ...)` is control flow.
-    expect(fixes).not.toMatch(/\b(?:CREATE|ADD)\b[^;\n]*\bIF NOT EXISTS\b/);
+    expect(fixes).toContain('CREATE INDEX IF NOT EXISTS "hotel_folio_payments_refunds_idx"');
   });
 });
