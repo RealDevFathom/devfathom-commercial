@@ -8,15 +8,15 @@
 2. Enabled package links establish defaults.
 3. Live contracts add modules, seats, limits and expiry dates.
 4. Organization overrides decide the final optional grants, including explicit disable.
-5. Module limits are namespaced by module key. The effective seat count uses the largest active seat allowance.
+5. Module limits use the module key as a prefix. The largest active seat allowance applies, subject to the configured Hospitality user cap.
 
-**organization override > live contract > package default > disabled**.
+For optional modules, an organization override takes precedence over a live contract, followed by package defaults. Without a grant, the module stays disabled. Built-in modules stay enabled even if an old override says otherwise.
 
 Catalog and contract reads use `withPlatformDb`. Tenant reads stay in tenant scope. The resolver never weakens RLS to join both halves.
 
 ## Shared module compatibility
 
-All rows below apply to Agency, Restaurant, Pharmacy, Hospitality and newly registered verticals.
+These rules apply to Agency, Restaurant, Pharmacy, Hospitality, University and future workspaces.
 The catalog in `src/lib/module-catalog.ts` assigns shared keys a null owner. Only baseline entries are
 automatic. Enabling a module still requires an active catalog entry and a grant. User permissions,
 record membership, branch or property reach and API token scopes continue to apply.
@@ -28,7 +28,7 @@ record membership, branch or property reach and API token scopes continue to app
 | `hr`, `reviews`                           | Independent grants. Team analytics omit unlicensed activity. Reviews retain local staff and property restrictions.                    |
 | `projects`, `clients`                     | Independent grants for tasks and boards, and for clients and contracts. Related data requires its own grant.                          |
 | `finance`                                 | Independent invoices, payments, transactions, recurring entries and summaries. Optional client and project links respect live grants. |
-| `audit`                                   | Included for Pharmacy. Optional everywhere else.                                                                                      |
+| `audit`                                   | Included for Pharmacy and University. Optional for other workspaces.                                                                  |
 | `api`, `webhooks`                         | Optional. API tokens also need the requested scope and source module.                                                                 |
 | `branding`, `domains`, `identity`, `scim` | Independently licensed. SSO and provisioning have separate grants. Administrators retain credential revocation.                       |
 | `email`, `data`                           | Shared catalog entries. The paused inbox and future tenant data controls are outside the shipped workflow coverage.                   |
@@ -58,8 +58,8 @@ The Finance page shows month-to-date branch activity separately from the workspa
 Restaurant uses the existing closed-day sales, refund, tender and purchasing reports. Cash counts
 and variance appear only with complete counts. Pharmacy reads posted journal lines by currency,
 including signed reversals. Both require source grants, report permissions and an accessible branch.
-These summaries create no transactions. Hospitality uses the shared ledger independently. No
-financial activity is inferred from reservations, folios or other catalog entries.
+These summaries create no transactions. Hospitality and University use the shared ledger independently.
+Reservations, folios and student fee statements do not create workspace invoices automatically.
 
 ## Restaurant route and procedure map
 
