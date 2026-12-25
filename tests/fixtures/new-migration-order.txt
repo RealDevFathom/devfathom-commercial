@@ -149,3 +149,4 @@
 20261222110003_warehouse_quality
 20261222110004_warehouse_superseded_transfer
 20261222110005_warehouse_disposed_units
+20261225100000_pharmacy_shop_catalogue

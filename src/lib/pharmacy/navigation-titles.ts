@@ -43,6 +43,8 @@ export const pharmacyPageTitles = {
   '/pharmacy/reports/replenishment': 'Replenishment',
   '/pharmacy/reports/supplier-credit-follow-up': 'Supplier-credit follow-up',
   '/pharmacy/settings/branches': 'Branch assignments',
+  '/pharmacy/settings/online-store': 'Online store',
+  '/pharmacy/settings/online-store/preview': 'Store preview',
   '/pharmacy/settings/counters': 'Counter computers',
   '/pharmacy/settings/counters/card-machine': 'Connect card machine',
   '/pharmacy/settings/data-export': 'Download my data',
