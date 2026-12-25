@@ -1,8 +1,10 @@
+import { memberOptionsProcedure } from './member-options';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { z } from 'zod';
-import { router, protectedProcedure } from '../trpc';
+import { hasModule } from '@/lib/entitlements';
+import { router, protectedProcedure, assertModuleLicensed } from '../trpc';
 import { TRPCError } from '@trpc/server';
 import { logActivity } from '../activity';
 import { emitEvent } from '@/lib/webhooks';
@@ -107,14 +109,16 @@ async function visibleGraphTasks(
 }
 
 export const projectsRouter = router({
+  memberOptions: memberOptionsProcedure,
   getAll: protectedProcedure.query(async ({ ctx }) => {
     const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
-    return ctx.db.project.findMany({
+    const clients = hasModule(ctx.entitlements, 'clients');
+    const projects = await ctx.db.project.findMany({
       where: isAdmin ? {} : { members: { some: { userId } } },
       include: {
-        client: { select: { id: true, name: true, logo: true } },
+        client: clients && { select: { id: true, name: true, logo: true } },
         members: {
           include: {
             user: { select: { id: true, name: true, avatar: true, title: true } },
@@ -127,6 +131,11 @@ export const projectsRouter = router({
       },
       orderBy: { updatedAt: 'desc' },
     });
+    return projects.map((p) => ({
+      ...p,
+      clientId: clients ? p.clientId : null,
+      client: clients ? p.client : null,
+    }));
   }),
 
   create: protectedProcedure
@@ -155,6 +164,7 @@ export const projectsRouter = router({
       // Always include creator as a member
       const allMemberIds = [...new Set([ctx.session.user.id, ...memberIds])];
       const orgId = workspaceId(ctx);
+      if (projectData.clientId) assertModuleLicensed(ctx, 'clients');
       await assertInOrganization(ctx.db.user, orgId, allMemberIds);
       await assertInOrganization(ctx.db.client, orgId, [projectData.clientId]);
 
@@ -247,7 +257,7 @@ export const projectsRouter = router({
         entityType: 'Project',
         entityId: project.id,
       });
-      return project;
+      return hasModule(ctx.entitlements, 'clients') ? project : { ...project, clientId: null };
     }),
 
   delete: protectedProcedure
@@ -265,7 +275,7 @@ export const projectsRouter = router({
           message: `deleted project ${project.name}`,
         });
       }
-      return deleted;
+      return hasModule(ctx.entitlements, 'clients') ? deleted : { ...deleted, clientId: null };
     }),
 
   // ============ PROJECT MEMBERS ============
@@ -463,20 +473,19 @@ export const projectsRouter = router({
 
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     await assertProjectAccess(ctx, input.id);
-    return ctx.db.project.findUnique({
+    const clients = hasModule(ctx.entitlements, 'clients');
+    const project = await ctx.db.project.findUnique({
       where: { id: input.id },
       include: {
-        client: { select: { name: true, website: true } },
+        client: clients && { select: { name: true, website: true } },
         members: {
           include: {
             user: {
               select: {
                 id: true,
                 name: true,
-                email: true,
                 avatar: true,
                 title: true,
-                department: true,
               },
             },
           },
@@ -496,6 +505,13 @@ export const projectsRouter = router({
         },
       },
     });
+    return (
+      project && {
+        ...project,
+        clientId: clients ? project.clientId : null,
+        client: clients ? project.client : null,
+      }
+    );
   }),
 
   getBoardWithTasks: transactionalProcedure

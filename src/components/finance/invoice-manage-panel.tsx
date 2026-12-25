@@ -1,5 +1,7 @@
 'use client';
 
+import { BillingFields, validBillingEmail } from './billing-fields';
+import { invoiceRecipientName } from '@/lib/finance/invoice-display';
 import { InvoiceAdjustments } from '@/components/finance/invoice-adjustments';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { MAX_MONEY, multiplyMoney } from '@/lib/finance/money';
@@ -39,8 +41,11 @@ type ManageInvoice = {
   dueDate: Date | string;
   notes: string | null;
   items: unknown;
-  client: { name: string };
-  project: { name: string } | null;
+  client?: { name: string } | null;
+  standalone: boolean;
+  billingName: string | null;
+  billingEmail: string | null;
+  project?: { name: string } | null;
 };
 
 /**
@@ -66,7 +71,7 @@ export function InvoiceManagePanel() {
           <div>
             <h3 className="text-sm font-semibold text-foreground">Edit &amp; send invoices</h3>
             <p className="text-xs text-muted-foreground">
-              Adjust line items, email the invoice to the client, or print a PDF.
+              Adjust line items, email the invoice to the recipient, or print a PDF.
             </p>
           </div>
         </div>
@@ -134,7 +139,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
           <div className="min-w-0 flex-1">
             <p className="font-mono text-sm font-semibold text-foreground">{inv.invoiceNumber}</p>
             <p className="truncate text-xs text-muted-foreground">
-              {inv.client.name}
+              {invoiceRecipientName(inv)}
               {inv.project ? ` · ${inv.project.name}` : ''}
             </p>
           </div>
@@ -160,18 +165,24 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
           >
             <Printer className="h-4 w-4" />
           </a>
-          <button
-            onClick={() => sendEmail.mutate({ id: inv.id })}
-            disabled={sendEmail.isPending}
-            title="Email this invoice to the client"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
-          >
-            {sendEmail.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Mail className="h-4 w-4" />
-            )}
-          </button>
+          {inv.client || inv.standalone ? (
+            <button
+              onClick={() => sendEmail.mutate({ id: inv.id })}
+              disabled={sendEmail.isPending || (inv.standalone && !inv.billingEmail)}
+              title={
+                inv.standalone && !inv.billingEmail
+                  ? 'Edit this invoice to add a billing email'
+                  : 'Email this invoice to the recipient'
+              }
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+            >
+              {sendEmail.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Mail className="h-4 w-4" />
+              )}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -218,6 +229,10 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
   const [discount, setDiscount] = useState(String(Number(inv.discount) || 0));
   const [dueDate, setDueDate] = useState(format(new Date(inv.dueDate), 'yyyy-MM-dd'));
   const [notes, setNotes] = useState(inv.notes ?? '');
+  const [billing, setBilling] = useState({
+    billingName: inv.billingName ?? '',
+    billingEmail: inv.billingEmail ?? '',
+  });
 
   const updateInvoice = trpc.finance.updateInvoice.useMutation({ onSuccess: onSaved });
 
@@ -243,12 +258,23 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
   const hasValidItems =
     items.length > 0 &&
     items.every((it) => it.description.trim() && it.quantity > 0 && it.rate > 0);
-  const canSave = hasValidItems && !adjustmentError && !!dueDate && !updateInvoice.isPending;
+  const canSave =
+    (!inv.standalone || (billing.billingName.trim() && validBillingEmail(billing.billingEmail))) &&
+    hasValidItems &&
+    !adjustmentError &&
+    !!dueDate &&
+    !updateInvoice.isPending;
 
   const submit = () => {
     if (!canSave) return;
     updateInvoice.mutate({
       id: inv.id,
+      ...(inv.standalone
+        ? {
+            billingName: billing.billingName.trim(),
+            billingEmail: billing.billingEmail.trim() || null,
+          }
+        : {}),
       items: items.map((it) => ({
         description: it.description.trim(),
         quantity: it.quantity,
@@ -263,6 +289,7 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
 
   return (
     <div className="space-y-4 border-t border-border/60 px-6 py-4">
+      {inv.standalone && <BillingFields value={billing} onChange={setBilling} />}
       {/* Line items */}
       <div>
         <label className="mb-2 block text-xs font-medium text-foreground">Line items</label>

@@ -5,6 +5,9 @@ import { ClientsContent } from './clients-content';
 
 const { mutate } = vi.hoisted(() => ({ mutate: vi.fn() }));
 
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => ({ enabledModules: ['projects', 'finance'] }),
+}));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { role: 'ADMIN' } } }),
 }));

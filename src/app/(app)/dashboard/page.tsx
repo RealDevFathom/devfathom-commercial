@@ -187,15 +187,20 @@ export default async function DashboardPage({
   //
   // `.prefetch()` never throws — react-query captures errors into the cache, so
   // an UNAUTHORIZED/FORBIDDEN result degrades gracefully to the client fetch.
-  if (helpers && !restaurant && !pharmacy && !hospitality) {
+  if (ssr && helpers && !restaurant && !pharmacy && !hospitality) {
     await Promise.all([
       helpers.dashboard.getStats.prefetch(),
       helpers.dashboard.getRecentActivity.prefetch(),
-      helpers.dashboard.getUpcomingDeadlines.prefetch(),
-      helpers.dashboard.getProjectCards.prefetch(),
-      helpers.dashboard.getMyTasks.prefetch(),
-      helpers.meetings.getUpcoming.prefetch(),
-      helpers.team.getAll.prefetch(),
+      ...(ssr.entitlements.enabledModules.includes('projects')
+        ? [
+            helpers.dashboard.getUpcomingDeadlines.prefetch(),
+            helpers.dashboard.getProjectCards.prefetch(),
+            helpers.dashboard.getMyTasks.prefetch(),
+          ]
+        : []),
+      ...(ssr.entitlements.enabledModules.includes('meetings')
+        ? [helpers.meetings.getUpcoming.prefetch(), helpers.meetings.memberOptions.prefetch()]
+        : []),
     ]);
   }
 

@@ -206,6 +206,7 @@ export const navigation: NavItem[] = [
   {
     label: 'Finance',
     href: '/finance',
+    pharmacyLabel: 'Workspace finance',
     icon: DollarSign,
     adminOnly: true,
     group: 'Firm',
@@ -799,7 +800,7 @@ const PHARMACY_MENUS: readonly TaskMenu[] = [
   },
   // DEV-913: one destination, so the bar shows it as its own entry.
   { label: 'Audit log: who did what', icon: ScrollText, hrefs: ['/audit-logs'] },
-  { label: 'Accounts', icon: Landmark, hrefs: ['/pharmacy/finance'] },
+  { label: 'Accounts', icon: Landmark, hrefs: ['/pharmacy/finance', '/finance'] },
   {
     label: 'Settings',
     icon: Settings,

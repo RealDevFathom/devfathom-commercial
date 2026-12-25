@@ -37,8 +37,9 @@ const sharedModules = [
   ['identity', 'Enterprise SSO', 'Security', '/organization/authentication', 'PLATFORM'],
   ['scim', 'SCIM provisioning', 'Security', '/organization/provisioning', 'PLATFORM'],
   ['data', 'Data controls', 'Governance', '/organization/data', 'PLATFORM'],
-  ['pharmacy-core', 'Pharmacy Core', 'Pharmacy', '/pharmacy', 'PLATFORM'],
-  ['pharmacy-dispensing', 'Pharmacy Dispensing', 'Pharmacy', '/pharmacy/prescriptions', 'PLATFORM'],
+  ['projects', 'Projects', 'Delivery', '/projects', 'PLATFORM'],
+  ['clients', 'Clients', 'Delivery', '/clients', 'PLATFORM'],
+  ['finance', 'Finance', 'Operations', '/finance', 'PLATFORM'],
 ] as const;
 
 /** The single registry used by catalog sync, entitlement resolution, and UI compatibility. */
@@ -98,18 +99,44 @@ export type EntitlementView = {
 };
 
 /**
- * §2.3 / §6 — the vertical that owns a platform-module key. Restaurant module
- * keys are defined by the single server-owned vertical catalog; every other
- * catalog module belongs to the AGENCY platform registry. The enablement guard
- * consults this rather than branching on the vertical inline, so the key list
- * lives only in the catalog.
+ * Built-in ownership is authoritative even during a rolling catalog migration.
+ * Custom catalog entries keep their operator-defined vertical. Compatibility
+ * alone never grants a module or a member capability.
  */
+export function isModuleCompatibleWithVertical(
+  module: { key: string; vertical?: OrganizationVertical | null },
+  vertical: OrganizationVertical | null | undefined
+): boolean {
+  const definition = MODULES_BY_KEY.get(module.key);
+  const owner = definition ? definition.vertical : module.vertical;
+  return owner == null || owner === vertical;
+}
+
 export function verticalForModuleKey(key: string): OrganizationVertical | null {
   return MODULES_BY_KEY.get(key)?.vertical ?? null;
 }
 
 export function moduleDefinitionForKey(key: string): ModuleDefinition | undefined {
   return MODULES_BY_KEY.get(key);
+}
+
+// Shared Finance is independent. Show a source report only when its native
+// modules are also licensed. The server checks branch reach and permissions.
+export function operationalFinanceSource({
+  vertical,
+  enabledModules,
+}: Pick<EntitlementView, 'vertical' | 'enabledModules'>) {
+  const has = (key: string) => enabledModules.includes(key);
+  if (!has('finance')) return null;
+  if (
+    vertical === 'RESTAURANT' &&
+    has('restaurant-core') &&
+    (has('restaurant-pos') || has('restaurant-purchasing'))
+  )
+    return 'restaurant';
+  if (vertical === 'PHARMACY' && has('pharmacy-finance') && has('pharmacy-reports'))
+    return 'pharmacy';
+  return null;
 }
 
 /**
@@ -139,6 +166,7 @@ export function isModuleGranted(
   enabledModules: readonly string[],
   vertical?: OrganizationVertical | null
 ): boolean {
+  if (vertical && !isModuleCompatibleWithVertical({ key: moduleKey }, vertical)) return false;
   return (
     MODULES_BY_KEY.get(moduleKey)?.band === 'BASELINE' ||
     isVerticalBaselineModule(vertical, moduleKey) ||
@@ -178,6 +206,7 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   projects: 'projects',
   trelloImport: 'projects',
   finance: 'finance',
+  operationalFinance: 'finance',
   clients: 'clients',
   chat: 'chat',
   team: 'hr',
@@ -388,6 +417,14 @@ export function alternativeModulesForProcedure(path: string): readonly string[] 
 }
 
 export function moduleForProcedure(path: string): string | null {
+  if (path === 'organizationAdmin.updateBrand') return 'branding';
+  if (path === 'organizationAdmin.addDomain' || path === 'organizationAdmin.retryDomain')
+    return 'domains';
+  if (
+    path === 'organizationAdmin.createScimToken' ||
+    path === 'organizationAdmin.scheduleScimRetirement'
+  )
+    return 'scim';
   // Inviting workspace users is baseline administration in every vertical.
   if (path === 'team.inviteMember') return 'admin';
   if (

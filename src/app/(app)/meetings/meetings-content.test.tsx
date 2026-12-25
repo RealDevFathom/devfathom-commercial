@@ -54,6 +54,9 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
 }));
 
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => ({ enabledModules: ['meetings'] }),
+}));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'user_1', name: 'Member', role: 'EMPLOYEE' } } }),
 }));
@@ -76,6 +79,7 @@ vi.mock('@/lib/trpc', () => {
         },
       }),
       meetings: {
+        memberOptions: { useQuery: () => ({ data: [] }) },
         getUpcoming: { useQuery: () => ({ data: mocks.upcoming, isLoading: false }) },
         // Past has its own infinite query, entirely separate from Upcoming's.
         getPast: {
@@ -107,7 +111,6 @@ vi.mock('@/lib/trpc', () => {
         getPreferences: empty,
         updatePreferences: mutation(),
       },
-      team: { getAll: { useQuery: () => ({ data: [] }) } },
     },
   };
 });

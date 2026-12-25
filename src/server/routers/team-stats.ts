@@ -1,3 +1,4 @@
+import { hasModule } from '@/lib/entitlements';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { router, protectedProcedure } from '../trpc';
@@ -68,6 +69,9 @@ export const teamStatsRouter = router({
       });
     }
 
+    const projects = hasModule(ctx.entitlements, 'projects');
+    const meetings = hasModule(ctx.entitlements, 'meetings');
+    const notes = hasModule(ctx.entitlements, 'notes');
     const now = new Date();
     const weekAgo = new Date(now.getTime() - WEEK_MS);
     const twoWeeksAgo = new Date(now.getTime() - 2 * WEEK_MS);
@@ -96,126 +100,150 @@ export const teamStatsRouter = router({
       }),
 
       // Open tasks = assigned to user, in a column NOT named 'Done'
-      ctx.db.task.findMany({
-        where: {
-          assignees: { some: {} },
-          column: { name: { not: 'Done' } },
-        },
-        select: { id: true, assignees: { select: { userId: true } } },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              assignees: { some: {} },
+              column: { name: { not: 'Done' } },
+            },
+            select: { id: true, assignees: { select: { userId: true } } },
+          })
+        : [],
 
       // Completed this week = task in Done column, completed in last 7 days
-      ctx.db.task.findMany({
-        where: {
-          column: { name: 'Done' },
-          completedAt: { gte: weekAgo },
-          assignees: { some: {} },
-        },
-        select: {
-          id: true,
-          createdAt: true,
-          completedAt: true,
-          assignees: { select: { userId: true } },
-        },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              column: { name: 'Done' },
+              completedAt: { gte: weekAgo },
+              assignees: { some: {} },
+            },
+            select: {
+              id: true,
+              createdAt: true,
+              completedAt: true,
+              assignees: { select: { userId: true } },
+            },
+          })
+        : [],
 
       // Completed last week = Done, completed 7–14 days ago (for week-over-week delta)
-      ctx.db.task.findMany({
-        where: {
-          column: { name: 'Done' },
-          completedAt: { gte: twoWeeksAgo, lt: weekAgo },
-          assignees: { some: {} },
-        },
-        select: { id: true, assignees: { select: { userId: true } } },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              column: { name: 'Done' },
+              completedAt: { gte: twoWeeksAgo, lt: weekAgo },
+              assignees: { some: {} },
+            },
+            select: { id: true, assignees: { select: { userId: true } } },
+          })
+        : [],
 
       // Overdue = dueDate < now, not in Done
-      ctx.db.task.findMany({
-        where: {
-          dueDate: { lt: now },
-          column: { name: { not: 'Done' } },
-          assignees: { some: {} },
-        },
-        select: { id: true, assignees: { select: { userId: true } } },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              dueDate: { lt: now },
+              column: { name: { not: 'Done' } },
+              assignees: { some: {} },
+            },
+            select: { id: true, assignees: { select: { userId: true } } },
+          })
+        : [],
 
       // Cycle time = Done tasks with a known completion time - used for avg
-      ctx.db.task.findMany({
-        where: {
-          column: { name: 'Done' },
-          completedAt: { not: null },
-          assignees: { some: {} },
-        },
-        select: {
-          createdAt: true,
-          completedAt: true,
-          assignees: { select: { userId: true } },
-        },
-        take: 500,
-        orderBy: { completedAt: 'desc' },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              column: { name: 'Done' },
+              completedAt: { not: null },
+              assignees: { some: {} },
+            },
+            select: {
+              createdAt: true,
+              completedAt: true,
+              assignees: { select: { userId: true } },
+            },
+            take: 500,
+            orderBy: { completedAt: 'desc' },
+          })
+        : [],
 
       // Meetings invited — fetch the (meeting, attendee) pairs so we can count
       // past occurrences per user. Recurring meetings get multiplied below.
-      ctx.db.meetingAttendee.findMany({
-        select: {
-          userId: true,
-          meeting: {
-            select: { id: true, startTime: true, endTime: true, recurrence: true },
-          },
-        },
-      }),
+      meetings
+        ? ctx.db.meetingAttendee.findMany({
+            select: {
+              userId: true,
+              meeting: {
+                select: { id: true, startTime: true, endTime: true, recurrence: true },
+              },
+            },
+          })
+        : [],
 
       // Meetings attended — read from the per-occurrence attendance log.
       // Each row = one user, one specific occurrence they joined.
-      ctx.db.meetingAttendanceLog.findMany({
-        where: { occurrenceStart: { lt: now } },
-        select: { userId: true, joinedAt: true, occurrenceStart: true },
-      }),
+      meetings
+        ? ctx.db.meetingAttendanceLog.findMany({
+            where: { occurrenceStart: { lt: now } },
+            select: { userId: true, joinedAt: true, occurrenceStart: true },
+          })
+        : [],
 
       // Notes authored — include all visibilities (counted for the author)
-      ctx.db.note.groupBy({
-        by: ['authorId'],
-        _count: { _all: true },
-      }),
+      notes
+        ? ctx.db.note.groupBy({
+            by: ['authorId'],
+            _count: { _all: true },
+          })
+        : [],
 
       // Active project memberships — project must be ACTIVE or IN_DEVELOPMENT
-      ctx.db.projectMember.findMany({
-        where: { project: { status: { in: ['ACTIVE', 'IN_DEVELOPMENT'] } } },
-        select: { userId: true },
-      }),
+      projects
+        ? ctx.db.projectMember.findMany({
+            where: { project: { status: { in: ['ACTIVE', 'IN_DEVELOPMENT'] } } },
+            select: { userId: true },
+          })
+        : [],
 
       // Task comments in last 7 days — a rough "collaboration pulse"
-      ctx.db.taskComment.groupBy({
-        by: ['userId'],
-        where: { createdAt: { gte: weekAgo } },
-        _count: { _all: true },
-      }),
+      projects
+        ? ctx.db.taskComment.groupBy({
+            by: ['userId'],
+            where: { createdAt: { gte: weekAgo } },
+            _count: { _all: true },
+          })
+        : [],
 
       // Team velocity — tasks completed per day across all users, last 30 days
-      ctx.db.task.findMany({
-        where: {
-          column: { name: 'Done' },
-          completedAt: { gte: thirtyDaysAgo },
-        },
-        select: { completedAt: true },
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              column: { name: 'Done' },
+              completedAt: { gte: thirtyDaysAgo },
+            },
+            select: { completedAt: true },
+          })
+        : [],
 
       // Sample of overdue tasks for the alerts section (titles for context)
-      ctx.db.task.findMany({
-        where: {
-          dueDate: { lt: now },
-          column: { name: { not: 'Done' } },
-          assignees: { some: {} },
-        },
-        select: {
-          id: true,
-          title: true,
-          dueDate: true,
-          assignees: { select: { userId: true } },
-        },
-        take: 100,
-      }),
+      projects
+        ? ctx.db.task.findMany({
+            where: {
+              dueDate: { lt: now },
+              column: { name: { not: 'Done' } },
+              assignees: { some: {} },
+            },
+            select: {
+              id: true,
+              title: true,
+              dueDate: true,
+              assignees: { select: { userId: true } },
+            },
+            take: 100,
+          })
+        : [],
     ]);
 
     // (no longer needed — meetingJoinedRows is a real query now)
@@ -384,7 +412,7 @@ export const teamStatsRouter = router({
 
     const alerts: TeamAlert[] = [];
     for (const s of members) {
-      if (s.openTasks === 0) {
+      if (projects && s.openTasks === 0) {
         alerts.push({
           userId: s.userId,
           name: s.name,
@@ -464,7 +492,7 @@ export const teamStatsRouter = router({
       teamOpenTasks: members.reduce((s, m) => s + m.openTasks, 0),
       teamOverdue: members.reduce((s, m) => s + m.overdueTasks, 0),
       teamMembers: members.length,
-      membersWithNoTasks: members.filter((m) => m.openTasks === 0).length,
+      membersWithNoTasks: projects ? members.filter((m) => m.openTasks === 0).length : 0,
     };
 
     return {
@@ -493,6 +521,9 @@ export const teamStatsRouter = router({
         });
       }
 
+      const projects = hasModule(ctx.entitlements, 'projects');
+      const meetings = hasModule(ctx.entitlements, 'meetings');
+      const notes = hasModule(ctx.entitlements, 'notes');
       const now = new Date();
       const weekAgo = new Date(now.getTime() - WEEK_MS);
       const twoWeeksAgo = new Date(now.getTime() - 2 * WEEK_MS);
@@ -514,68 +545,86 @@ export const teamStatsRouter = router({
           where: { id: input.userId },
           select: { id: true, name: true, avatar: true, title: true, lastActiveAt: true },
         }),
-        ctx.db.task.count({
-          where: {
-            assignees: { some: { userId: input.userId } },
-            column: { name: { not: 'Done' } },
-          },
-        }),
-        ctx.db.task.findMany({
-          where: {
-            column: { name: 'Done' },
-            completedAt: { gte: weekAgo },
-            assignees: { some: { userId: input.userId } },
-          },
-          select: { completedAt: true },
-        }),
-        ctx.db.task.count({
-          where: {
-            column: { name: 'Done' },
-            completedAt: { gte: twoWeeksAgo, lt: weekAgo },
-            assignees: { some: { userId: input.userId } },
-          },
-        }),
-        ctx.db.task.count({
-          where: {
-            dueDate: { lt: now },
-            column: { name: { not: 'Done' } },
-            assignees: { some: { userId: input.userId } },
-          },
-        }),
-        ctx.db.task.findMany({
-          where: {
-            column: { name: 'Done' },
-            completedAt: { not: null },
-            assignees: { some: { userId: input.userId } },
-          },
-          select: { createdAt: true, completedAt: true },
-          orderBy: { completedAt: 'desc' },
-          take: 200,
-        }),
+        projects
+          ? ctx.db.task.count({
+              where: {
+                assignees: { some: { userId: input.userId } },
+                column: { name: { not: 'Done' } },
+              },
+            })
+          : 0,
+        projects
+          ? ctx.db.task.findMany({
+              where: {
+                column: { name: 'Done' },
+                completedAt: { gte: weekAgo },
+                assignees: { some: { userId: input.userId } },
+              },
+              select: { completedAt: true },
+            })
+          : [],
+        projects
+          ? ctx.db.task.count({
+              where: {
+                column: { name: 'Done' },
+                completedAt: { gte: twoWeeksAgo, lt: weekAgo },
+                assignees: { some: { userId: input.userId } },
+              },
+            })
+          : 0,
+        projects
+          ? ctx.db.task.count({
+              where: {
+                dueDate: { lt: now },
+                column: { name: { not: 'Done' } },
+                assignees: { some: { userId: input.userId } },
+              },
+            })
+          : 0,
+        projects
+          ? ctx.db.task.findMany({
+              where: {
+                column: { name: 'Done' },
+                completedAt: { not: null },
+                assignees: { some: { userId: input.userId } },
+              },
+              select: { createdAt: true, completedAt: true },
+              orderBy: { completedAt: 'desc' },
+              take: 200,
+            })
+          : [],
         // All meetings this user is invited to — used to count past occurrences
-        ctx.db.meetingAttendee.findMany({
-          where: { userId: input.userId },
-          select: {
-            meeting: {
-              select: { id: true, startTime: true, endTime: true, recurrence: true },
-            },
-          },
-        }),
+        meetings
+          ? ctx.db.meetingAttendee.findMany({
+              where: { userId: input.userId },
+              select: {
+                meeting: {
+                  select: { id: true, startTime: true, endTime: true, recurrence: true },
+                },
+              },
+            })
+          : [],
         // Per-occurrence attendance log for this user
-        ctx.db.meetingAttendanceLog.findMany({
-          where: { userId: input.userId, occurrenceStart: { lt: now } },
-          select: { joinedAt: true, occurrenceStart: true },
-        }),
-        ctx.db.note.count({ where: { authorId: input.userId } }),
-        ctx.db.projectMember.count({
-          where: {
-            userId: input.userId,
-            project: { status: { in: ['ACTIVE', 'IN_DEVELOPMENT'] } },
-          },
-        }),
-        ctx.db.taskComment.count({
-          where: { userId: input.userId, createdAt: { gte: weekAgo } },
-        }),
+        meetings
+          ? ctx.db.meetingAttendanceLog.findMany({
+              where: { userId: input.userId, occurrenceStart: { lt: now } },
+              select: { joinedAt: true, occurrenceStart: true },
+            })
+          : [],
+        notes ? ctx.db.note.count({ where: { authorId: input.userId } }) : 0,
+        projects
+          ? ctx.db.projectMember.count({
+              where: {
+                userId: input.userId,
+                project: { status: { in: ['ACTIVE', 'IN_DEVELOPMENT'] } },
+              },
+            })
+          : 0,
+        projects
+          ? ctx.db.taskComment.count({
+              where: { userId: input.userId, createdAt: { gte: weekAgo } },
+            })
+          : 0,
       ]);
 
       if (!user) throw new TRPCError({ code: 'NOT_FOUND' });
@@ -591,15 +640,15 @@ export const teamStatsRouter = router({
 
       // Cycle time
       let avgCycleTimeDays: number | null = null;
-      const knownCycleTasks = cycleTasks.filter(
-        (t): t is typeof t & { completedAt: Date } => t.completedAt !== null
-      );
-      if (knownCycleTasks.length > 0) {
-        const total = knownCycleTasks.reduce(
-          (sum, t) => sum + (t.completedAt.getTime() - t.createdAt.getTime()) / DAY_MS,
-          0
-        );
-        avgCycleTimeDays = Math.round((total / knownCycleTasks.length) * 10) / 10;
+      let totalCycleDays = 0;
+      let completedCount = 0;
+      for (const { completedAt, createdAt } of cycleTasks) {
+        if (!completedAt) continue;
+        totalCycleDays += (completedAt.getTime() - createdAt.getTime()) / DAY_MS;
+        completedCount++;
+      }
+      if (completedCount > 0) {
+        avgCycleTimeDays = Math.round((totalCycleDays / completedCount) * 10) / 10;
       }
 
       // Meetings invited = sum of past occurrences across all meetings I'm on

@@ -938,9 +938,9 @@ describe('organization.module enablement guard', () => {
     expectSanitizedModuleFailureAudit();
   });
 
-  it('rejects an agency module on a restaurant organization', async () => {
+  it('rejects Agency Core on a restaurant organization', async () => {
     mocks.orgFindUnique.mockResolvedValue({ vertical: 'RESTAURANT' });
-    mocks.platformModuleFindUnique.mockResolvedValue({ key: 'projects' });
+    mocks.platformModuleFindUnique.mockResolvedValue({ key: 'agency-core' });
 
     const error = await caught(run('organization.module', modulePayload('mod_dash')));
 

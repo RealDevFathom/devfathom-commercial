@@ -30,7 +30,8 @@ import {
   isAccessOwner,
   loadAccessParty,
 } from '@/lib/team/pharmacy-access-guard';
-import { adminProcedure, protectedProcedure, router } from '@/server/trpc';
+import { adminProcedure, assertModuleLicensed, protectedProcedure, router } from '@/server/trpc';
+import { hasModule } from '@/lib/entitlements';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
@@ -513,6 +514,10 @@ export const organizationAdminRouter = router({
 
   overview: adminProcedure.query(async ({ ctx }) => {
     const id = organizationId(ctx);
+    const branding = hasModule(ctx.entitlements, 'branding');
+    const domains = hasModule(ctx.entitlements, 'domains');
+    const identity = hasModule(ctx.entitlements, 'identity');
+    const scim = hasModule(ctx.entitlements, 'scim');
     const organization = await ctx.db.organization.findUnique({
       where: { id },
       select: {
@@ -532,7 +537,7 @@ export const organizationAdminRouter = router({
         taxId: true,
         activatedAt: true,
         packageId: true,
-        brand: true,
+        brand: branding,
         emailSettings: {
           select: {
             id: true,
@@ -545,8 +550,8 @@ export const organizationAdminRouter = router({
             configuration: true,
           },
         },
-        domains: { orderBy: [{ isPrimary: 'desc' }, { host: 'asc' }] },
-        identityConnections: {
+        domains: domains && { orderBy: [{ isPrimary: 'desc' }, { host: 'asc' }] },
+        identityConnections: identity && {
           orderBy: { createdAt: 'desc' },
           select: {
             id: true,
@@ -561,15 +566,17 @@ export const organizationAdminRouter = router({
           },
         },
         scimTokens: {
+          // An administrator must still be able to retire existing credentials after a downgrade.
+          where: scim ? undefined : { revokedAt: null },
           orderBy: { createdAt: 'desc' },
           select: {
             id: true,
             name: true,
-            prefix: true,
-            expiresAt: true,
-            lastUsedAt: true,
-            revokedAt: true,
-            createdAt: true,
+            prefix: scim,
+            expiresAt: scim,
+            lastUsedAt: scim,
+            revokedAt: scim,
+            createdAt: scim,
           },
         },
         departments: {
@@ -612,15 +619,25 @@ export const organizationAdminRouter = router({
           })
         )
       : null;
-    const pharmacyBranches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: id, active: true },
-      select: { id: true, name: true, code: true },
-      orderBy: { name: 'asc' },
-    });
+    const pharmacyBranches =
+      organization.vertical === 'PHARMACY'
+        ? await ctx.db.pharmacyBranch.findMany({
+            where: { organizationId: id, active: true },
+            select: { id: true, name: true, code: true },
+            orderBy: { name: 'asc' },
+          })
+        : [];
     return {
       pharmacyBranches,
       organization: {
         ...organization,
+        brand: branding ? organization.brand : null,
+        domains: domains ? organization.domains : [],
+        identityConnections: identity ? organization.identityConnections : [],
+        scimTokens: scim ? organization.scimTokens : [],
+        revocableScimTokens: scim
+          ? []
+          : organization.scimTokens.map(({ id, name }) => ({ id, name })),
         package: assignedPackage,
         emailSettings: organization.emailSettings
           ? {
@@ -1266,12 +1283,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const id = organizationId(ctx);
-      if (!ctx.entitlements.enabledModules.includes('identity')) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'The identity module is not licensed.',
-        });
-      }
+      assertModuleLicensed(ctx, 'scim');
       const token = `scim_${randomBytes(32).toString('base64url')}`;
       const saved = await ctx.db.organizationScimToken.create({
         data: {
@@ -1305,9 +1317,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const tenantId = organizationId(ctx);
-      if (!ctx.entitlements.enabledModules.includes('identity')) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'The identity module is not licensed.' });
-      }
+      assertModuleLicensed(ctx, 'scim');
       if (input.id === input.replacementId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -1391,6 +1401,8 @@ export const organizationAdminRouter = router({
         targetLabel: saved.name,
         description: 'Revoked SCIM provisioning token',
       });
-      return saved;
+      return hasModule(ctx.entitlements, 'scim')
+        ? saved
+        : { id: saved.id, name: saved.name, revokedAt: saved.revokedAt };
     }),
 });

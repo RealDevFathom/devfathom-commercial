@@ -3,6 +3,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectDetailContent } from './[id]/project-detail-content';
 import { ProjectsContent } from './projects-content';
 
+const access = vi.hoisted(() => ({
+  enabledModules: ['projects', 'clients', 'notes'],
+  clientsQuery: vi.fn(() => ({ data: [] })),
+}));
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => access,
+}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'example', role: 'ADMIN' } } }),
@@ -21,6 +28,7 @@ vi.mock('@/lib/trpc', () => {
         update: mutation,
         delete: mutation,
         getAll: emptyList,
+        memberOptions: emptyList,
         getById: {
           useQuery: () => ({
             data: {
@@ -37,13 +45,27 @@ vi.mock('@/lib/trpc', () => {
           }),
         },
       },
-      clients: { getAll: emptyList },
-      team: { getAll: emptyList },
+      clients: { getAll: { useQuery: access.clientsQuery } },
     },
   };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  access.enabledModules = ['projects', 'clients', 'notes'];
+  vi.clearAllMocks();
+});
+
+it('keeps project creation and detail standalone without Clients or Notes requests', () => {
+  access.enabledModules = ['projects'];
+  const list = render(<ProjectsContent />);
+  fireEvent.click(screen.getByRole('button', { name: 'New Project' }));
+  expect(screen.queryByRole('combobox', { name: 'Client' })).toBeNull();
+  expect(access.clientsQuery).toHaveBeenCalledWith(undefined, { enabled: false });
+  list.unmount();
+  render(<ProjectDetailContent projectId="example" />);
+  expect(screen.queryByRole('tab', { name: /Notes/ })).toBeNull();
+});
 
 function expectProjectField(name: string, selection: string) {
   const trigger = screen.getByRole('combobox', { name });

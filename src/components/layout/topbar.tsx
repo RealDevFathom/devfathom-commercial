@@ -615,10 +615,9 @@ export function Topbar({
   );
 }
 
-/** Pharmacy and university workspaces have no agency projects destination. */
 export function ProjectsShortcut() {
-  const { vertical } = useEntitlements();
-  if (vertical === 'PHARMACY' || vertical === 'UNIVERSITY') return null;
+  const { enabledModules } = useEntitlements();
+  if (!isModuleGranted('projects', enabledModules)) return null;
   return (
     <Link href="/projects" className="studio-icon-button hidden md:flex" aria-label="Open projects">
       <Plus className="h-4 w-4" />

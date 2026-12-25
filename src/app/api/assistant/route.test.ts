@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const mocks = vi.hoisted(() => ({
@@ -137,26 +138,29 @@ describe('assistant API scope', () => {
     expect(mocks.stream.mock.calls[0][0].system).not.toContain('Nastaliq');
   });
 
-  it.each(['AGENCY', 'RESTAURANT', 'PHARMACY'])(
-    'rejects disabled approval tool for %s',
-    async (vertical) => {
-      mocks.actor.mockResolvedValue(actor(vertical));
-      mocks.entitlements.mockResolvedValue({ vertical, enabledModules: ['chat'] });
-      const response = await POST(request({ messages: [user, approval('requestLeave')] }));
-      expect(response.status).toBe(403);
-      expect(mocks.stream).not.toHaveBeenCalled();
-    }
-  );
-
-  it('rejects wrong-vertical approval despite agency module keys', async () => {
-    mocks.entitlements.mockResolvedValue({
-      vertical: 'RESTAURANT',
-      enabledModules: ['projects', 'finance'],
-    });
-    const response = await POST(request({ messages: [user, approval('createTask')] }));
+  it.each(ALL_VERTICALS)('rejects disabled approval tool for %s', async (vertical) => {
+    mocks.actor.mockResolvedValue(actor(vertical));
+    mocks.entitlements.mockResolvedValue({ vertical, enabledModules: ['chat'] });
+    const response = await POST(request({ messages: [user, approval('requestLeave')] }));
     expect(response.status).toBe(403);
     expect(mocks.stream).not.toHaveBeenCalled();
   });
+
+  it.each(ALL_VERTICALS)(
+    'uses current project access for approval continuations in %s',
+    async (vertical) => {
+      mocks.entitlements.mockResolvedValue({ vertical, enabledModules: ['projects', 'finance'] });
+      const response = await POST(request({ messages: [user, approval('createTask')] }));
+      expect(response.status).toBe(200);
+      expect(mocks.stream.mock.calls[0][0].tools.createTask.needsApproval).toBe(true);
+      expect(mocks.stream.mock.calls[0][0].tools).not.toHaveProperty('createInvoice');
+
+      mocks.entitlements.mockResolvedValue({ vertical, enabledModules: ['finance'] });
+      const revoked = await POST(request({ messages: [user, approval('createTask')] }));
+      expect(revoked.status).toBe(403);
+      expect(mocks.stream).toHaveBeenCalledOnce();
+    }
+  );
 
   it('keeps an enabled approval tool available on continuation', async () => {
     mocks.entitlements.mockResolvedValue({ vertical: 'RESTAURANT', enabledModules: ['hr'] });

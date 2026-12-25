@@ -190,11 +190,11 @@ describe('TopNavigation vertical visibility', () => {
   // module-catalog architecture decision: a vertical never sees another
   // vertical's VERTICAL_* modules, but BASELINE is always on and PLATFORM
   // modules are sellable into any vertical's package.
-  it('hides agency VERTICAL_* module navigation for restaurant organizations', () => {
+  it('shows licensed shared business modules for restaurant organizations', () => {
     const restaurant = links('RESTAURANT');
-    expect(restaurant).not.toContain('/projects');
-    expect(restaurant).not.toContain('/clients');
-    expect(restaurant).not.toContain('/finance');
+    expect(restaurant).toContain('/projects');
+    expect(restaurant).toContain('/clients');
+    expect(restaurant).toContain('/finance');
   });
 
   it('keeps BASELINE navigation visible for restaurant organizations (decision: BASELINE always on)', () => {
@@ -744,7 +744,7 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     }
   );
 
-  it('isolates Pharmacy from mis-provisioned Restaurant and Agency licenses', () => {
+  it('keeps Restaurant out of Pharmacy while admitting licensed shared tools', () => {
     renderNavigation({
       granted: [
         ...pharmacyModules,
@@ -757,7 +757,8 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     });
     const hrefs = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
     expect(hrefs.some((href) => href?.startsWith('/restaurant'))).toBe(false);
-    for (const href of ['/pos', '/projects', '/finance']) expect(hrefs).not.toContain(href);
+    expect(hrefs).not.toContain('/pos');
+    expect(hrefs).toEqual(expect.arrayContaining(['/projects', '/finance']));
     expect(hrefs).toContain('/pharmacy/finance');
   });
 

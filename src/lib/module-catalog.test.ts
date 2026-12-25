@@ -313,14 +313,11 @@ describe('module vertical ownership', () => {
     expect(verticalForModuleKey(key)).toBe(expected);
   });
 
-  it.each([['agency-core'], ['projects'], ['finance']])(
-    'maps agency module %s to AGENCY',
-    (key) => {
-      expect(verticalForModuleKey(key)).toBe('AGENCY');
-    }
-  );
+  it.each([['agency-core']])('maps agency module %s to AGENCY', (key) => {
+    expect(verticalForModuleKey(key)).toBe('AGENCY');
+  });
 
-  it.each([['dashboard'], ['hr'], ['not-a-real-module']])(
+  it.each([['dashboard'], ['hr'], ['projects'], ['finance'], ['clients'], ['not-a-real-module']])(
     'does not assign shared or unknown module %s to a vertical',
     (key) => expect(verticalForModuleKey(key)).toBeNull()
   );

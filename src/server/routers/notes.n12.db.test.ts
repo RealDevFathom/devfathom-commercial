@@ -512,6 +512,7 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
           userId: id,
           role: id === admin ? 'ADMIN' : 'EMPLOYEE',
           vertical: 'AGENCY',
+          enabledModules: ['notes'],
         })
       );
       const activity = await tools.getRecentActivity.execute!(

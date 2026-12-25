@@ -52,7 +52,7 @@ export function MeetingsContent() {
     hasNextPage,
     isFetchingNextPage,
   } = trpc.meetings.getPast.useInfiniteQuery({}, { getNextPageParam: (last) => last.nextCursor });
-  const { data: team } = trpc.team.getAll.useQuery();
+  const { data: team } = trpc.meetings.memberOptions.useQuery();
 
   const deleteMeeting = trpc.meetings.delete.useMutation({
     onSuccess: () => {

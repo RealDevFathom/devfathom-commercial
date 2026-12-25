@@ -6,8 +6,8 @@
  * / deleteContact are ADMIN-only, exactly like `adminProcedure`), the same logic
  * and the same side effects (activity feed + the clientAdded notification).
  *
- * Read tools are role-scoped: a non-admin only sees a client if they are a member
- * of one of that client's projects (mirrors listClients / getClient in tools.ts);
+ * Read tools are role-scoped: non-admin detail requires membership in one of
+ * the client's projects. Without Projects only directory fields are available;
  * invoice amounts are admin-only. Write tools are added to the toolset ONLY when
  * the acting user is an admin, AND are guarded again inside `execute` (belt +
  * braces). Every write sets `needsApproval: true` and records `h.audit`.
@@ -16,7 +16,12 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { appUrl, templates } from '@/lib/email';
-import { matchScore, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import {
+  assistantModuleGranted,
+  matchScore,
+  type AssistantHelpers,
+  type ToolSet,
+} from '@/lib/ai/context';
 
 // True if a provided website isn't a full http(s) URL — mirrors the router's
 // optionalWebsiteUrl write-boundary guard (blocks javascript:/data: schemes).
@@ -28,6 +33,8 @@ const badWebsite = (url?: string | null): boolean =>
 export function buildClientsTools(h: AssistantHelpers): ToolSet {
   const { db } = h;
   const tools: ToolSet = {};
+  const projectsEnabled = assistantModuleGranted(h.ctx, 'projects');
+  const financeEnabled = h.isAdmin && assistantModuleGranted(h.ctx, 'finance');
 
   // Non-admins may only see clients they touch through a shared project; admins
   // see everything (undefined predicate). Writes are admin-only, so for those
@@ -58,6 +65,15 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
       query: z.string().nullish().describe('Optional name search'),
     }),
     execute: async ({ query }) => {
+      // The directory remains useful without Projects. In that case an
+      // employee can only access the same basic fields as workspace search.
+      if (!h.isAdmin && !projectsEnabled) {
+        const directory = await db.client.findMany({
+          orderBy: { name: 'asc' },
+          select: { id: true, name: true, industry: true },
+        });
+        return query ? directory.filter((c) => matchScore(query, c.name) > 0) : directory;
+      }
       const clients = await db.client.findMany({
         where: clientVisibility(),
         orderBy: { name: 'asc' },
@@ -67,7 +83,9 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           industry: true,
           location: true,
           status: true,
-          _count: { select: { projects: { where: projectVisibility() } } },
+          _count: projectsEnabled
+            ? { select: { projects: { where: projectVisibility() } } }
+            : false,
         },
       });
       const filtered = query ? clients.filter((c) => matchScore(query, c.name) > 0) : clients;
@@ -77,10 +95,12 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
         industry: c.industry ?? null,
         location: c.location ?? null,
         status: c.status,
-        projects: c._count.projects,
+        projects: projectsEnabled ? c._count.projects : undefined,
       }));
     },
   });
+
+  if (!h.isAdmin && !projectsEnabled) return tools;
 
   tools.getClient = tool({
     description:
@@ -107,13 +127,17 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           contacts: {
             select: { name: true, role: true, email: true, phone: true, isPrimary: true },
           },
-          projects: { where: projectVisibility(), select: { name: true, status: true } },
-          invoices: { select: { status: true, total: true } },
+          projects: projectsEnabled
+            ? { where: projectVisibility(), select: { name: true, status: true } }
+            : false,
+          invoices: financeEnabled ? { select: { status: true, total: true } } : false,
         },
       });
       if (!c) return { error: 'That client was not found.' };
 
-      const outstanding = c.invoices.filter((i) => i.status === 'SENT' || i.status === 'OVERDUE');
+      const outstanding = (financeEnabled ? c.invoices : []).filter(
+        (i) => i.status === 'SENT' || i.status === 'OVERDUE'
+      );
       return {
         name: c.name,
         industry: c.industry,
@@ -128,10 +152,10 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           phone: ct.phone,
           primary: ct.isPrimary,
         })),
-        projects: c.projects,
+        projects: projectsEnabled ? c.projects : undefined,
         // Invoice existence + amounts are financial data → admin only (the
         // router hides invoices entirely from non-admins; mirror that).
-        invoices: h.isAdmin
+        invoices: financeEnabled
           ? {
               total: c.invoices.length,
               outstanding: outstanding.length,

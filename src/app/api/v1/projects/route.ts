@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { withApiAuth } from '@/lib/api-auth';
+import { withApiAuth, canIncludeAdminResource, hasScope } from '@/lib/api-auth';
+import { hasModule } from '@/lib/entitlements';
 import { readJson } from '@/lib/api-json';
 import { logActivity } from '@/server/activity';
 import { PROJECT_DATE_ORDER_MESSAGE, projectDatesAreOrdered } from '@/lib/project-dates';
@@ -11,12 +12,24 @@ export const GET = withApiAuth('projects:read', async (ctx, request) => {
   const limit = limitParam ? Math.min(Math.max(parseInt(limitParam, 10) || 1, 1), 1000) : undefined;
   // Object-level scoping: non-admins only see projects they are a member of.
   const where = ctx.userRole === 'ADMIN' ? {} : { members: { some: { userId: ctx.userId } } };
+  const clients = canIncludeAdminResource(ctx, 'clients:read');
   const projects = await ctx.db.project.findMany({
     where,
     take: limit,
+    omit: { clientId: !clients },
     include: {
-      client: { select: { id: true, name: true } },
-      members: { include: { user: { select: { id: true, name: true, email: true } } } },
+      ...(clients ? { client: { select: { id: true, name: true } } } : {}),
+      members: {
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: hasScope(ctx, 'team:read') && hasModule(ctx.entitlements, 'hr'),
+            },
+          },
+        },
+      },
       _count: { select: { boards: true, milestones: true } },
     },
     orderBy: { updatedAt: 'desc' },
@@ -55,6 +68,12 @@ export const POST = withApiAuth('projects:write', async (ctx, request) => {
   const { memberIds, startDate, endDate, ...data } = parsed.data;
   const allMembers = [...new Set([ctx.userId, ...memberIds])];
 
+  if (data.clientId && !canIncludeAdminResource(ctx, 'clients:read')) {
+    return NextResponse.json(
+      { error: 'Client access is required to link a client.' },
+      { status: 403 }
+    );
+  }
   // Foreign-key constraints bypass row level security, so an existing id is
   // not proof it belongs to this workspace. Scope every supplied reference.
   if (

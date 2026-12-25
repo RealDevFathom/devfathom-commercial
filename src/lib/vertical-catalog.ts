@@ -558,30 +558,6 @@ export const AGENCY_MODULES: readonly CommercialModule[] = [
     vertical: 'AGENCY',
     mandatory: true,
   },
-  {
-    key: 'projects',
-    name: 'Projects',
-    category: 'Delivery',
-    routePrefix: '/projects',
-    vertical: 'AGENCY',
-    mandatory: false,
-  },
-  {
-    key: 'clients',
-    name: 'Clients',
-    category: 'Delivery',
-    routePrefix: '/clients',
-    vertical: 'AGENCY',
-    mandatory: false,
-  },
-  {
-    key: 'finance',
-    name: 'Finance',
-    category: 'Operations',
-    routePrefix: '/finance',
-    vertical: 'AGENCY',
-    mandatory: false,
-  },
 ];
 
 export const RESTAURANT_MODULES: readonly CommercialModule[] = [
@@ -2064,7 +2040,8 @@ export function modulesForVertical(vertical: OrganizationVertical): readonly Com
   if (vertical === UNIVERSITY) return UNIVERSITY_MODULES;
   if (vertical === 'HOSPITALITY') return HOSPITALITY_MODULES;
   if (vertical === 'PHARMACY') return PHARMACY_MODULES;
-  return vertical === 'RESTAURANT' ? RESTAURANT_MODULES : AGENCY_MODULES;
+  if (vertical === 'RESTAURANT') return RESTAURANT_MODULES;
+  return vertical === 'AGENCY' ? AGENCY_MODULES : [];
 }
 
 /** The mandatory modules a vertical must enable (§6.1: Restaurant Core). */

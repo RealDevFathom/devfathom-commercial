@@ -56,7 +56,8 @@ const CATALOG = [
     name: 'Restaurant Insights',
     category: 'Insights',
   },
-  { id: 'mod_projects', key: 'projects', name: 'Agency Projects', category: 'Delivery' },
+  { id: 'mod_projects', key: 'projects', name: 'Projects', category: 'Delivery' },
+  { id: 'mod_agency', key: 'agency-core', name: 'Agency Core', category: 'Core' },
 ];
 
 const PACKAGES = [
@@ -276,9 +277,10 @@ describe('OrganizationDetailPage vertical presentation', () => {
     expect(screen.getByRole('heading', { name: 'Organization type' })).toBeInTheDocument();
     expect(screen.getByText('LOCKED')).toBeInTheDocument();
 
-    // Only the organization's own vertical owns modules it could be granted.
+    // Show shared modules alongside compatible specialist modules.
     expect(screen.getByText('POS and Fulfilment')).toBeInTheDocument();
-    expect(screen.queryByText('Agency Projects')).toBeNull();
+    expect(screen.getByText('Projects')).toBeInTheDocument();
+    expect(screen.queryByText('Agency Core')).toBeNull();
 
     // The profile form may only offer same-vertical packages.
     const profileForm = screen.getByRole('heading', { name: 'Workspace profile' }).closest('form');

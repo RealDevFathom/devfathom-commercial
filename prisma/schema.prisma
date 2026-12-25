@@ -5053,7 +5053,11 @@ model Invoice {
   organizationId String        @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   // INV-<year>-<n>: a per-organization sequence, unique within the tenant only.
   invoiceNumber  String
-  clientId       String
+  /// Optional CRM link. The database snapshots the name of a linked client
+  /// on insert. Standalone invoices supply their own billing name and email.
+  clientId       String?
+  billingName    String?
+  billingEmail   String?
   projectId      String?
   items          Json // [{description, quantity, rate, amount}]
   subtotal       Decimal       @db.Decimal(12, 2)
@@ -5069,7 +5073,7 @@ model Invoice {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  client   Client    @relation(fields: [clientId], references: [id])
+  client   Client?   @relation(fields: [clientId], references: [id], onDelete: Restrict)
   project  Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
   payments Payment[] // IMP-FIN-04: partial payments recorded against this invoice
 

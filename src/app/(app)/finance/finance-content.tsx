@@ -32,7 +32,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { financeCsvCell } from './finance-csv';
-import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { useFinanceLinks } from '@/components/finance/use-finance-links';
+import { CurrencyField, type BillingCurrency } from '@/components/finance/billing-fields';
+import { invoiceRecipientName } from '@/lib/finance/invoice-display';
+import { OperationalFinance } from './operational-finance';
+import { useEntitlements, useWorkspaceTimeZone } from '@/components/entitlements-provider';
 import { workspaceDateRange, workspaceToday, formatWorkspaceDate } from '@/lib/timezone';
 import { moneyListLabel, baseEquivalentLabel, moneyLabel } from '@/lib/finance/currency';
 import { InvoicesTab } from './invoices-tab';
@@ -78,9 +82,9 @@ export function FinanceContent() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="FIRM"
+        eyebrow="Workspace"
         heading="Finance"
-        description="Income, expenses, invoices, and financial reports."
+        description="Totals below cover transactions and invoice payments recorded in Finance."
       />
 
       {/* KPI Summary */}
@@ -139,6 +143,7 @@ export function FinanceContent() {
           </CardContent>
         </Card>
       )}
+      <OperationalFinance />
       {/* Tabs */}
       <Tabs defaultValue="transactions" className="space-y-5">
         <TabsList>
@@ -493,7 +498,8 @@ const TransactionRow = memo(function TransactionRow({
           t.type === 'INCOME' ? 'text-emerald-500' : 'text-foreground'
         )}
       >
-        {t.type === 'INCOME' ? '+' : '-'}${Number(t.amount).toLocaleString()}
+        {t.type === 'INCOME' ? '+' : '-'}
+        {moneyLabel(Number(t.amount), t.currency)}
       </span>
       {!t.paymentId && (
         <>
@@ -540,8 +546,8 @@ function AddTransactionForm({
   const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
-  const { data: projects } = trpc.projects.getAll.useQuery();
-  const { data: clients } = trpc.clients.getAll.useQuery();
+  const { canLinkClients, canLinkProjects, clients, projects } = useFinanceLinks();
+  const [currency, setCurrency] = useState<BillingCurrency>('USD');
 
   const createTransaction = trpc.finance.createTransaction.useMutation({
     onSuccess: () => {
@@ -571,8 +577,9 @@ function AddTransactionForm({
       amount: parseFloat(amount),
       description: description.trim(),
       category: type === 'EXPENSE' && category ? (category as 'SALARIES') : undefined,
-      projectId: projectId || undefined,
-      clientId: clientId || undefined,
+      currency,
+      projectId: (canLinkProjects && projectId) || undefined,
+      clientId: (canLinkClients && clientId) || undefined,
       date: workspaceDateRange(date, date, timeZone).from,
     });
   };
@@ -698,48 +705,53 @@ function AddTransactionForm({
               </StudioSelect>
             </div>
           )}
-          <div>
-            <label
-              htmlFor={`${fieldId}-project`}
-              className="block text-xs font-medium text-foreground mb-1"
-            >
-              Project
-            </label>
-            <StudioSelect
-              id={`${fieldId}-project`}
-              value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">None</option>
-              {projects?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
-          <div>
-            <label
-              htmlFor={`${fieldId}-client`}
-              className="block text-xs font-medium text-foreground mb-1"
-            >
-              Client
-            </label>
-            <StudioSelect
-              id={`${fieldId}-client`}
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">None</option>
-              {clients?.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
+          <CurrencyField value={currency} onChange={setCurrency} />
+          {canLinkProjects && (
+            <div>
+              <label
+                htmlFor={`${fieldId}-project`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Project
+              </label>
+              <StudioSelect
+                id={`${fieldId}-project`}
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="">None</option>
+                {projects?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </div>
+          )}
+          {canLinkClients && (
+            <div>
+              <label
+                htmlFor={`${fieldId}-client`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Client
+              </label>
+              <StudioSelect
+                id={`${fieldId}-client`}
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="">None</option>
+                {clients?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </div>
+          )}
         </div>
 
         {createTransaction.error && (
@@ -816,7 +828,9 @@ function RecurringTab() {
       );
     },
   });
-  const budgetQ = trpc.finance.getBudgetVsActuals.useQuery();
+  const canReadBudgets = useEntitlements().enabledModules.includes('projects');
+  const budgetQ = trpc.finance.getBudgetVsActuals.useQuery(undefined, { enabled: canReadBudgets });
+  const [currency, setCurrency] = useState<BillingCurrency>('USD');
 
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
@@ -828,6 +842,7 @@ function RecurringTab() {
   const handleCreate = () => {
     if (!name.trim() || !amount || !nextDueDate) return;
     createRecurring.mutate({
+      currency,
       name: name.trim(),
       amount: parseFloat(amount),
       category: category as 'SUBSCRIPTIONS',
@@ -885,7 +900,7 @@ function RecurringTab() {
         </Card>
       )}
       {/* IMP-FIN-03: budget vs. actuals rollup for budgeted projects. */}
-      {budgetQ.data && budgetQ.data.length > 0 && (
+      {canReadBudgets && budgetQ.data && budgetQ.data.length > 0 && (
         <Card className="border-border/60">
           <CardContent className="p-5 space-y-3">
             <h3 className="text-sm font-semibold text-foreground">Budget vs. spend</h3>
@@ -1028,6 +1043,7 @@ function RecurringTab() {
                   <option value="yearly">Yearly</option>
                 </StudioSelect>
               </div>
+              <CurrencyField value={currency} onChange={setCurrency} />
               <div>
                 <label
                   htmlFor={`${fieldId}-next-due`}
@@ -1105,7 +1121,7 @@ function RecurringTab() {
                   <div className="flex items-center gap-3">
                     <div className="text-right">
                       <p className="text-sm font-semibold text-foreground tabular-nums">
-                        ${Number(exp.amount).toLocaleString()}
+                        {moneyLabel(Number(exp.amount), exp.currency)}
                       </p>
                       <p className="text-xs text-muted-foreground">
                         Next: {formatWorkspaceDate(exp.nextDueDate, timeZone)}
@@ -1166,7 +1182,8 @@ type PayableInvoice = {
   dueDate: Date | string;
   amountPaid: number;
   balance: number;
-  client: { name: string };
+  client?: { name: string } | null;
+  billingName: string | null;
   payments: PaymentItem[];
 };
 
@@ -1290,7 +1307,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
         />
         <div className="min-w-0 flex-1">
           <p className="font-mono text-sm font-semibold text-foreground">{inv.invoiceNumber}</p>
-          <p className="truncate text-xs text-muted-foreground">{inv.client.name}</p>
+          <p className="truncate text-xs text-muted-foreground">{invoiceRecipientName(inv)}</p>
         </div>
         <span
           className={cn(

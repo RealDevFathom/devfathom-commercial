@@ -1,7 +1,8 @@
 import { workspaceDateRange, workspaceMonthRange } from '@/lib/timezone';
 import { NextResponse } from 'next/server';
 import { withApiAuth } from '@/lib/api-auth';
-import { fromCurrencyGroups, diffByCurrency } from '@/lib/finance/currency';
+import { getOutstandingInvoiceGroups } from '@/lib/finance/outstanding';
+import { fromCurrencyGroups, diffByCurrency, sumByCurrency } from '@/lib/finance/currency';
 
 export const GET = withApiAuth('finance:read', async (ctx, request) => {
   const url = new URL(request.url);
@@ -47,12 +48,7 @@ export const GET = withApiAuth('finance:read', async (ctx, request) => {
       _count: true,
       where: { status: 'PAID' },
     }),
-    ctx.db.invoice.groupBy({
-      by: ['currency'],
-      _sum: { total: true },
-      _count: true,
-      where: { status: { in: ['SENT', 'OVERDUE'] } },
-    }),
+    getOutstandingInvoiceGroups(ctx.db),
     ctx.db.transaction.groupBy({
       by: ['category', 'currency'],
       _sum: { amount: true },
@@ -76,8 +72,10 @@ export const GET = withApiAuth('finance:read', async (ctx, request) => {
           count: paidG.reduce((s, g) => s + g._count, 0),
         },
         outstanding: {
-          byCurrency: fromCurrencyGroups(outstandingG, 'total'),
-          count: outstandingG.reduce((s, g) => s + g._count, 0),
+          byCurrency: sumByCurrency(
+            outstandingG.map(({ currency, amount }) => ({ currency, amount: Number(amount ?? 0) }))
+          ),
+          count: outstandingG.reduce((s, g) => s + Number(g.count), 0),
         },
       },
       expenseByCategory: expenseByCategoryG.map((c) => ({

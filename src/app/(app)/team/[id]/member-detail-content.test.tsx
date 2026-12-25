@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   member: null as unknown,
   departments: [] as Array<{ key: string; name: string; active: boolean }>,
   vertical: 'AGENCY' as string,
+  enabledModules: ['hr', 'projects'],
   role: 'EMPLOYEE',
   createLeave: vi.fn(),
   cancelLeave: vi.fn(),
@@ -21,7 +22,10 @@ vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'viewer', role: state.role } } }),
 }));
 vi.mock('@/components/entitlements-provider', () => ({
-  useEntitlements: () => ({ vertical: state.vertical, enabledModules: [] }),
+  useEntitlements: () => ({
+    vertical: state.vertical,
+    enabledModules: state.enabledModules,
+  }),
 }));
 vi.mock('@/lib/breadcrumb-store', () => ({ useBreadcrumbLabel: vi.fn() }));
 vi.mock('@/lib/trpc', () => ({
@@ -96,6 +100,7 @@ const visibleTask = {
 
 beforeEach(() => {
   state.vertical = 'AGENCY';
+  state.enabledModules = ['hr', 'projects'];
   state.role = 'EMPLOYEE';
   vi.clearAllMocks();
   state.member = colleague({});
@@ -169,8 +174,18 @@ describe('member page with a colleague’s reduced work lists', () => {
 });
 
 describe('member page in a pharmacy workspace (QA pack 12)', () => {
-  it('uses pharmacy words and leaves out the project block', () => {
+  it('shows project and task links on pharmacy accounts when Projects is granted', () => {
     state.vertical = 'PHARMACY';
+    state.member = colleague({ projectMembers: [sharedProject], assignedTasks: [visibleTask] });
+    render(<MemberDetailContent memberId="colleague" />);
+    expect(screen.getByText('Pharmacy')).toBeInTheDocument();
+    expect(screen.getByText(/Shared projects/)).toBeInTheDocument();
+    expect(screen.getByText('Tasks you can see')).toBeInTheDocument();
+  });
+
+  it('uses pharmacy words and leaves out disabled project work', () => {
+    state.vertical = 'PHARMACY';
+    state.enabledModules = ['hr'];
     state.member = colleague({ projectMembers: [sharedProject], assignedTasks: [visibleTask] });
     render(<MemberDetailContent memberId="colleague" />);
     expect(screen.getByText('Pharmacy')).toBeInTheDocument();
@@ -178,7 +193,7 @@ describe('member page in a pharmacy workspace (QA pack 12)', () => {
     expect(screen.queryByText(/Shared projects/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Projects \(/)).not.toBeInTheDocument();
     expect(screen.queryByText('Performance Notes')).not.toBeInTheDocument();
-    expect(screen.getByText('Tasks you can see')).toBeInTheDocument();
+    expect(screen.queryByText('Tasks you can see')).not.toBeInTheDocument();
   });
 
   it('keeps the firm wording and the project block for every other workspace', () => {

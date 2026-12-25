@@ -142,7 +142,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
   const bulkRemoveLabelM = trpc.projects.removeLabelFromTask.useMutation();
   const bulkAssignM = trpc.projects.updateTaskAssignees.useMutation();
 
-  const { data: teamMembers } = trpc.team.getRoster.useQuery();
+  const { data: teamMembers } = trpc.projects.memberOptions.useQuery();
   const [addingToColumn, setAddingToColumn] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<{ id: string; opener: HTMLElement } | null>(
     null

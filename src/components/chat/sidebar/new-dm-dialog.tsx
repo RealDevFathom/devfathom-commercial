@@ -25,7 +25,7 @@ export function NewDmDialog({
   const [search, setSearch] = useState('');
   const [openingId, setOpeningId] = useState<string | null>(null);
 
-  const { data: team, isLoading } = trpc.team.getAll.useQuery(undefined, { enabled: open });
+  const { data: team, isLoading } = trpc.chat.memberOptions.useQuery(undefined, { enabled: open });
 
   const createOrGetDM = trpc.chat.createOrGetDM.useMutation({
     onSuccess: (channel) => {
@@ -40,9 +40,7 @@ export function NewDmDialog({
   });
 
   const q = search.toLowerCase().trim();
-  const filtered = q
-    ? team?.filter((m) => m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q))
-    : team;
+  const filtered = q ? team?.filter((m) => m.name.toLowerCase().includes(q)) : team;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -103,7 +101,7 @@ function DmRow({
   loading,
   onClick,
 }: {
-  member: { id: string; name: string; avatar: string | null; title?: string | null; email: string };
+  member: { id: string; name: string; avatar: string | null; title?: string | null };
   loading: boolean;
   onClick: () => void;
 }) {

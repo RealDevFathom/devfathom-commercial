@@ -9,9 +9,7 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     projects: {
       getAll: { useQuery: () => ({ data: [{ id: 'project-2', name: 'Second project' }] }) },
-    },
-    team: {
-      getAll: {
+      memberOptions: {
         useQuery: () => ({
           data: [
             { id: 'user-1', name: 'Kai Rose' },

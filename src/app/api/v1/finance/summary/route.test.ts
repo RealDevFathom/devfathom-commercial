@@ -11,6 +11,9 @@ vi.mock('@/lib/api-auth', () => ({
           organizationId: 'org',
           db: {
             organization,
+            $queryRaw: vi
+              .fn()
+              .mockResolvedValue([{ currency: 'PKR', amount: '10.50', count: BigInt(1) }]),
             transaction: { groupBy },
             invoice: { groupBy: vi.fn().mockResolvedValue([]) },
           },
@@ -46,5 +49,6 @@ it.each([
   expect((await res.json()).data).toMatchObject({
     period: { startDate, endDate },
     income: { count: 1 },
+    invoices: { outstanding: { byCurrency: [{ currency: 'PKR', amount: 10.5 }], count: 1 } },
   });
 });

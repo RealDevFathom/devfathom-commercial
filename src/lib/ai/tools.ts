@@ -198,9 +198,16 @@ export function buildAssistantTools(
 ): ToolSet {
   const hint = (opts.hint ?? '').trim();
   if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
+  const vertical = assistantVertical(ctx.vertical);
+  const granted = (key: string) => assistantModuleGranted(ctx, key);
+  // A revenue question can also target a licensed operational report. Its
+  // own branch and capability checks still run inside the report tool.
+  const pharmacyReports = vertical === 'PHARMACY' && granted('pharmacy-reports');
+  const restaurantReports = vertical === 'RESTAURANT' && granted('restaurant-core');
   if (
     hint &&
-    assistantVertical(ctx.vertical) === 'AGENCY' &&
+    !pharmacyReports &&
+    !restaurantReports &&
     ctx.role !== 'ADMIN' &&
     FINANCE_INTENT.test(hint) &&
     !PHARMACY_REPORT_INTENT.test(hint)
@@ -208,40 +215,28 @@ export function buildAssistantTools(
     return {};
 
   const h = createAssistantHelpers(ctx);
-  const granted = (key: string) => assistantModuleGranted(ctx, key);
-  const agency = assistantVertical(ctx.vertical) === 'AGENCY';
-  // Notes can resolve and link both project and client records, so the whole
-  // family must fail closed unless every data source it can reach is licensed.
-  const notesEnabled =
-    agency && ['notes', 'projects', 'clients'].every((module) => granted(module));
-  // Mixed-domain insights read finance, projects, HR, notes and activity. Until
-  // those builders can scope individual reads, require the complete dependency set.
+  // Discovery and approval continuations both use the current server snapshot.
+  // Linked records are optional and checked separately by each tool.
+  const projects = vertical && granted('projects');
   const insightsEnabled =
-    agency &&
+    vertical &&
     ['projects', 'clients', 'finance', 'hr', 'notes', 'meetings', 'chat', 'audit'].every(granted);
   const perDomain: Record<Domain, ToolSet> = {
     insights: insightsEnabled ? buildInsightsTools(h) : {},
     people: granted('hr') ? buildPeopleTools(h) : {},
     resignations: granted('hr') ? buildResignationsTools(h, opts.req) : {},
-    projects: agency && granted('projects') ? buildProjectsTools(h) : {},
-    // Tasks belong to projects in the existing catalog, not a shared task module.
-    tasks: agency && granted('projects') ? buildTasksTools(h) : {},
-    clients: agency && granted('clients') ? buildClientsTools(h) : {},
-    finance: agency && granted('finance') ? buildFinanceTools(h) : {},
+    projects: projects ? buildProjectsTools(h) : {},
+    tasks: projects ? buildTasksTools(h) : {},
+    clients: vertical && granted('clients') ? buildClientsTools(h) : {},
+    finance: vertical && granted('finance') ? buildFinanceTools(h) : {},
     chat: granted('chat') ? buildChatTools(h) : {},
-    notes: notesEnabled ? buildNotesTools(h) : {},
-    meetings: agency && granted('meetings') && granted('projects') ? buildMeetingsTools(h) : {},
-    pharmacyReports:
-      assistantVertical(ctx.vertical) === 'PHARMACY' && granted('pharmacy-reports')
-        ? buildPharmacyReportTools(h)
-        : {},
-    restaurantReports:
-      assistantVertical(ctx.vertical) === 'RESTAURANT' && granted('restaurant-core')
-        ? buildRestaurantReportTools(h)
-        : {},
+    notes: vertical && granted('notes') ? buildNotesTools(h) : {},
+    meetings: vertical && granted('meetings') ? buildMeetingsTools(h) : {},
+    pharmacyReports: pharmacyReports ? buildPharmacyReportTools(h) : {},
+    restaurantReports: restaurantReports ? buildRestaurantReportTools(h) : {},
   };
   // This profile read also returns project/task workload; HR alone is insufficient.
-  if (!agency || !granted('projects')) delete perDomain.people.getTeamMember;
+  if (!projects) delete perDomain.people.getTeamMember;
   // This owner-only adapter also rechecks report permissions at execution time.
   if (ctx.role !== 'ADMIN') delete perDomain.pharmacyReports.askPharmacyFinanceInsights;
   if (ctx.role !== 'ADMIN') delete perDomain.pharmacyReports.askPharmacyOwnerQuestion;
@@ -294,11 +289,21 @@ export function buildAssistantTools(
   const domains = selectAll ? null : selectDomains(hint);
 
   const tools: ToolSet = {};
+  const adminTools = new Set<string>();
   for (const [domain, set] of Object.entries(perDomain) as [Domain, ToolSet][]) {
     const wholeDomain = selectAll || domains!.has(domain);
     for (const [name, t] of Object.entries(set)) {
       if (wholeDomain || CORE_TOOLS.has(name)) {
         tools[name] = withReplyLocale(t, opts.locale);
+        // Match adminProcedure even if an ADMIN has a live permission denial.
+        // These mixed reads include financial data for administrators.
+        if (
+          domain === 'finance' ||
+          (domain === 'clients' && t.needsApproval) ||
+          (h.isAdmin &&
+            ['getClient', 'getOverview', 'getDashboardStats', 'getRecentActivity'].includes(name))
+        )
+          adminTools.add(name);
       }
     }
   }
@@ -306,13 +311,21 @@ export function buildAssistantTools(
   // Defense in depth: a thrown tool becomes a clean { error } the model can
   // recover from. Expected failures (auth refusals, not-found, ambiguity) are
   // already returned as { error } / { needsClarification } by the tools.
-  for (const t of Object.values(tools) as Array<{
-    execute?: (...args: unknown[]) => Promise<unknown>;
-  }>) {
+  for (const [name, t] of Object.entries(tools) as Array<
+    [
+      string,
+      {
+        execute?: (...args: unknown[]) => Promise<unknown>;
+      },
+    ]
+  >) {
     const orig = t.execute;
     if (!orig) continue;
     t.execute = async (...args: unknown[]) => {
       try {
+        if (adminTools.has(name) && !(await h.can('admin:access'))) {
+          return { error: 'Administrator access is required.' };
+        }
         return await orig(...args);
       } catch {
         console.error('ASSISTANT_TOOL_EXECUTION_FAILED');

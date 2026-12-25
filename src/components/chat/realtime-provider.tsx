@@ -18,7 +18,8 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { useSession } from 'next-auth/react';
 import type * as Ably from 'ably';
 import { trpc } from '@/lib/trpc';
-import { useAbly } from '@/lib/ably';
+import { ChatRealtimeContext, useAbly } from '@/lib/ably';
+import { useEntitlements } from '@/components/entitlements-provider';
 import {
   RT,
   channelRoom,
@@ -50,10 +51,14 @@ export function RealtimeProvider({
   const organizationId = session?.user?.organizationId;
   const myId = userId ?? '';
   const utils = trpc.useUtils();
-  const { client } = useAbly(enabled ? userId : undefined);
+  const { enabledModules } = useEntitlements();
+  const chatEnabled = enabled && enabledModules.includes('chat');
+  const { client } = useAbly(chatEnabled ? userId : undefined);
 
   // Know every channel so we can subscribe to its rooms (live updates everywhere).
-  const channelsQuery = trpc.chat.getChannels.useQuery(undefined, { enabled: enabled && !!userId });
+  const channelsQuery = trpc.chat.getChannels.useQuery(undefined, {
+    enabled: chatEnabled && !!userId,
+  });
   const channelIds = channelsQuery.data?.map((c) => c.id);
   const idsKey = (channelIds ?? []).join(',');
 
@@ -295,5 +300,7 @@ export function RealtimeProvider({
     };
   }, [client, myId, utils]);
 
-  return <>{children}</>;
+  return (
+    <ChatRealtimeContext.Provider value={chatEnabled}>{children}</ChatRealtimeContext.Provider>
+  );
 }

@@ -5,9 +5,14 @@ import { CreateInvoiceForm, InvoicesTab } from './invoices-tab';
 import type { InvoiceStatusValue } from '@/lib/finance/invoice-status';
 
 const mocks = vi.hoisted(() => ({
+  enabledModules: ['finance', 'clients', 'projects'],
   mutate: vi.fn(),
   invalidate: vi.fn(),
   status: 'PAID' as InvoiceStatusValue,
+}));
+
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => ({ enabledModules: mocks.enabledModules }),
 }));
 
 vi.mock('@tanstack/react-virtual', () => ({
@@ -50,6 +55,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 afterEach(() => {
+  mocks.enabledModules = ['finance', 'clients', 'projects'];
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -78,12 +84,44 @@ describe('CreateInvoiceForm', () => {
     const onClose = vi.fn();
     render(<CreateInvoiceForm onClose={onClose} />);
 
-    expect(screen.getByRole('combobox', { name: 'Client *' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Saved client' })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
     expect(screen.getByLabelText('Due Date *')).toHaveAttribute('type', 'date');
     expect(screen.getByLabelText('Notes')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close new invoice form' }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('creates a PKR invoice with a billing contact when only Finance is enabled', () => {
+    mocks.enabledModules = ['finance'];
+    render(<CreateInvoiceForm onClose={vi.fn()} />);
+    expect(screen.queryByRole('combobox', { name: 'Saved client' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Billing name *'), {
+      target: { value: '  Maya Khan  ' },
+    });
+    const email = screen.getByLabelText('Billing email (optional)');
+    fireEvent.change(email, { target: { value: 'nope' } });
+    fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name: 'Currency' })), {
+      target: { value: 'PKR' },
+    });
+    fireEvent.change(screen.getByLabelText('Due Date *'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByPlaceholderText('Description'), { target: { value: 'Service' } });
+    fireEvent.change(screen.getByPlaceholderText('Rate'), { target: { value: '2500' } });
+    const create = screen.getByRole('button', { name: 'Create Invoice' });
+    expect(create).toBeDisabled();
+    expect(email).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(email, { target: { value: 'maya@example.com' } });
+    fireEvent.click(create);
+    expect(mocks.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        billingName: 'Maya Khan',
+        billingEmail: 'maya@example.com',
+        currency: 'PKR',
+        total: 2500,
+      })
+    );
+    expect(mocks.mutate.mock.calls[0][0]).not.toHaveProperty('clientId');
   });
 
   it('keeps the only line item and prevents an empty invoice submission', () => {

@@ -1,16 +1,16 @@
 import type { Session } from 'next-auth';
+import { ALL_VERTICALS, VERTICALS } from '@/lib/vertical-catalog';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { isModuleGranted, type EntitlementView } from '@/lib/module-catalog';
 
 // Only tools already composed in lib/ai/tools.ts. Pharmacy report suggestions
 // additionally require the server's access decision, not just a module license.
 export const ASSISTANT_SUGGESTION_CONDITIONS = [
-  { text: 'Show my open tasks', module: 'projects', tool: 'listMyTasks', vertical: 'AGENCY' },
+  { text: 'Show my open tasks', module: 'projects', tool: 'listMyTasks' },
   {
     text: 'Which projects are behind schedule?',
     module: 'projects',
     tool: 'findProjectsBehindSchedule',
-    vertical: 'AGENCY',
   },
   { text: 'Find notes I can access', module: 'notes', tool: 'searchNotes' },
   { text: 'What meetings are on my schedule?', module: 'meetings', tool: 'listMeetings' },
@@ -79,14 +79,14 @@ export function assistantEntry(
     };
   }
   const vertical = entitlements.vertical;
-  if (vertical !== 'AGENCY' && vertical !== 'RESTAURANT' && vertical !== 'PHARMACY') {
+  if (!vertical || !ALL_VERTICALS.includes(vertical)) {
     return { ...neutral, description: 'Workspace context is unavailable. Reload to try again.' };
   }
 
   const suggestions = ASSISTANT_SUGGESTION_CONDITIONS.filter(
     (suggestion) =>
       (!('vertical' in suggestion) || suggestion.vertical === vertical) &&
-      isModuleGranted(suggestion.module, entitlements.enabledModules) &&
+      isModuleGranted(suggestion.module, entitlements.enabledModules, vertical) &&
       (suggestion.tool !== 'askPharmacyReports' ||
         pharmacyCapabilities.includes('reports:operational'))
   ).map(({ text }) => text);
@@ -99,7 +99,7 @@ export function assistantEntry(
       : [];
 
   const description =
-    vertical === 'AGENCY'
+    vertical !== 'RESTAURANT' && vertical !== 'PHARMACY'
       ? 'Ask about the workspace information you can access. Available starting points are shown below.'
       : vertical === 'RESTAURANT'
         ? isModuleGranted('restaurant-core', entitlements.enabledModules)
@@ -115,12 +115,7 @@ export function assistantEntry(
               : 'Ask about available workspace information. Pharmacy reports are not enabled for this workspace. Patient and clinical actions are unavailable here.';
 
   return {
-    title:
-      vertical === 'AGENCY'
-        ? 'Your agency workspace'
-        : vertical === 'RESTAURANT'
-          ? 'Your restaurant workspace'
-          : 'Your pharmacy workspace',
+    title: `Your ${VERTICALS[vertical].label.toLowerCase()} workspace`,
     description,
     suggestions,
     shortcuts,

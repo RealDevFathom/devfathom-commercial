@@ -29,7 +29,7 @@ import {
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
-import { verticalForModuleKey } from '@/lib/module-catalog';
+import { isModuleGranted, verticalForModuleKey } from '@/lib/module-catalog';
 import { inviteCopyForVertical, type BaseRole } from '@/lib/team/invite-copy';
 import { AddMemberModal } from '../team/team-content';
 
@@ -356,6 +356,20 @@ export function OrganizationAdminContent() {
   }
 
   const { organization, entitlements, pharmacyBranches } = overview.data;
+  const { enabledModules = [] } = entitlements;
+  const branding = isModuleGranted('branding', enabledModules);
+  const domains = isModuleGranted('domains', enabledModules);
+  const identity = isModuleGranted('identity', enabledModules);
+  const scim = isModuleGranted('scim', enabledModules);
+  const scimTokens = scim
+    ? organization.scimTokens
+    : (organization.revocableScimTokens ?? []).map((token) => ({
+        ...token,
+        prefix: null,
+        revokedAt: null,
+      }));
+  const showProvisioning = scim || scimTokens.length > 0;
+  const showAccess = identity || showProvisioning;
   // Pharmacy staff join through an emailed invite with a pharmacy role template, never an
   // admin-chosen temporary password; base roles use the pharmacy vocabulary.
   const isPharmacy = organization.vertical === 'PHARMACY';
@@ -474,7 +488,7 @@ export function OrganizationAdminContent() {
 
       <OrganizationAskFathomSettings />
 
-      <div className="grid gap-6 xl:grid-cols-2">
+      <div className={cn('grid gap-6', branding && 'xl:grid-cols-2')}>
         <Card title="Workspace profile">
           <form className="grid gap-4 sm:grid-cols-2" onSubmit={submitProfile}>
             <label className="sm:col-span-2">
@@ -518,49 +532,52 @@ export function OrganizationAdminContent() {
           </form>
         </Card>
 
-        <Card title="Workspace brand" description="Applied to this organization’s workspace UI.">
-          <form className="grid gap-4 sm:grid-cols-2" onSubmit={submitBrand}>
-            <label>
-              <span className={labelClass}>Primary</span>
-              <input
-                className="h-10 w-full rounded-lg border border-border bg-background p-1"
-                name="primaryColor"
-                type="color"
-                defaultValue={organization.brand?.primaryColor ?? '#111110'}
-              />
-            </label>
-            <label>
-              <span className={labelClass}>Accent</span>
-              <input
-                className="h-10 w-full rounded-lg border border-border bg-background p-1"
-                name="accentColor"
-                type="color"
-                defaultValue={organization.brand?.accentColor ?? '#FF684F'}
-              />
-            </label>
-            {[
-              ['logoUrl', 'Logo URL'],
-              ['markUrl', 'Mark URL'],
-              ['faviconUrl', 'Favicon URL'],
-              ['supportEmail', 'Support email'],
-              ['fromName', 'Sender name'],
-            ].map(([name, label]) => (
-              <label key={name} className={name === 'fromName' ? '' : 'sm:col-span-2'}>
-                <span className={labelClass}>{label}</span>
-                <Input
-                  name={name}
-                  type={name.includes('Url') ? 'url' : name.includes('Email') ? 'email' : 'text'}
-                  defaultValue={String(
-                    organization.brand?.[name as keyof NonNullable<typeof organization.brand>] ?? ''
-                  )}
+        {branding ? (
+          <Card title="Workspace brand" description="Applied to this organization’s workspace UI.">
+            <form className="grid gap-4 sm:grid-cols-2" onSubmit={submitBrand}>
+              <label>
+                <span className={labelClass}>Primary</span>
+                <input
+                  className="h-10 w-full rounded-lg border border-border bg-background p-1"
+                  name="primaryColor"
+                  type="color"
+                  defaultValue={organization.brand?.primaryColor ?? '#111110'}
                 />
               </label>
-            ))}
-            <div className="sm:col-span-2">
-              <SubmitButton pending={brand.isPending}>Apply brand</SubmitButton>
-            </div>
-          </form>
-        </Card>
+              <label>
+                <span className={labelClass}>Accent</span>
+                <input
+                  className="h-10 w-full rounded-lg border border-border bg-background p-1"
+                  name="accentColor"
+                  type="color"
+                  defaultValue={organization.brand?.accentColor ?? '#FF684F'}
+                />
+              </label>
+              {[
+                ['logoUrl', 'Logo URL'],
+                ['markUrl', 'Mark URL'],
+                ['faviconUrl', 'Favicon URL'],
+                ['supportEmail', 'Support email'],
+                ['fromName', 'Sender name'],
+              ].map(([name, label]) => (
+                <label key={name} className={name === 'fromName' ? '' : 'sm:col-span-2'}>
+                  <span className={labelClass}>{label}</span>
+                  <Input
+                    name={name}
+                    type={name.includes('Url') ? 'url' : name.includes('Email') ? 'email' : 'text'}
+                    defaultValue={String(
+                      organization.brand?.[name as keyof NonNullable<typeof organization.brand>] ??
+                        ''
+                    )}
+                  />
+                </label>
+              ))}
+              <div className="sm:col-span-2">
+                <SubmitButton pending={brand.isPending}>Apply brand</SubmitButton>
+              </div>
+            </form>
+          </Card>
+        ) : null}
       </div>
 
       <Card
@@ -1058,139 +1075,180 @@ export function OrganizationAdminContent() {
         </div>
       </Card>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card
-          title="Domains"
-          description="Publish the TXT record exactly, then retry verification."
-        >
-          <div className="space-y-3">
-            {organization.domains.map((domain) => (
-              <div key={domain.id} className="rounded-xl border border-border/60 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold">{domain.host}</p>
-                    <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-                      _devfathom-verification.{domain.host}
-                    </p>
+      {domains || showAccess ? (
+        <div className={cn('grid gap-6', domains && showAccess && 'xl:grid-cols-2')}>
+          {domains ? (
+            <Card
+              title="Domains"
+              description="Publish the TXT record exactly, then retry verification."
+              className="min-w-0"
+            >
+              <div className="space-y-3">
+                {organization.domains.map((domain) => (
+                  <div key={domain.id} className="rounded-xl border border-border/60 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 break-all">
+                        <p className="text-sm font-semibold">{domain.host}</p>
+                        <p className="mt-1 font-mono text-[9px] text-muted-foreground">
+                          _devfathom-verification.{domain.host}
+                        </p>
+                      </div>
+                      <Status value={domain.verificationStatus} />
+                    </div>
+                    {domain.verificationStatus !== 'VERIFIED' ? (
+                      <>
+                        <code className="mt-3 block overflow-x-auto rounded-lg bg-muted px-3 py-2 text-[10px]">
+                          {domain.verificationToken}
+                        </code>
+                        <Button
+                          className="mt-3"
+                          size="sm"
+                          variant="outline"
+                          disabled={retryDomain.isPending}
+                          onClick={() => retryDomain.mutate({ id: domain.id })}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Retry
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
-                  <Status value={domain.verificationStatus} />
-                </div>
-                {domain.verificationStatus !== 'VERIFIED' ? (
-                  <>
-                    <code className="mt-3 block overflow-x-auto rounded-lg bg-muted px-3 py-2 text-[10px]">
-                      {domain.verificationToken}
-                    </code>
+                ))}
+                <form
+                  className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-[minmax(0,1fr)_120px_auto]"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const values = new FormData(event.currentTarget);
+                    addDomain.mutate({
+                      host: formValue(values, 'host'),
+                      kind: formValue(values, 'kind'),
+                      isPrimary: values.get('isPrimary') === 'on',
+                    });
+                  }}
+                >
+                  <Input
+                    name="host"
+                    placeholder="hub.example.com"
+                    aria-label="Domain host"
+                    required
+                  />
+                  <Input name="kind" defaultValue="APP" aria-label="Domain kind" required />
+                  <SubmitButton pending={addDomain.isPending}>Add</SubmitButton>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-3">
+                    <input name="isPrimary" type="checkbox" /> Primary workspace domain
+                  </label>
+                </form>
+              </div>
+            </Card>
+          ) : null}
+
+          {showAccess ? (
+            <Card
+              title={
+                identity
+                  ? showProvisioning
+                    ? 'Identity and SCIM'
+                    : 'Enterprise SSO'
+                  : 'SCIM provisioning'
+              }
+              description={
+                identity ? 'Identity connections are configured by the platform team.' : undefined
+              }
+              className="min-w-0"
+            >
+              <div className="space-y-3">
+                {identity &&
+                  organization.identityConnections.map((connection) => (
+                    <div
+                      key={connection.id}
+                      className="flex items-center justify-between rounded-xl border border-border/60 p-3"
+                    >
+                      <div>
+                        <p className="text-sm font-semibold">{connection.name}</p>
+                        <p className="mt-1 text-[10px] text-muted-foreground">
+                          {connection.protocol} · {connection.enforceSso ? 'enforced' : 'optional'}{' '}
+                          · {connection.allowJit ? 'JIT on' : 'JIT off'}
+                        </p>
+                      </div>
+                      <Status value={connection.status} />
+                    </div>
+                  ))}
+                {identity && !organization.identityConnections.length ? (
+                  <p className="text-xs text-muted-foreground">
+                    No enterprise identity connection.
+                  </p>
+                ) : null}
+                {scim && revealedScimToken ? (
+                  <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
+                    <p className="text-xs font-semibold">Copy this token now</p>
+                    <code className="mt-2 block break-all text-[10px]">{revealedScimToken}</code>
                     <Button
                       className="mt-3"
                       size="sm"
                       variant="outline"
-                      disabled={retryDomain.isPending}
-                      onClick={() => retryDomain.mutate({ id: domain.id })}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(revealedScimToken);
+                        toast.success('Token copied.');
+                      }}
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      Retry
+                      <Copy className="h-3.5 w-3.5" /> Copy
                     </Button>
-                  </>
+                  </div>
                 ) : null}
-              </div>
-            ))}
-            <form
-              className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-[minmax(0,1fr)_120px_auto]"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const values = new FormData(event.currentTarget);
-                addDomain.mutate({
-                  host: formValue(values, 'host'),
-                  kind: formValue(values, 'kind'),
-                  isPrimary: values.get('isPrimary') === 'on',
-                });
-              }}
-            >
-              <Input name="host" placeholder="hub.example.com" aria-label="Domain host" required />
-              <Input name="kind" defaultValue="APP" aria-label="Domain kind" required />
-              <SubmitButton pending={addDomain.isPending}>Add</SubmitButton>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-3">
-                <input name="isPrimary" type="checkbox" /> Primary workspace domain
-              </label>
-            </form>
-          </div>
-        </Card>
-
-        <Card
-          title="Identity and SCIM"
-          description="Identity connections are configured by the platform team."
-        >
-          <div className="space-y-3">
-            {organization.identityConnections.map((connection) => (
-              <div
-                key={connection.id}
-                className="flex items-center justify-between rounded-xl border border-border/60 p-3"
-              >
-                <div>
-                  <p className="text-sm font-semibold">{connection.name}</p>
-                  <p className="mt-1 text-[10px] text-muted-foreground">
-                    {connection.protocol} · {connection.enforceSso ? 'enforced' : 'optional'} ·{' '}
-                    {connection.allowJit ? 'JIT on' : 'JIT off'}
-                  </p>
-                </div>
-                <Status value={connection.status} />
-              </div>
-            ))}
-            {!organization.identityConnections.length ? (
-              <p className="text-xs text-muted-foreground">No enterprise identity connection.</p>
-            ) : null}
-            {revealedScimToken ? (
-              <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
-                <p className="text-xs font-semibold">Copy this token now</p>
-                <code className="mt-2 block break-all text-[10px]">{revealedScimToken}</code>
-                <Button
-                  className="mt-3"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(revealedScimToken);
-                    toast.success('Token copied.');
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" /> Copy
-                </Button>
-              </div>
-            ) : null}
-            <form
-              className="flex flex-col gap-2 sm:flex-row"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const values = new FormData(event.currentTarget);
-                createScim.mutate({ name: formValue(values, 'name'), expiresAt: null });
-              }}
-            >
-              <Input name="name" placeholder="Directory sync" required />
-              <Button type="submit" disabled={createScim.isPending}>
-                <KeyRound className="h-4 w-4" /> Token
-              </Button>
-            </form>
-            {organization.scimTokens.map((token) => (
-              <div key={token.id} className="flex items-center justify-between text-xs">
-                <span>
-                  {token.name} · <code>{token.prefix}…</code>
-                </span>
-                {token.revokedAt ? (
-                  <Status value="REVOKED" />
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={revokeScim.isPending}
-                    onClick={() => revokeScim.mutate({ id: token.id })}
+                {scim ? (
+                  <form
+                    className="flex flex-col gap-2 sm:flex-row"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const values = new FormData(event.currentTarget);
+                      createScim.mutate({ name: formValue(values, 'name'), expiresAt: null });
+                    }}
                   >
-                    Revoke
-                  </Button>
-                )}
+                    <Input
+                      name="name"
+                      aria-label="SCIM token name"
+                      placeholder="Directory sync"
+                      required
+                    />
+                    <Button type="submit" disabled={createScim.isPending}>
+                      <KeyRound className="h-4 w-4" /> Token
+                    </Button>
+                  </form>
+                ) : showProvisioning ? (
+                  <p className="text-xs text-muted-foreground">
+                    SCIM is disabled. You can still revoke existing tokens.
+                  </p>
+                ) : null}
+                {scimTokens.map((token) => (
+                  <div key={token.id} className="flex items-center justify-between gap-3 text-xs">
+                    <span className="min-w-0 break-all">
+                      {token.name}
+                      {token.prefix && (
+                        <>
+                          {' '}
+                          · <code>{token.prefix}…</code>
+                        </>
+                      )}
+                    </span>
+                    {token.revokedAt ? (
+                      <Status value="REVOKED" />
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={revokeScim.isPending}
+                        onClick={() => revokeScim.mutate({ id: token.id })}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </Card>
-      </div>
+            </Card>
+          ) : null}
+        </div>
+      ) : null}
 
       <Card
         title="Email delivery"

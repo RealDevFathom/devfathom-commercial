@@ -28,7 +28,14 @@ import {
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
-import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
+import { assistantModuleGranted, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import {
+  invoiceBillingError,
+  invoiceBillingFields,
+  validInvoiceBilling,
+} from '@/lib/finance/invoice-billing';
+import { invoiceRecipientName } from '@/lib/finance/invoice-display';
+import { invoiceClientWithPrimaryContact, invoicePrimaryContact } from '@/lib/finance/links';
 import { fromCurrencyGroups, diffByCurrency } from '@/lib/finance/currency';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
 import {
@@ -78,6 +85,14 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
   const tools: ToolSet = {};
   if (!h.isAdmin) return tools; // finance is admin-only — no tools for non-admins.
 
+  const clientsEnabled = assistantModuleGranted(h.ctx, 'clients');
+  const projectsEnabled = assistantModuleGranted(h.ctx, 'projects');
+  const linkedRecords = {
+    client: clientsEnabled ? { select: { name: true } } : false,
+    project: projectsEnabled ? { select: { name: true } } : false,
+  } as const;
+  const unavailableProject = { error: 'Projects are not enabled in this workspace.' };
+  const unavailableClient = { error: 'Clients are not enabled in this workspace.' };
   const now = () => h.now();
   const organizationZone = async () =>
     workspaceTimezone(
@@ -267,6 +282,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         where.status = { in: ['SENT', 'OVERDUE'] };
       }
       if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const r = await resolveClient(clientName);
         if (r.kind === 'notfound') return { error: `No client matches "${clientName}".` };
         if (r.kind === 'ambiguous')
@@ -284,12 +300,13 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
           status: true,
           dueDate: true,
           paidAt: true,
-          client: { select: { name: true } },
+          billingName: true,
+          client: linkedRecords.client,
         },
       });
       return invoices.map((i) => ({
         invoiceNumber: i.invoiceNumber,
-        client: i.client.name,
+        client: invoiceRecipientName(i),
         total: Number(i.total),
         currency: i.currency,
         status: i.status,
@@ -328,6 +345,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
           };
         invoiceId = matches[0].id;
       } else if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const r = await resolveClient(clientName);
         if (r.kind === 'notfound') return { error: `No client matches "${clientName}".` };
         if (r.kind === 'ambiguous')
@@ -351,8 +369,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       const invoice = await db.invoice.findUnique({
         where: { id: invoiceId },
         include: {
-          client: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
-          project: { select: { name: true } },
+          client: clientsEnabled ? invoiceClientWithPrimaryContact : false,
+          project: linkedRecords.project,
         },
       });
       if (!invoice) return { error: 'That invoice was not found.' };
@@ -365,13 +383,17 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
             amount?: number;
           }>)
         : [];
-      const primary = invoice.client.contacts[0];
+      const primary = clientsEnabled ? invoicePrimaryContact(invoice.client) : undefined;
 
       return {
         invoiceNumber: invoice.invoiceNumber,
         status: invoice.status,
-        client: invoice.client.name,
-        clientContact: primary ? { name: primary.name, email: primary.email ?? null } : null,
+        client: invoiceRecipientName(invoice),
+        clientContact: primary
+          ? { name: primary.name, email: primary.email ?? null }
+          : invoice.billingEmail
+            ? { name: invoiceRecipientName(invoice), email: invoice.billingEmail }
+            : null,
         project: invoice.project?.name ?? null,
         currency: invoice.currency,
         subtotal: Number(invoice.subtotal),
@@ -418,10 +440,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       }
       const transactions = await db.transaction.findMany({
         where,
-        include: {
-          project: { select: { name: true } },
-          client: { select: { name: true } },
-        },
+        include: linkedRecords,
         orderBy: { date: 'desc' },
         take: limit ?? 50,
       });
@@ -479,10 +498,11 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
   // ─────────────────────────────────── WRITES ─────────────────────────────────
 
   tools.createInvoice = tool({
-    description:
-      'Create a DRAFT invoice for a client. Give the client name, the line items as [{ description, quantity, unitPrice }] (totals are computed for you), optional tax and fixed discount amounts, currency and due date. Use for "invoice <client> for ...", "draft an invoice". ADMIN ONLY.',
+    description: `Create a DRAFT invoice. ${clientsEnabled ? 'Use clientName for an existing client or billingName for a standalone recipient.' : 'Use billingName for the recipient. The Clients directory is unavailable.'} Provide line items as [{ description, quantity, unitPrice }] and a due date. Tax, discount and currency are optional. ADMIN ONLY.`,
     inputSchema: z.object({
-      clientName: z.string().describe('Client to bill (fuzzy name match)'),
+      clientName: z.string().nullish().describe('Existing client to bill (fuzzy name match)'),
+      billingName: z.string().nullish().describe('Recipient name for a standalone invoice'),
+      billingEmail: z.string().nullish().describe('Optional email for a standalone invoice'),
       projectName: z.string().nullish().describe('Optional project to attach the invoice to'),
       items: z
         .array(
@@ -507,6 +527,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     needsApproval: true,
     execute: async ({
       clientName,
+      billingName,
+      billingEmail,
       projectName,
       items,
       tax,
@@ -517,14 +539,30 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
 
-      const rc = await resolveClient(clientName);
-      if (rc.kind === 'notfound') return { error: `No client matches "${clientName}".` };
-      if (rc.kind === 'ambiguous')
-        return { needsClarification: `Which client — ${rc.candidates.join(', ')}?` };
+      let clientId: string | undefined;
+      let interpretation: string | undefined;
+      if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
+        const rc = await resolveClient(clientName);
+        if (rc.kind === 'notfound') return { error: `No client matches "${clientName}".` };
+        if (rc.kind === 'ambiguous')
+          return { needsClarification: `Which client — ${rc.candidates.join(', ')}?` };
+        clientId = rc.value.id;
+        if (rc.interpreted) interpretation = `Interpreted "${clientName}" as ${rc.value.name}.`;
+      }
+      // Validate in execute to keep provider schemas free of unsupported email formats.
+      const billing = invoiceBillingFields.safeParse({
+        clientId,
+        billingName: billingName ?? undefined,
+        billingEmail: billingEmail ?? undefined,
+      });
+      if (!billing.success || !validInvoiceBilling(billing.data))
+        return { error: invoiceBillingError };
 
       let projectId: string | null = null;
       let resolvedProject: string | undefined;
       if (projectName) {
+        if (!projectsEnabled) return unavailableProject;
         const rp = await resolveProject(projectName);
         if (rp.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (rp.kind === 'ambiguous')
@@ -559,7 +597,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         tx.invoice.create({
           data: {
             invoiceNumber,
-            clientId: rc.value.id,
+            ...billing.data,
+            clientId: billing.data.clientId ?? null,
             projectId,
             items: lineItems,
             subtotal,
@@ -571,13 +610,13 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
             dueDate: new Date(dueDate),
             notes: notes ?? null,
           },
-          include: { client: { select: { name: true } } },
+          include: { client: linkedRecords.client },
         })
       );
 
       h.activity({
         type: 'invoice_created',
-        message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} ($${Number(
+        message: `created invoice ${invoice.invoiceNumber} for ${invoiceRecipientName(invoice)} ($${Number(
           invoice.total
         ).toLocaleString()})`,
         entityType: 'Invoice',
@@ -592,7 +631,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         category: 'FINANCE',
         action: 'create_invoice',
         operation: 'CREATE',
-        description: `Created invoice ${invoice.invoiceNumber} for ${invoice.client.name}`,
+        description: `Created invoice ${invoice.invoiceNumber} for ${invoiceRecipientName(invoice)}`,
         targetType: 'Invoice',
         targetId: invoice.id,
         targetLabel: invoice.invoiceNumber,
@@ -601,7 +640,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
       return {
         invoiceNumber: invoice.invoiceNumber,
-        client: invoice.client.name,
+        client: invoiceRecipientName(invoice),
         project: resolvedProject ?? null,
         subtotal,
         tax: taxAmount,
@@ -610,7 +649,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         currency: invCurrency,
         status: invoice.status,
         dueDate: invoice.dueDate,
-        note: rc.interpreted ? `Interpreted "${clientName}" as ${rc.value.name}.` : undefined,
+        note: interpretation,
       };
     },
   });
@@ -665,14 +704,14 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       }
       const invoice = await db.invoice.findUniqueOrThrow({
         where: { id: matches[0].id },
-        include: { client: { select: { name: true } } },
+        include: { client: linkedRecords.client },
       });
 
       const totalLabel = `$${Number(invoice.total).toLocaleString()}`;
       if (status === 'SENT') {
         h.activity({
           type: 'invoice_sent',
-          message: `sent invoice ${invoice.invoiceNumber} to ${invoice.client.name} (${totalLabel})`,
+          message: `sent invoice ${invoice.invoiceNumber} to ${invoiceRecipientName(invoice)} (${totalLabel})`,
           entityType: 'Invoice',
           entityId: invoice.id,
         });
@@ -691,7 +730,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
       return {
         invoiceNumber: invoice.invoiceNumber,
-        client: invoice.client.name,
+        client: invoiceRecipientName(invoice),
         status: invoice.status,
         paidAt: invoice.paidAt,
         sentAt: invoice.sentAt,
@@ -728,6 +767,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       let projectId: string | null = null;
       let resolvedProject: string | undefined;
       if (projectName) {
+        if (!projectsEnabled) return unavailableProject;
         const rp = await resolveProject(projectName);
         if (rp.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (rp.kind === 'ambiguous')
@@ -738,6 +778,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       let clientId: string | null = null;
       let resolvedClient: string | undefined;
       if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const rc = await resolveClient(clientName);
         if (rc.kind === 'notfound') return { error: `No client matches "${clientName}".` };
         if (rc.kind === 'ambiguous')
@@ -829,6 +870,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       if (category != null) data.category = category;
       if (date != null) data.date = new Date(date);
       if (projectName) {
+        if (!projectsEnabled) return unavailableProject;
         const rp = await resolveProject(projectName);
         if (rp.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (rp.kind === 'ambiguous')
@@ -836,6 +878,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         data.project = { connect: { id: rp.value.id } };
       }
       if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const rc = await resolveClient(clientName);
         if (rc.kind === 'notfound') return { error: `No client matches "${clientName}".` };
         if (rc.kind === 'ambiguous')
@@ -846,10 +889,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       const transaction = await db.transaction.update({
         where: { id },
         data,
-        include: {
-          project: { select: { name: true } },
-          client: { select: { name: true } },
-        },
+        include: linkedRecords,
       });
 
       h.audit({

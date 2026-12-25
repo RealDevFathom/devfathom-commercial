@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { withApiAuth, canIncludeAdminResource } from '@/lib/api-auth';
+import { invoiceRecipientName, invoiceTotalLabel } from '@/lib/finance/invoice-display';
+import { financeApiLinks } from '@/lib/finance/api-links';
+import { withApiAuth } from '@/lib/api-auth';
 import { readJson } from '@/lib/api-json';
 import { logActivity } from '@/server/activity';
 import {
@@ -14,29 +16,29 @@ export const GET = withApiAuth(
   'finance:read',
   async (authCtx, _request, ctx: { params: Promise<{ id: string }> }) => {
     const { id } = await ctx.params;
+    const { include, omit } = financeApiLinks(authCtx);
     const invoice = await authCtx.db.invoice.findUnique({
       where: { id, organizationId: authCtx.organizationId },
+      omit,
       include: {
-        client: canIncludeAdminResource(authCtx, 'clients:read')
-          ? { include: { contacts: true } }
-          : { select: { id: true, name: true } },
-        project: { select: { id: true, name: true } },
+        client: include.client ? { include: { contacts: true } } : undefined,
+        project: include.project,
       },
     });
     if (!invoice) return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
 
-    // Only the authenticated agency's invoice identity belongs on this response.
-    const agency = await authCtx.db.organization.findUnique({
-      where: { id: authCtx.organizationId, vertical: 'AGENCY' },
+    // The issuer is always the authenticated workspace.
+    const workspace = await authCtx.db.organization.findUnique({
+      where: { id: authCtx.organizationId },
       select: { legalName: true, displayName: true, invoiceAddress: true, taxId: true },
     });
-    const name = agency?.legalName.trim() || agency?.displayName.trim();
+    const name = workspace?.legalName.trim() || workspace?.displayName.trim();
     const issuer =
-      agency && name
+      workspace && name
         ? {
             name,
-            address: agency.invoiceAddress?.trim() || null,
-            taxId: agency.taxId?.trim() || null,
+            address: workspace.invoiceAddress?.trim() || null,
+            taxId: workspace.taxId?.trim() || null,
           }
         : null;
     return NextResponse.json({ data: { ...invoice, issuer } });
@@ -65,9 +67,11 @@ export const PATCH = withApiAuth(
       );
     }
 
+    const { include, omit } = financeApiLinks(authCtx);
     const existing = await authCtx.db.invoice.findUnique({
       where: { id },
-      include: { client: { select: { name: true } } },
+      omit,
+      include: { client: include.client },
     });
     if (!existing) return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
 
@@ -96,13 +100,14 @@ export const PATCH = withApiAuth(
     }
     const invoice = await authCtx.db.invoice.findUniqueOrThrow({
       where: { id },
-      include: { client: { select: { name: true } } },
+      omit,
+      include: { client: include.client },
     });
 
     if (next === 'SENT' && existing.status !== 'SENT') {
       logActivity(authCtx.db, authCtx.userId, {
         type: 'invoice_sent',
-        message: `sent invoice ${invoice.invoiceNumber} to ${invoice.client.name} ($${Number(invoice.total).toLocaleString()})`,
+        message: `sent invoice ${invoice.invoiceNumber} to ${invoiceRecipientName(invoice)} (${invoiceTotalLabel(invoice)})`,
         entityType: 'Invoice',
         entityId: invoice.id,
       });

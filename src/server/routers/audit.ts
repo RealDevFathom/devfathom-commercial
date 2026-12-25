@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { router, adminProcedure, type TRPCContext } from '../trpc';
 import { Prisma } from '@/generated/prisma/client';
 import { auditApproverIds, auditRowBranchId } from '@/lib/audit-labels';
-import { auditActorBranches } from '@/server/audit-actor-branches';
+import { auditActorBranches, auditAtBranches } from '@/server/audit-actor-branches';
 
 /**
  * Admin-only read API over the audit trail. Every procedure here is an
@@ -43,35 +43,8 @@ async function auditReadScope(ctx: TRPCContext): Promise<AuditReadScope> {
   return actor.all ? { kind: 'ALL' } : { kind: 'BRANCHES', branchIds: actor.branchIds };
 }
 
-/**
- * Rows recorded at one of `branchIds`: the recorded branch, the branches the
- * person works at for an entry recorded away from the branch it named
- * (DEV-937), then the raw request of an entry that recorded no branch at all
- * (written before the recorder kept one). A raw request branch is only what the
- * person named, so it never places a refusal, an entry the recorder moved away
- * from it (`requestedBranchId`), or an entry recorded at another branch.
- */
-function atBranches(branchIds: readonly string[]): Prisma.AuditLogWhereInput {
-  if (branchIds.length === 0) return { id: { in: [] } };
-  const unrecorded: Prisma.AuditLogWhereInput = {
-    AND: [
-      { outcome: 'SUCCESS' },
-      { metadata: { path: ['branchId'], equals: Prisma.AnyNull } },
-      { metadata: { path: ['requestedBranchId'], equals: Prisma.AnyNull } },
-    ],
-  };
-  return {
-    OR: branchIds.flatMap((branchId): Prisma.AuditLogWhereInput[] => [
-      { metadata: { path: ['branchId'], equals: branchId } },
-      { metadata: { path: ['actorBranchIds'], array_contains: [branchId] } },
-      { AND: [unrecorded, { input: { path: ['branchId'], equals: branchId } }] },
-      { AND: [unrecorded, { input: { path: ['pharmacyBranchId'], equals: branchId } }] },
-    ]),
-  };
-}
-
 function scopeWhere(scope: AuditReadScope): Prisma.AuditLogWhereInput | null {
-  return scope.kind === 'ALL' ? null : atBranches(scope.branchIds);
+  return scope.kind === 'ALL' ? null : auditAtBranches(scope.branchIds);
 }
 
 function withScope(
@@ -158,7 +131,7 @@ export const auditRouter = router({
       }
 
       const conditions: Prisma.AuditLogWhereInput[] = [where];
-      if (input.branchId) conditions.push(atBranches([input.branchId]));
+      if (input.branchId) conditions.push(auditAtBranches([input.branchId]));
       const restriction = scopeWhere(scope);
       if (restriction) conditions.push(restriction);
 

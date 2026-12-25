@@ -4,59 +4,91 @@
 
 `resolveOrganizationEntitlements` computes a tenant snapshot from separate tenant and control-plane transactions:
 
-1. active catalog defines known modules;
-2. active package links establish defaults;
-3. active/grace/renewal-due contracts add modules, seats, limits, and expiry;
-4. organization module overrides are final, including explicit disable;
-5. organization limit records override matching numeric limits;
-6. the organization seat limit bounds the result.
+1. The active catalog supplies shared entries and the organization's own specialist entries.
+2. Enabled package links establish defaults.
+3. Live contracts add modules, seats, limits and expiry dates.
+4. Organization overrides decide the final optional grants, including explicit disable.
+5. Module limits are namespaced by module key. The effective seat count uses the largest active seat allowance.
 
-In short: **organization override > live contract > package default > disabled**.
+**organization override > live contract > package default > disabled**.
 
-Control catalog/contract reads remain in `withPlatformDb`; tenant reads remain in tenant scope. The resolver never weakens RLS to join both halves.
+Catalog and contract reads use `withPlatformDb`. Tenant reads stay in tenant scope. The resolver never weakens RLS to join both halves.
 
-## Module catalog
+## Shared module compatibility
 
-The seeded catalog maps product surfaces and API scopes to keys such as:
+All rows below apply to Agency, Restaurant, Pharmacy, Hospitality and newly registered verticals.
+The catalog in `src/lib/module-catalog.ts` assigns shared keys a null owner. Only baseline entries are
+automatic. Enabling a module still requires an active catalog entry and a grant. User permissions,
+record membership, branch or property reach and API token scopes continue to apply.
 
-- `dashboard`, `projects`, `clients`, `finance`;
-- `chat`, `meetings`, `notes`, `email`;
-- `hr`, `reviews`;
-- `api`, `webhooks`, `audit`;
-- `branding`, `domains`, `identity`, `scim`, `data`.
+| Module keys                               | Availability and boundaries                                                                                                           |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `dashboard`, `admin`, `notifications`     | Baseline. Invitations and personal settings remain available. Dashboard activity and notification preferences follow source grants.   |
+| `chat`, `meetings`, `notes`               | Independent grants. Each workflow uses a scoped people picker without requiring the full HR directory.                                |
+| `hr`, `reviews`                           | Independent grants. Team analytics omit unlicensed activity. Reviews retain local staff and property restrictions.                    |
+| `projects`, `clients`                     | Independent grants for tasks and boards, and for clients and contracts. Related data requires its own grant.                          |
+| `finance`                                 | Independent invoices, payments, transactions, recurring entries and summaries. Optional client and project links respect live grants. |
+| `audit`                                   | Included for Pharmacy. Optional everywhere else.                                                                                      |
+| `api`, `webhooks`                         | Optional. API tokens also need the requested scope and source module.                                                                 |
+| `branding`, `domains`, `identity`, `scim` | Independently licensed. SSO and provisioning have separate grants. Administrators retain credential revocation.                       |
+| `email`, `data`                           | Shared catalog entries. The paused inbox and future tenant data controls are outside the shipped workflow coverage.                   |
 
-`src/lib/module-catalog.ts` is authoritative for navigation, tRPC procedure, and REST scope mappings.
+### Provisioning and future verticals
+
+Assign a package matching the organization type, add selected modules through a contract, or set
+an organization override. Creating a contract leaves all unrelated grants and explicit overrides
+untouched. The ownership migration preserves module IDs and existing grants. Review legacy
+contract-generated overrides separately if a grant appears unexpectedly disabled.
+
+New verticals inherit the shared entries as soon as they register in the vertical catalog.
+Define their own specialist modules and access rules there. Shared modules require no new allowlist.
+The compatibility suite in `tests/shared-module-compatibility.test.ts` iterates the catalog and a
+synthetic vertical. It exercises baseline, package, contract, enabled, disabled and expired grants,
+plus stale specialist grants and route, procedure and API mappings. Run it with
+`bunx vitest run tests/shared-module-compatibility.test.ts tests/operational-finance.test.ts`.
+A future vertical still needs its own end-to-end verification once its implementation lands.
+
+### Finance and source reports
+
+An invoice accepts either a licensed `clientId` or a standalone `billingName` and optional
+`billingEmail`. A recipient name is captured on the invoice so historical bills remain readable
+after Clients is disabled. The migration leaves CRM contact addresses in Clients.
+
+The Finance page shows month-to-date branch activity separately from the workspace ledger.
+Restaurant uses the existing closed-day sales, refund, tender and purchasing reports. Cash counts
+and variance appear only with complete counts. Pharmacy reads posted journal lines by currency,
+including signed reversals. Both require source grants, report permissions and an accessible branch.
+These summaries create no transactions. Hospitality uses the shared ledger independently. No
+financial activity is inferred from reservations, folios or other catalog entries.
 
 ## Restaurant route and procedure map
 
-`ROUTE_MODULES` / `moduleForPath` own the route → module contract for both verticals; navigation
-must derive module ownership from this catalog rather than repeating module strings. The
+`ROUTE_MODULES` / `moduleForPath` own the route → module contract for all verticals. Navigation
+derives module ownership from this catalog. The
 restaurant surfaces map as follows (plan §3):
 
-| Surface                         | Route                                                                   | Effective module                                                          |
-| ------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Dashboard                       | `/dashboard`                                                            | `restaurant-core` for a `RESTAURANT` organization; `dashboard` for Agency |
-| POS register                    | `/pos`                                                                  | `restaurant-pos`                                                          |
-| KDS                             | `/kds`                                                                  | `restaurant-pos`                                                          |
-| Floor / orders / money          | `/restaurant/floor`, `/restaurant/orders`, `/restaurant/money`          | `restaurant-pos`                                                          |
-| Inventory                       | `/restaurant/inventory`                                                 | `restaurant-inventory`                                                    |
-| Purchasing                      | `/restaurant/purchasing`                                                | `restaurant-purchasing`                                                   |
-| SOP board and admin             | `/restaurant/sop`, `/restaurant/sop/admin`                              | `restaurant-sop` (admin adds an authorization check, not an entitlement)  |
-| Customers & loyalty             | `/restaurant/loyalty`                                                   | `restaurant-loyalty`                                                      |
-| Insights                        | `/restaurant/insights`                                                  | `restaurant-insights`                                                     |
-| Catalog / menus                 | `/restaurant/catalog`, `/restaurant/menus`                              | `restaurant-menu`                                                         |
-| Staff / devices / notifications | `/restaurant/staff`, `/restaurant/devices`, `/restaurant/notifications` | `restaurant-core`                                                         |
-| Any other `/restaurant/*`       | —                                                                       | `restaurant-core` (the vertical catalog owns the `/restaurant` prefix)    |
+| Surface                         | Route                                                                   | Effective module                                                         |
+| ------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Dashboard                       | `/dashboard`                                                            | `dashboard` for every organization                                       |
+| POS register                    | `/pos`                                                                  | `restaurant-pos`                                                         |
+| KDS                             | `/kds`                                                                  | `restaurant-pos`                                                         |
+| Floor / orders / money          | `/restaurant/floor`, `/restaurant/orders`, `/restaurant/money`          | `restaurant-pos`                                                         |
+| Inventory                       | `/restaurant/inventory`                                                 | `restaurant-inventory`                                                   |
+| Purchasing                      | `/restaurant/purchasing`                                                | `restaurant-purchasing`                                                  |
+| SOP board and admin             | `/restaurant/sop`, `/restaurant/sop/admin`                              | `restaurant-sop` (admin adds an authorization check, not an entitlement) |
+| Customers & loyalty             | `/restaurant/loyalty`                                                   | `restaurant-loyalty`                                                     |
+| Insights                        | `/restaurant/insights`                                                  | `restaurant-insights`                                                    |
+| Catalog / menus                 | `/restaurant/catalog`, `/restaurant/menus`                              | `restaurant-menu`                                                        |
+| Staff / devices / notifications | `/restaurant/staff`, `/restaurant/devices`, `/restaurant/notifications` | `restaurant-core`                                                        |
+| Any other `/restaurant/*`       | —                                                                       | `restaurant-core` (the vertical catalog owns the `/restaurant` prefix)   |
 
-`moduleForPath(pathname, vertical)` dispatches only the Dashboard entry by vertical; callers that
-cannot supply a vertical keep the legacy Agency `dashboard` result.
+The dashboard is always available. Its cards and data sources depend on the licensed modules.
 
 tRPC procedure namespaces follow the same keys: `restaurantCustomers` and `restaurantLoyalty`
 both gate on the combined `restaurant-loyalty` product module (there is no `restaurant-customers`
 key in the catalog), and `restaurantInventory` / `restaurantPurchasing` gate on
 `restaurant-inventory` / `restaurant-purchasing`, not on POS. The `dashboard` procedure namespace
-stays an Agency module: a restaurant organization never licenses it, so agency dashboard data
-procedures fail closed for restaurant tenants.
+uses the shared baseline grant.
 
 ## Terminal entitlement boundary
 
@@ -70,8 +102,8 @@ request, disabling POS takes effect on a terminal's very next call, even mid-ses
 
 ## Package vertical metadata
 
-Every package records one organization vertical. Production bootstrap creates `agency-suite` as
-`AGENCY` and the three package definitions from `src/lib/vertical-catalog.ts` as `RESTAURANT`.
+Every package records one organization vertical. Production bootstrap creates Agency Suite and
+the specialist packages defined in the vertical catalog.
 Package assignment must match the organization vertical.
 
 Restaurant package rows, module links, and provisional D10 limits are catalog metadata only. They
@@ -91,7 +123,7 @@ Client visibility is not an authorization boundary.
 
 ## Seats
 
-Active seat usage counts tenant users in `ACTIVE`, `ON_LEAVE`, or `INVITED`. JIT and administrator member changes call `assertSeatAvailable`. Effective seat limit is the highest valid commercial/organization constraint, capped by the organization’s configured ceiling.
+Active seat usage counts tenant users in `ACTIVE`, `ON_LEAVE`, or `INVITED`. JIT and administrator member changes call `assertSeatAvailable`. The highest active allowance determines the effective seat limit.
 
 When the ceiling is reached:
 

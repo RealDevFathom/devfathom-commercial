@@ -29,6 +29,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MeetingTimeFields, useMeetingTimes } from '@/components/meetings/meeting-time-fields';
 import { Stat } from '@/components/ui/stat';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { formatDistanceToNow, format } from 'date-fns';
@@ -46,7 +47,7 @@ import {
 function NextMeetingBanner() {
   const utils = trpc.useUtils();
   const { data: meetings } = trpc.meetings.getUpcoming.useQuery();
-  const { data: teamMembers } = trpc.team.getAll.useQuery();
+  const { data: teamMembers } = trpc.meetings.memberOptions.useQuery();
   const meeting = meetings?.[0];
 
   const [isLive, setIsLive] = useState(false);
@@ -808,11 +809,15 @@ export function DashboardContent() {
     assistantAvailabilityMessage(state, session?.user.organizationId)
   );
   const utils = trpc.useUtils();
+  const { enabledModules } = useEntitlements();
+  const projectsEnabled = enabledModules.includes('projects');
   const stats = trpc.dashboard.getStats.useQuery();
   const activity = trpc.dashboard.getRecentActivity.useQuery();
-  const deadlines = trpc.dashboard.getUpcomingDeadlines.useQuery();
-  const projects = trpc.dashboard.getProjectCards.useQuery();
-  const myTasks = trpc.dashboard.getMyTasks.useQuery();
+  const deadlines = trpc.dashboard.getUpcomingDeadlines.useQuery(undefined, {
+    enabled: projectsEnabled,
+  });
+  const projects = trpc.dashboard.getProjectCards.useQuery(undefined, { enabled: projectsEnabled });
+  const myTasks = trpc.dashboard.getMyTasks.useQuery(undefined, { enabled: projectsEnabled });
   const prefs = trpc.dashboard.getPreferences.useQuery();
 
   const [showCustomize, setShowCustomize] = useState(false);
@@ -841,7 +846,8 @@ export function DashboardContent() {
 
   if (stats.isLoading) return <DashboardSkeleton />;
 
-  const isAdmin = stats.data?.isAdmin;
+  const finance = stats.data?.isAdmin && enabledModules.includes('finance');
+  const hr = enabledModules.includes('hr');
   const greeting = getGreeting();
   const firstName = session?.user?.name?.split(' ')[0] ?? 'there';
 
@@ -915,7 +921,7 @@ export function DashboardContent() {
           <CardContent className="p-4">
             <p className="mb-3 text-xs font-medium text-muted-foreground">Show widgets</p>
             <div className="flex flex-wrap gap-x-6 gap-y-2.5">
-              {DASHBOARD_WIDGETS.map((w) => (
+              {DASHBOARD_WIDGETS.filter((w) => projectsEnabled || w.key === 'activity').map((w) => (
                 <label
                   key={w.key}
                   className="flex cursor-pointer items-center gap-2 text-sm text-foreground"
@@ -935,18 +941,22 @@ export function DashboardContent() {
       )}
 
       {/* Next Meeting */}
-      <NextMeetingBanner />
+      {enabledModules.includes('meetings') && <NextMeetingBanner />}
 
       {/* KPI Cards */}
       <div
         className={cn(
-          'studio-kpi-grid grid grid-cols-1 gap-3 sm:gap-4',
-          isAdmin ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+          'studio-kpi-grid grid grid-cols-1 gap-3 sm:gap-4 empty:hidden',
+          finance && projectsEnabled
+            ? 'sm:grid-cols-2 lg:grid-cols-4'
+            : projectsEnabled && hr
+              ? 'sm:grid-cols-3'
+              : 'sm:grid-cols-2'
         )}
       >
         {/* No month-over-month or quarter deltas are computed by `dashboard.getStats`;
             these cards show the figure alone rather than a placeholder trend. */}
-        {isAdmin && (
+        {finance && (
           <KPICard
             title="Revenue This Month"
             value={moneyListLabel(stats.data?.revenue ?? [])}
@@ -954,20 +964,24 @@ export function DashboardContent() {
             icon={DollarSign}
           />
         )}
-        <KPICard
-          title="Active Projects"
-          value={String(stats.data?.activeProjects ?? 0)}
-          changeLabel="in progress"
-          icon={FolderKanban}
-        />
-        <KPICard
-          title="Tasks Completed"
-          value={String(stats.data?.completedTasksThisWeek ?? 0)}
-          changeLabel="this week"
-          icon={CheckCircle2}
-          trend="neutral"
-        />
-        {isAdmin ? (
+        {projectsEnabled && (
+          <>
+            <KPICard
+              title="Active Projects"
+              value={String(stats.data?.activeProjects ?? 0)}
+              changeLabel="in progress"
+              icon={FolderKanban}
+            />
+            <KPICard
+              title="Tasks Completed"
+              value={String(stats.data?.completedTasksThisWeek ?? 0)}
+              changeLabel="this week"
+              icon={CheckCircle2}
+              trend="neutral"
+            />
+          </>
+        )}
+        {finance ? (
           <KPICard
             title="Outstanding Invoices"
             value={String(stats.data?.outstandingInvoices ?? 0)}
@@ -985,22 +999,24 @@ export function DashboardContent() {
             }
           />
         ) : (
-          <KPICard
-            title="Pending Leaves"
-            value={String(stats.data?.pendingLeaves ?? 0)}
-            icon={Clock}
-          />
+          hr && (
+            <KPICard
+              title="Pending Leaves"
+              value={String(stats.data?.pendingLeaves ?? 0)}
+              icon={Clock}
+            />
+          )
         )}
       </div>
 
       {/* Revenue Chart — admin only */}
-      {isAdmin && <RevenueChart />}
+      {finance && <RevenueChart />}
 
       {/* My Tasks + Upcoming Deadlines */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5 empty:hidden">
         {/* My Tasks */}
-        {!isHidden('myTasks') && (
-          <Card className="lg:col-span-3 border-border/60">
+        {projectsEnabled && !isHidden('myTasks') && (
+          <Card className="lg:col-span-3 lg:only:col-span-full border-border/60">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
@@ -1056,8 +1072,8 @@ export function DashboardContent() {
         )}
 
         {/* Upcoming Deadlines */}
-        {!isHidden('deadlines') && (
-          <Card className="studio-panel lg:col-span-2 border-border/60">
+        {projectsEnabled && !isHidden('deadlines') && (
+          <Card className="studio-panel lg:col-span-2 lg:only:col-span-full border-border/60">
             <CardHeader className="pb-2">
               <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
                 <div className="studio-section-icon">
@@ -1100,10 +1116,10 @@ export function DashboardContent() {
       </div>
 
       {/* Activity + Active Projects */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5 empty:hidden">
         {/* Recent Activity */}
         {!isHidden('activity') && (
-          <Card className="studio-panel lg:col-span-2 border-border/60">
+          <Card className="studio-panel lg:col-span-2 lg:only:col-span-full border-border/60">
             <CardHeader className="pb-2">
               <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
                 <div className="studio-section-icon">
@@ -1148,8 +1164,8 @@ export function DashboardContent() {
         )}
 
         {/* Active Projects */}
-        {!isHidden('projects') && (
-          <div className="lg:col-span-3">
+        {projectsEnabled && !isHidden('projects') && (
+          <div className="lg:col-span-3 lg:only:col-span-full">
             <h2 className="mb-4 flex items-center gap-2 px-1 font-display text-[15px] font-semibold text-foreground">
               <div className="studio-section-icon">
                 <FolderKanban className="h-3.5 w-3.5 text-accent-brand" />

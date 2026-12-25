@@ -58,8 +58,14 @@ function fixture(scopes: string[], enabledModules: string[], userRole = 'ADMIN')
 }
 
 describe('API related-record projections', () => {
-  it('selects only client id and name for a projects-only member', async () => {
+  it('skips client details for a projects-only member', async () => {
     const db = fixture(['projects:read'], ['projects'], 'EMPLOYEE');
+    expect((await getProject(request, params)).status).toBe(200);
+    expect(db.project.findUnique.mock.calls[0][0].include.client).toBeUndefined();
+  });
+
+  it('includes client summaries when both grants and scopes are present', async () => {
+    const db = fixture(['projects:read', 'clients:read'], ['projects', 'clients']);
     expect((await getProject(request, params)).status).toBe(200);
     expect(db.project.findUnique.mock.calls[0][0].include.client).toEqual(summary);
   });
@@ -149,7 +155,7 @@ describe('API related-record projections', () => {
         organizationId: 'agency-1',
       });
       expect(db.organization.findUnique).toHaveBeenCalledWith({
-        where: { id: 'agency-1', vertical: 'AGENCY' },
+        where: { id: 'agency-1' },
         select: { legalName: true, displayName: true, invoiceAddress: true, taxId: true },
       });
       expect((await response.json()).data.issuer).toEqual({
@@ -158,7 +164,7 @@ describe('API related-record projections', () => {
         taxId: 'TIN-123',
       });
       expect(db.invoice.findUnique.mock.calls[0][0].include.client).toEqual(
-        full ? { include: { contacts: true } } : summary
+        full ? { include: { contacts: true } } : undefined
       );
     }
   );
@@ -179,7 +185,7 @@ describe('API related-record projections', () => {
     });
   });
 
-  it('does not expose an issuer outside an agency', async () => {
+  it('returns a null issuer when the workspace is unavailable', async () => {
     const db = fixture(['finance:read'], ['finance']);
     db.organization.findUnique.mockResolvedValueOnce(null);
     const response = await getInvoice(request, params);
@@ -260,8 +266,8 @@ it.runIf(runtimeUrl && runtimeUrl === process.env.DATABASE_URL)(
         db,
         organizationId,
         userRole: 'ADMIN',
-        scopes: ['finance:write'],
-        entitlements: { enabledModules: ['finance'] },
+        scopes: ['finance:write', 'clients:read'],
+        entitlements: { enabledModules: ['finance', 'clients'] },
       });
       const create = () =>
         createInvoice(
@@ -292,6 +298,16 @@ it.runIf(runtimeUrl && runtimeUrl === process.env.DATABASE_URL)(
         currency: 'PKR',
         issuer: { name: 'Northwind LLC', address: '42 Market Street', taxId: 'TIN-123' },
       });
+
+      // The archived recipient remains printable without CRM access. Live
+      // links, IDs, and contacts must disappear on revocation.
+      current.scopes = ['finance:write'];
+      const archived = (await (await getInvoice(request, args)).json()).data;
+      expect(archived.billingName).toBe('Fixture client');
+      expect(archived).not.toHaveProperty('client');
+      expect(archived).not.toHaveProperty('clientId');
+      expect((await create()).status).toBe(403);
+      current.scopes = ['finance:write', 'clients:read'];
 
       // Keep the row visible to the DB so the token predicates are tested independently of RLS.
       current.organizationId = `other_${randomUUID()}`;

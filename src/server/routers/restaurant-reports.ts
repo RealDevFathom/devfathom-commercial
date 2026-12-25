@@ -60,7 +60,7 @@ async function allowed(ctx: TRPCContext, action: Action) {
     }))
   );
 }
-async function availableBranches(ctx: TRPCContext) {
+export async function availableReportBranches(ctx: TRPCContext) {
   const canAllBranches = await allowed(ctx, 'restaurant:configure');
   if (canAllBranches)
     return {
@@ -98,7 +98,7 @@ async function availableBranches(ctx: TRPCContext) {
   };
 }
 async function resolvedBranchIds(ctx: TRPCContext, branchId?: string) {
-  const available = await availableBranches(ctx);
+  const available = await availableReportBranches(ctx);
   if (!branchId && !available.canAllBranches)
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -159,7 +159,7 @@ export const restaurantReportsRouter = router({
   branches: protectedProcedure.query(async ({ ctx }) => {
     if (!(await allowed(ctx, 'reports:operational')) && !(await allowed(ctx, 'reports:financial')))
       throw new TRPCError({ code: 'FORBIDDEN' });
-    return availableBranches(ctx);
+    return availableReportBranches(ctx);
   }),
   overview: operational.input(range).query(({ ctx, input }) => {
     requireModule(ctx, 'restaurant-pos');

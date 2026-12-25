@@ -55,7 +55,11 @@ import {
   roleTemplatesForVertical,
   VERTICALS,
 } from '@/lib/vertical-catalog';
-import { moduleDefinitionForKey, verticalForModuleKey } from '@/lib/module-catalog';
+import {
+  isModuleCompatibleWithVertical,
+  isVerticalBaselineModule,
+  moduleDefinitionForKey,
+} from '@/lib/module-catalog';
 import {
   assertStoredBranchMayOperate,
   isLegacyPlaceholderProfile,
@@ -731,49 +735,31 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
   }
 }
 
-async function syncContractEntitlements(
+// Live contracts are already read by resolveOrganizationEntitlements. Copying
+// them into overrides would disable the rest of the package, overwrite explicit
+// denials and grant future-dated contracts before their start date.
+async function validateContractModules(
   db: PrismaClient,
-  actor: PlatformIdentity,
-  input: {
-    organizationId: string;
-    number: string;
-    status: string;
-    endDate: Date;
-    graceUntil: Date | null;
-    moduleIds: string[];
-  }
+  organizationId: string,
+  moduleIds: string[]
 ) {
-  if (!['ACTIVE', 'GRACE', 'RENEWAL_DUE'].includes(input.status)) return;
-  const catalogModules = await db.platformModule.findMany({
-    where: { active: true },
-    select: { id: true },
-  });
-  const included = new Set(input.moduleIds);
-  const expiresAt = input.graceUntil ?? input.endDate;
-  for (const catalogModule of catalogModules) {
-    const enabled = included.has(catalogModule.id);
-    await db.organizationModule.upsert({
-      where: {
-        organizationId_moduleId: {
-          organizationId: input.organizationId,
-          moduleId: catalogModule.id,
-        },
-      },
-      update: {
-        status: enabled ? 'ENABLED' : 'DISABLED',
-        expiresAt: enabled ? expiresAt : null,
-        reason: `Contract ${input.number}`,
-        changedById: actor.id,
-      },
-      create: {
-        organizationId: input.organizationId,
-        moduleId: catalogModule.id,
-        status: enabled ? 'ENABLED' : 'DISABLED',
-        expiresAt: enabled ? expiresAt : null,
-        reason: `Contract ${input.number}`,
-        changedById: actor.id,
-      },
-    });
+  if (!moduleIds.length) return;
+  const [organization, modules] = await Promise.all([
+    db.organization.findUnique({ where: { id: organizationId }, select: { vertical: true } }),
+    db.platformModule.findMany({
+      where: { id: { in: moduleIds }, active: true },
+      select: { key: true, vertical: true },
+    }),
+  ]);
+  if (
+    !organization ||
+    modules.length !== moduleIds.length ||
+    modules.some((module) => !isModuleCompatibleWithVertical(module, organization.vertical))
+  ) {
+    throw new PlatformSecurityError(
+      'Select active modules compatible with this organization.',
+      400
+    );
   }
 }
 
@@ -2613,9 +2599,7 @@ async function runCommand(
           reason: z.string().trim().min(5).max(500),
         })
         .parse(payload);
-      // §6 — enablement guard: a module may only be attached to an organization
-      // whose vertical owns it. The key → vertical mapping is delegated to the
-      // catalog (verticalForModuleKey), so no vertical is branched on inline.
+      // Shared modules are optional in every vertical. Specialist modules retain their owner.
       const [targetOrg, targetModule] = await Promise.all([
         db.organization.findUnique({
           where: { id: input.organizationId },
@@ -2628,8 +2612,7 @@ async function runCommand(
       ]);
       if (!targetOrg) throw new PlatformSecurityError('Organization not found.', 400);
       if (!targetModule) throw new PlatformSecurityError('Module not found.', 400);
-      const targetVertical = targetModule.vertical ?? verticalForModuleKey(targetModule.key);
-      if (targetVertical && targetVertical !== targetOrg.vertical) {
+      if (!isModuleCompatibleWithVertical(targetModule, targetOrg.vertical)) {
         throw new PlatformSecurityError(
           `The ${targetModule.key} module does not belong to the ${targetOrg.vertical} vertical.`,
           400
@@ -2637,7 +2620,8 @@ async function runCommand(
       }
       const mandatoryKeys = [
         ...mandatoryModulesForVertical(targetOrg.vertical).map((module) => module.key),
-        ...(targetModule.band === 'BASELINE' ||
+        ...(isVerticalBaselineModule(targetOrg.vertical, targetModule.key) ||
+        targetModule.band === 'BASELINE' ||
         moduleDefinitionForKey(targetModule.key)?.band === 'BASELINE'
           ? [targetModule.key]
           : []),
@@ -3868,6 +3852,7 @@ async function runCommand(
         })
         .parse(payload);
       const { moduleIds, ...contract } = input;
+      await validateContractModules(db, input.organizationId, moduleIds);
       const saved = await db.platformContract.create({
         data: {
           ...contract,
@@ -3875,11 +3860,6 @@ async function runCommand(
           signedAt: input.status === 'ACTIVE' ? new Date() : null,
           modules: { create: moduleIds.map((moduleId) => ({ moduleId })) },
         },
-      });
-      await syncContractEntitlements(db, actor, {
-        ...input,
-        graceUntil: input.graceUntil ?? null,
-        moduleIds,
       });
       return {
         targetType: 'PlatformContract',
@@ -3902,6 +3882,13 @@ async function runCommand(
         include: { modules: { select: { moduleId: true } } },
       });
       if (!before) throw new PlatformSecurityError('Contract not found.', 400);
+      if (['ACTIVE', 'GRACE', 'RENEWAL_DUE'].includes(input.status)) {
+        await validateContractModules(
+          db,
+          before.organizationId,
+          before.modules.map((link) => link.moduleId)
+        );
+      }
       const saved = await db.platformContract.update({
         where: { id: input.id },
         data: {
@@ -3911,14 +3898,6 @@ async function runCommand(
             .filter(Boolean)
             .join('\n'),
         },
-      });
-      await syncContractEntitlements(db, actor, {
-        organizationId: before.organizationId,
-        number: before.number,
-        status: input.status,
-        endDate: before.endDate,
-        graceUntil: before.graceUntil,
-        moduleIds: before.modules.map((module) => module.moduleId),
       });
       if (['EXPIRED', 'TERMINATED'].includes(input.status)) {
         await db.organizationModule.updateMany({
@@ -4154,6 +4133,16 @@ async function runCommand(
         })
         .parse(payload);
       const { id: moduleId, ...data } = input;
+      const definition = moduleDefinitionForKey(data.key);
+      if (
+        definition &&
+        (definition.band !== data.band || definition.vertical !== (data.vertical ?? null))
+      ) {
+        throw new PlatformSecurityError(
+          'The built-in module classification is fixed by the catalog.',
+          400
+        );
+      }
       const saved = moduleId
         ? await db.platformModule.update({ where: { id: moduleId }, data })
         : await db.platformModule.create({ data });
@@ -4378,7 +4367,7 @@ async function runCommand(
       if (targetModule.band === 'BASELINE') {
         throw new PlatformSecurityError('Baseline modules are not sellable package entries.', 400);
       }
-      if (targetModule.vertical && targetModule.vertical !== targetPackage.vertical) {
+      if (!isModuleCompatibleWithVertical(targetModule, targetPackage.vertical)) {
         throw new PlatformSecurityError(
           `The ${targetModule.key} module does not belong to the ${targetPackage.vertical} vertical.`,
           400

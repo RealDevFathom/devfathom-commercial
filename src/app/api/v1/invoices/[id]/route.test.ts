@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/api-auth', () => ({
+  canIncludeAdminResource: () => true,
   withApiAuth: (_scope: string, handler: unknown) => handler,
 }));
 vi.mock('@/server/activity', () => ({ logActivity: mocks.logActivity }));

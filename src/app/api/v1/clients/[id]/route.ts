@@ -19,7 +19,14 @@ export const GET = withApiAuth(
         ...(includeProjects
           ? { projects: { select: { id: true, name: true, status: true } } }
           : {}),
-        ...(includeFinance ? { invoices: { orderBy: { createdAt: 'desc' as const } } } : {}),
+        ...(includeFinance
+          ? {
+              invoices: {
+                ...(!includeProjects && { omit: { projectId: true } }),
+                orderBy: { createdAt: 'desc' as const },
+              },
+            }
+          : {}),
       },
     });
     if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });

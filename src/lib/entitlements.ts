@@ -3,6 +3,7 @@ import 'server-only';
 import { HOTEL_USERS_LIMIT, resolveEntitlementLimit } from '@/lib/entitlement-limits';
 import type { Prisma } from '@/generated/prisma/client';
 import {
+  isModuleCompatibleWithVertical,
   isVerticalBaselineModule,
   moduleDefinitionForKey,
   verticalBaselineModules,
@@ -115,7 +116,7 @@ async function resolveFromTenantState(
       platformDb.platformModule.findMany({
         where: { active: true },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-        select: { id: true, key: true, name: true, band: true },
+        select: { id: true, key: true, name: true, band: true, vertical: true },
       }),
       organization?.packageId
         ? platformDb.platformPackage.findUnique({
@@ -158,6 +159,7 @@ async function resolveFromTenantState(
 
   const states = new Map<string, ModuleState>();
   for (const catalogModule of catalog) {
+    if (!isModuleCompatibleWithVertical(catalogModule, organization.vertical)) continue;
     // DEV-913: a vertical's core shared modules (such as audit logs) are
     // baseline for that vertical, so no package, contract or override drops them.
     const baseline =

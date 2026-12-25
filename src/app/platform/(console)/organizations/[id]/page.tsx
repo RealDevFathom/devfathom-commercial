@@ -35,7 +35,7 @@ const approvalTimeFormat = new Intl.DateTimeFormat('en', {
 function formatDateTime(value: Date): string {
   return `${approvalTimeFormat.format(value)} UTC`;
 }
-import { verticalForModuleKey } from '@/lib/module-catalog';
+import { isModuleCompatibleWithVertical, verticalBaselineModules } from '@/lib/module-catalog';
 import { resolveEntitlementLimit, SOP_TEMPLATES_LIMIT } from '@/lib/entitlement-limits';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
@@ -260,11 +260,11 @@ export default async function OrganizationDetailPage({
 
   // §6 — the enablement guard rejects any module whose owning vertical differs
   // from the organization's, so only grantable modules are listed.
-  const catalogModules = data.modules.filter((module) => {
-    const moduleVertical = verticalForModuleKey(module.key);
-    return !moduleVertical || moduleVertical === vertical;
-  });
+  const catalogModules = data.modules.filter((module) =>
+    isModuleCompatibleWithVertical(module, vertical)
+  );
   const mandatoryKeys = new Set([
+    ...verticalBaselineModules(vertical),
     ...mandatoryModulesForVertical(vertical).map((module) => module.key),
     ...data.modules.filter((module) => module.band === 'BASELINE').map((module) => module.key),
   ]);

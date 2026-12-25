@@ -330,6 +330,7 @@ function statusLabel(status: string): string {
 
 const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMember }) {
   const utils = trpc.useUtils();
+  const projects = useEntitlements().enabledModules.includes('projects');
   const prefetch = () => utils.team.getById.prefetch({ id: member.id });
 
   return (
@@ -383,16 +384,18 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
           </div>
 
           <div className="flex items-center justify-between mt-4 pt-3 border-t border-border/60 text-xs text-muted-foreground">
-            <div className="flex items-center gap-3">
-              <span className="flex items-center gap-1">
-                <FolderKanban className="h-3 w-3" />
-                {member._count.projectMembers}
-              </span>
-              <span className="flex items-center gap-1">
-                <CheckSquare className="h-3 w-3" />
-                {member._count.assignedTasks}
-              </span>
-            </div>
+            {projects && (
+              <div className="flex items-center gap-3">
+                <span className="flex items-center gap-1">
+                  <FolderKanban className="h-3 w-3" />
+                  {member._count.projectMembers}
+                </span>
+                <span className="flex items-center gap-1">
+                  <CheckSquare className="h-3 w-3" />
+                  {member._count.assignedTasks}
+                </span>
+              </div>
+            )}
             {member.lastActiveAt && (
               <span>{formatDistanceToNow(new Date(member.lastActiveAt), { addSuffix: true })}</span>
             )}

@@ -19,6 +19,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
@@ -133,6 +134,8 @@ const ClientCard = memo(function ClientCard({
   isAdmin: boolean;
 }) {
   const utils = trpc.useUtils();
+  const { enabledModules } = useEntitlements();
+  const finance = isAdmin && enabledModules.includes('finance');
   const prefetch = () => utils.clients.getById.prefetch({ id: client.id });
   const config = statusConfig[client.status] || statusConfig.ACTIVE;
   const primaryContact = client.contacts[0];
@@ -183,17 +186,19 @@ const ClientCard = memo(function ClientCard({
           {/* Stats footer */}
           <div className="flex items-center justify-between pt-3 border-t border-border/60">
             <div className="flex items-center gap-4 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1">
-                <FolderKanban className="h-3 w-3" />
-                {client._count.projects}
-              </span>
-              {isAdmin && (
+              {enabledModules.includes('projects') && (
+                <span className="flex items-center gap-1">
+                  <FolderKanban className="h-3 w-3" />
+                  {client._count.projects}
+                </span>
+              )}
+              {finance && (
                 <span className="flex items-center gap-1">
                   <FileText className="h-3 w-3" />
                   {client._count.invoices}
                 </span>
               )}
-              {isAdmin && client.totalRevenue.some(({ amount }) => amount > 0) && (
+              {finance && client.totalRevenue.some(({ amount }) => amount > 0) && (
                 <span className="font-semibold text-emerald-500">
                   {moneyListLabel(client.totalRevenue)}
                 </span>
