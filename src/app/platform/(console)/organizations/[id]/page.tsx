@@ -263,10 +263,13 @@ export default async function OrganizationDetailPage({
   const catalogModules = data.modules.filter((module) =>
     isModuleCompatibleWithVertical(module, vertical)
   );
-  const mandatoryKeys = new Set([
+  const baselineKeys = new Set([
     ...verticalBaselineModules(vertical),
+    ...catalogModules.filter((module) => module.band === 'BASELINE').map((module) => module.key),
+  ]);
+  const mandatoryKeys = new Set([
+    ...baselineKeys,
     ...mandatoryModulesForVertical(vertical).map((module) => module.key),
-    ...data.modules.filter((module) => module.band === 'BASELINE').map((module) => module.key),
   ]);
 
   const packageModuleIds = new Set(
@@ -282,12 +285,13 @@ export default async function OrganizationDetailPage({
 
   /**
    * The same precedence `resolveOrganizationEntitlements` applies at runtime:
-   * package defaults are the baseline, a live contract can add a module, and an
-   * organization override is final — including an explicit disable and its
+   * baseline modules are always enabled. For other modules a package or contract
+   * can grant access. Organization overrides take precedence, including the
    * start/expiry window. Reported so an operator acts on the effective state
    * rather than on the override row alone.
    */
-  function effectiveEntitlement(moduleId: string) {
+  function effectiveEntitlement(moduleId: string, key: string) {
+    if (baselineKeys.has(key)) return { source: 'BASELINE' as const, enabled: true };
     const override = assigned.get(moduleId);
     if (override) {
       const inWindow =
@@ -1003,14 +1007,14 @@ export default async function OrganizationDetailPage({
               </p>
               <h2 className="mt-1 font-display text-xl font-semibold">Modules</h2>
               <p className="mt-1 text-xs text-text-muted">
-                Only {verticalDefinition.label} modules are listed. Each row shows where the
-                effective entitlement comes from: a package default, a live contract, an
-                organization override, or nothing at all.
+                These modules are available to {verticalDefinition.label} workspaces. Each row shows
+                whether access is built in, granted by a package or contract, or set for this
+                organization.
               </p>
             </div>
             <div className="divide-y divide-border-subtle">
               {catalogModules.map((module) => {
-                const entitlement = effectiveEntitlement(module.id);
+                const entitlement = effectiveEntitlement(module.id, module.key);
                 const isMandatory = mandatoryKeys.has(module.key);
                 // An inherited-enabled module needs no "Enable": writing an ENABLED
                 // override would duplicate the package/contract grant and then mask

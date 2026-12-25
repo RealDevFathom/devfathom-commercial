@@ -452,6 +452,30 @@ describe('OrganizationDetailPage effective entitlement source', () => {
     expect(row.getByRole('button', { name: 'Enable' })).toBeInTheDocument();
   });
 
+  it.each(['UNIVERSITY', 'PHARMACY'])(
+    'shows audit as always active in %s even with a stale disabled override',
+    async (vertical) => {
+      mocks.moduleFindMany.mockResolvedValue([
+        ...CATALOG,
+        {
+          id: 'mod_audit',
+          key: 'audit',
+          name: 'Audit records',
+          category: 'Security',
+          band: 'PLATFORM',
+        },
+      ]);
+      await renderDetail({
+        org: organization({ vertical, modules: [override('mod_audit', 'DISABLED')] }),
+      });
+      const row = moduleRow('Audit records');
+      expect(row.getByText(/Source: BASELINE/)).toBeInTheDocument();
+      expect(row.getByText('ACTIVE')).toBeInTheDocument();
+      expect(row.getByText('Always enabled')).toBeInTheDocument();
+      expect(row.queryByRole('button')).toBeNull();
+    }
+  );
+
   it('never offers to disable or reset the vertical mandatory module', async () => {
     await renderDetail({
       org: organization({

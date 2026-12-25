@@ -686,9 +686,10 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
       ).status;
     const storedDeadline = async () =>
       (
-        await client.query('SELECT "expiresAt" FROM organization_scim_tokens WHERE id = $1', [
-          old.id,
-        ])
+        await client.query(
+          `SELECT "expiresAt" AT TIME ZONE 'UTC' AS "expiresAt" FROM organization_scim_tokens WHERE id = $1`,
+          [old.id]
+        )
       ).rows[0].expiresAt;
 
     await expectRefusedAndAudited('organizationAdmin.scheduleScimRetirement', () =>

@@ -477,7 +477,7 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
             compatible && entry.key !== 'projects'
           );
           expect(after.enabledModules.includes(entry.key), entry.key).toBe(
-            vertical === 'PHARMACY' && entry.key === 'audit'
+            (vertical === 'PHARMACY' || vertical === 'UNIVERSITY') && entry.key === 'audit'
           );
         }
       } finally {
