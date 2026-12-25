@@ -307,6 +307,10 @@ describe('RefundPanel', () => {
       await screen.findByRole('option', { hidden: true, name: /R-0042/ });
 
       expect(screen.getByRole('alert')).toHaveTextContent('Demo access expired');
+      expect(screen.getByRole('link', { name: 'Reopen demo' })).toHaveAttribute(
+        'href',
+        '/demo/restaurants'
+      );
       expect(
         selectFieldControl(
           screen.getByLabelText('Demo approving manager', {

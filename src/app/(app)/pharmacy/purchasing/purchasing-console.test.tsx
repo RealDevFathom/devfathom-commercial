@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('server-only', () => ({}));
+vi.mock('@/lib/trpc', () => ({ trpc: { useUtils: () => ({ client: {} }) } }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
 vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.hasModule }));
@@ -1853,5 +1854,49 @@ describe('receipt line expiry (QA-3)', () => {
       'expires at the end of December 2027 (month printed)'
     );
     view.unmount();
+  });
+});
+
+describe('bounded purchasing forms', () => {
+  it.each([
+    ['orders', OrdersPage],
+    ['receiving', ReceivingPage],
+  ] as const)('reuses the verified page context and requests a preview for %s', async (_, Page) => {
+    const caller = callerStub();
+    mocks.createCaller.mockReturnValue(caller);
+    await Page({ searchParams: params() });
+    expect(caller.workspace).toHaveBeenCalledExactlyOnceWith({ medicinePreview: true });
+    expect(mocks.createTRPCContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves an off-page GS1 medicine before rendering a direct receipt', async () => {
+    const read = vi.fn().mockResolvedValue({ medicines: workspace.medicines, hasMore: false });
+    const initial = { ...workspace.medicines[0], id: 'other', packs: [] };
+    const caller = callerStub({
+      workspace: vi
+        .fn()
+        .mockResolvedValue({ ...workspace, medicines: [initial], hasMoreMedicines: true }),
+      medicineOptions: read,
+      resolveScan: vi.fn().mockResolvedValue({
+        kind: 'gs1',
+        medicineId: 'med-1',
+        packLevelId: 'pack-1',
+        label: 'Amoxicillin 500mg',
+        gtin: '08961234567894',
+        batch: 'ABCD1234',
+        expiryDate: '2027-12-31',
+        rawExpiry: '271231',
+        serial: 'A3F09C1E77B2',
+        warnings: [],
+      }),
+    });
+    mocks.createCaller.mockReturnValue(caller);
+    render(
+      await ReceivingPage({
+        searchParams: params({ scan: ']d201089612345678941727123110ABCD1234|21A3F09C1E77B2' }),
+      })
+    );
+    expect(read).toHaveBeenCalledExactlyOnceWith({ ids: ['med-1'] });
+    expect(document.querySelector('[name="directPack-0"]')).toHaveValue('med-1|pack-1|10');
   });
 });

@@ -1,6 +1,8 @@
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
+import { MedicinePackField } from '../_components/medicine-pack-field';
+import { packOptions } from '../_lib/medicine-pack-options';
 import { ProgressiveLines } from '../_components/progressive-lines';
 import { BranchPicker, resolveBranch } from '../_components/branch-scope';
 import { LostDemandAdvicePanel, type LostDemandPanelState } from './lost-demand-advice';
@@ -20,7 +22,6 @@ import { isSoloPharmacyOwner } from '@/lib/pharmacy/solo-owner';
 import { approvalPolicyLabel } from '@/lib/pharmacy/purchase-approval';
 import type { QuoteComparisonRow } from '@/lib/pharmacy/purchasing';
 import type {
-  MedicineOption,
   PurchaseOrderDetail,
   PurchasingWorkspace,
   RequisitionDetail,
@@ -129,7 +130,7 @@ export default async function PharmacyOrdersPage({
     actorId: sessionUser.id,
     actorOrganizationId: sessionUser.organizationId,
   });
-  const caller = await purchasingCaller();
+  const caller = await purchasingCaller(ctx);
   if (!caller) {
     return (
       <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={moduleEnabled} />
@@ -149,7 +150,7 @@ export default async function PharmacyOrdersPage({
   let loadError = false;
   try {
     [workspace, requisitions, orders] = await Promise.all([
-      caller.workspace(),
+      caller.workspace({ medicinePreview: true }),
       caller.requisitions(),
       caller.purchaseOrders(),
     ]);
@@ -502,7 +503,13 @@ export default async function PharmacyOrdersPage({
   }
 
   const orderable = workspace.suppliers.filter((supplier) => supplier.eligibility.orderable);
-  const medicinesWithPacks = workspace.medicines.filter((medicine) => medicine.packs.length > 0);
+  const picker = {
+    options: packOptions(workspace.medicines),
+    hasMoreMedicines: workspace.hasMoreMedicines,
+    initialCount: workspace.medicines.length,
+  };
+  // A preview with no effective packs may still have orderable products on later pages.
+  const noPacks = !picker.hasMoreMedicines && picker.options.length === 0;
   // DEV-753: supplier checks are off. A summary without `compliance` reads as checked.
   // Off when a listed supplier says so; with no supplier listed yet, ask the stored setting
   // (read fail-closed: anything but a positive OFF reads as checks on).
@@ -622,7 +629,7 @@ export default async function PharmacyOrdersPage({
           )}
 
           <SectionCard eyebrow="Requisitions" title="Draft a requisition" titleLevel={2}>
-            {medicinesWithPacks.length === 0 ? (
+            {noPacks ? (
               <EmptyState
                 title="No medicine has a pack conversion yet"
                 detail="A requisition is stated in packs, so every line needs a medicine with an effective pack level. Add one before drafting demand."
@@ -652,9 +659,7 @@ export default async function PharmacyOrdersPage({
                 <fieldset className="space-y-3">
                   <legend className="text-sm font-medium text-text-body">Lines</legend>
                   <ProgressiveLines
-                    lines={LINE_SLOTS.map((slot) =>
-                      requisitionLineSlot(slot, medicinesWithPacks, notice)
-                    )}
+                    lines={LINE_SLOTS.map((slot) => requisitionLineSlot(slot, picker, notice))}
                   />
                 </fieldset>
                 <TextAreaField label="Note" name="note" notice={notice} />
@@ -756,7 +761,7 @@ export default async function PharmacyOrdersPage({
                   },
                 ]}
               />
-            ) : medicinesWithPacks.length === 0 ? (
+            ) : noPacks ? (
               <EmptyState
                 title="No medicine has a pack conversion yet"
                 detail="An order line is priced per pack, so it needs a medicine with an effective pack level."
@@ -803,9 +808,7 @@ export default async function PharmacyOrdersPage({
                 <fieldset className="space-y-3">
                   <legend className="text-sm font-medium text-text-body">Lines</legend>
                   <ProgressiveLines
-                    lines={LINE_SLOTS.map((slot) =>
-                      orderLineSlot(slot, medicinesWithPacks, notice)
-                    )}
+                    lines={LINE_SLOTS.map((slot) => orderLineSlot(slot, picker, notice))}
                   />
                 </fieldset>
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -1442,30 +1445,20 @@ function OrderDetailPanel({
 // Line slots
 // ---------------------------------------------------------------------------
 
-/**
- * A medicine and a pack in one control. The pack option carries the derived
- * conversion in its own value, so `canonicalUnitsPerPack` is never typed and
- * never has to be looked up a second time on the server (UX rule 1).
- */
-function packOptions(medicines: MedicineOption[]) {
-  return medicines.flatMap((medicine) =>
-    medicine.packs.map((pack) => ({
-      value: `${medicine.id}|${pack.packLevelId}|${pack.canonicalUnitsPerPack}`,
-      label: `${medicine.productName} — ${pack.level} (${pack.conversionLabel})`,
-    }))
-  );
-}
+type PackPicker = {
+  options: ReturnType<typeof packOptions>;
+  hasMoreMedicines?: boolean;
+  initialCount: number;
+};
 
-function requisitionLineSlot(slot: number, medicines: MedicineOption[], notice: Notice | null) {
+function requisitionLineSlot(slot: number, picker: PackPicker, notice: Notice | null) {
   return {
     selector: (
-      <SelectField
-        emptyHint="No medicine has an effective pack level."
+      <MedicinePackField
+        {...picker}
         label={`Line ${slot + 1} — medicine and pack`}
         name={`medicineId-${slot}`}
         notice={notice}
-        options={packOptions(medicines)}
-        placeholder="Skip this line"
       />
     ),
     fields: (
@@ -1483,17 +1476,15 @@ function requisitionLineSlot(slot: number, medicines: MedicineOption[], notice: 
   };
 }
 
-function orderLineSlot(slot: number, medicines: MedicineOption[], notice: Notice | null) {
+function orderLineSlot(slot: number, picker: PackPicker, notice: Notice | null) {
   return {
     selector: (
-      <SelectField
+      <MedicinePackField
+        {...picker}
         className="lg:col-span-2"
-        emptyHint="No medicine has an effective pack level."
         label={`Line ${slot + 1} — medicine and pack`}
         name={`orderMedicineId-${slot}`}
         notice={notice}
-        options={packOptions(medicines)}
-        placeholder="Skip this line"
       />
     ),
     fields: (

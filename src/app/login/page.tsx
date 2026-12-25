@@ -9,6 +9,7 @@ import { headers } from 'next/headers';
 import { resolveOrganizationByHost, TENANT_HOST_HEADER } from '@/lib/tenancy/host';
 import { isSharedHost } from '@/lib/tenancy/host-routing';
 import { safeCallbackUrl } from '@/lib/auth/callback-url';
+import { isDemoVertical } from '@/lib/demo/public-demos';
 import { LOGIN_ERROR_PARAM, loginErrorKey } from './login-errors';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { resolveOrganizationEntitlements } from '@/lib/entitlements';
@@ -67,6 +68,12 @@ export default async function LoginPage(props: LoginPageProps) {
   const organization = shared ? null : await resolveOrganizationByHost(host);
   if (!shared && !organization) notFound();
   const vertical = loginVertical(searchParams.vertical, host, organization?.vertical);
+  const demo =
+    vertical === 'default' &&
+    typeof searchParams.vertical === 'string' &&
+    isDemoVertical(searchParams.vertical)
+      ? searchParams.vertical
+      : vertical;
   const copy = verticalCopy[vertical];
   const identity = organization
     ? await withTenantDb(organization.id, async (db) => {
@@ -147,12 +154,17 @@ export default async function LoginPage(props: LoginPageProps) {
       )}
       <div className="mt-8 border-t border-border-subtle pt-6 text-sm">
         <p className="text-text-muted">{copy.opening}</p>
-        <a
-          className="studio-auth-link mt-2 inline-block"
-          href={`/login/register${vertical === 'default' ? '' : `?vertical=${vertical}`}`}
-        >
-          {copy.setup} →
-        </a>
+        <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-3">
+          <a
+            className="studio-auth-link"
+            href={`/login/register${vertical === 'default' ? '' : `?vertical=${vertical}`}`}
+          >
+            {copy.setup} →
+          </a>
+          <a className="studio-auth-link" href={demo === 'default' ? '/demo' : `/demo/${demo}`}>
+            Try the demo →
+          </a>
+        </div>
       </div>
       <p className="mt-6 text-xs leading-6 text-muted-foreground">
         {vertical === 'pharmacy'

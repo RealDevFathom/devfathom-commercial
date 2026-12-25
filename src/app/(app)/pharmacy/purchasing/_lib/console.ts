@@ -78,8 +78,12 @@ export type PurchasingCaller = ReturnType<typeof pharmacyPurchasingRouter.create
  * the actor here rather than closing over the one the page rendered with; the
  * router's module gate and the tenant-scoped client then apply unchanged.
  */
-export async function purchasingCaller(): Promise<PurchasingCaller | null> {
-  const ctx = await tenantContext();
+export async function purchasingCaller(
+  pageContext?: NonNullable<Awaited<ReturnType<typeof tenantContext>>>
+): Promise<PurchasingCaller | null> {
+  // The initial read can reuse this request's verified context. Every form
+  // action calls without arguments and resolves its own actor at submission.
+  const ctx = pageContext ?? (await tenantContext());
   return ctx ? pharmacyPurchasingRouter.createCaller(ctx) : null;
 }
 

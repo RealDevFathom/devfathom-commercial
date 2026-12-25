@@ -121,6 +121,7 @@ const shared: Name[] = [
   'verifySupplierLicence',
   'setSupplierAuthorization',
   'suppliers',
+  'medicineOptions',
   'resolveScan',
   'officialPriceAlerts',
 ];
@@ -334,6 +335,12 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
       await fixture(options, async ({ caller, own, subject, organizationId, db, actorId }) => {
         expect((await caller.suppliers()).map((row) => row.id).sort()).toEqual(
           (options.foreign ? [own.supplierId] : [own.supplierId, subject.supplierId]).sort()
+        );
+        const matched = await caller.medicineOptions({ term: subject.medicineId.toUpperCase() });
+        const exact = await caller.medicineOptions({ ids: [subject.medicineId] });
+        expect(matched).toEqual(exact);
+        expect(exact.medicines.map((row) => row.id)).toEqual(
+          options.foreign ? [] : [subject.medicineId]
         );
         const scan = await caller.resolveScan({ term: subject.medicineId });
         expect(scan.kind).toBe(options.foreign ? 'unresolved' : 'medicine');

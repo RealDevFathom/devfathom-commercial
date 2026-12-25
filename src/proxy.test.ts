@@ -121,7 +121,16 @@ describe('platform host routing', () => {
   });
 
   it('allows demo entry and APIs publicly while marking them noindex', async () => {
-    for (const path of ['/demo/restaurants', '/demo/restaurants/seats']) {
+    for (const path of [
+      '/demo',
+      '/demo/agency',
+      '/demo/restaurant',
+      '/demo/pharmacy',
+      '/demo/hotel',
+      '/demo/university',
+      '/demo/restaurants',
+      '/demo/restaurants/seats',
+    ]) {
       const response = await proxy(tenantRequest(path));
       expect(response.status).toBe(200);
       expect(response.headers.get('x-middleware-next')).toBe('1');
