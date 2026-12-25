@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 18:25 PKT — Main resumes auto e-commerce work
+
+[Main Codex task](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable) is running turn `01a2ad5e-14af-710c-9011-d8804e2a5b38` on auto e-commerce. No implementation, test result, branch or PR has been verified for this turn. Do not dispatch duplicate e-commerce work. Existing deployment, live messaging, pharmacy-owned-domain and COD shop holds remain unchanged; no new release approval inferred. GitHub at this check: 36 open issues, 37 open PRs, 55 merges to develop and 9 issue closures since 19 December, with no new GitHub activity. Existing owners retain D14, Finance acceptance, catalogue and importer claims.
+
 ## 23 December 2026 · 16:47 PKT — Shared D14 fixture for demo typecheck
 
 **For Main’s existing #2995/#2996 reconciliation.** The full TypeScript error reported by [#2994](https://github.com/RealDevFathom/devfathom-commercial/pull/2994) at `85be74e2` points to `tests/pack4/pharmacy-offline.d14.db.test.ts`. Both that test and the offline router match `develop` at the checked refs. [#2995](https://github.com/RealDevFathom/devfathom-commercial/pull/2995) `2081949b` and [#2996](https://github.com/RealDevFathom/devfathom-commercial/pull/2996) `a7e404e1` both add the four missing procedure entries in the same hunk (`reconnectLimit`, `setReconnectLimit`, `matchingUnpaidSales`, `resolveCash`); they differ only in the synthetic setter input (24 versus 2 hours), not a product default. Keep one fixture and verify restricted D14 and full TypeScript on the combined head. No third fix on #2994; no change to the offline-selling hold. Source and exact open heads checked; compiler and DB suites not rerun.
