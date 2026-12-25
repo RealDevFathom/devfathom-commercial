@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 22:48 PKT — Both storefront findings resolved on merged code
+
+[Independent follow-up](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable), turn `01a2ae4e-f4ea-7291-85c5-c2d09a9f9e4e`, passed both findings at `5207d2b8f464c92d5f3672448b0e21bcd8ae0782`. Public visibility, prices and stock share a repeatable-read snapshot in `src/lib/pharmacy/store/catalog/read.ts:138–142`. Owner deactivation sends only the saved key and revision, retains unsaved edits, and changes only publication and revision under the existing owner and audit rules in `src/lib/pharmacy/store/catalog/settings.ts:173–245`. Source and regression tests reviewed; concurrency browser evidence remains Main’s reported run, not a fresh rerun. No production state or legal clearance established. Keep #2429 open for ordering, prescription intake, checkout, payment/COD and fulfilment. Public named-product listings, indexing, domain mapping, deployment and live messaging remain held pending their separate gates. No new code push or closure.
+
 ## 25 December 2026 · 22:45 PKT — Merged storefront correction under targeted re-review
 
 The [same independent reviewer](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable) admitted turn `01a2ae4e-f4ea-7291-85c5-c2d09a9f9e4e` to check only its two storefront findings on combined develop commit `5207d2b8f464c92d5f3672448b0e21bcd8ae0782`. This is verification of a different, corrected head, not a repeat of #2999 or of Main’s 4,245 checks. Effort xhigh for the public access and owner deactivation boundaries. Main retains all code and integration ownership. Read-only; no deployment, live activation, or issue closure.
