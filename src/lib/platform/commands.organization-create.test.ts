@@ -190,57 +190,81 @@ describe('crm.opportunity.convert eligibility', () => {
     expect(platformDb.organization.create).not.toHaveBeenCalled();
   });
 
-  it.each(['PROPOSAL', 'WON'])('loses a concurrent %s conversion claim before provisioning', async (stage) => {
-    mocks.opportunityFindUnique.mockResolvedValue({
-      id: 'opp_1', accountId: 'account_1', stage, convertedOrganizationId: null,
-    });
-    mocks.opportunityUpdateMany.mockResolvedValue({ count: 0 });
+  it.each(['PROPOSAL', 'WON'])(
+    'loses a concurrent %s conversion claim before provisioning',
+    async (stage) => {
+      mocks.opportunityFindUnique.mockResolvedValue({
+        id: 'opp_1',
+        accountId: 'account_1',
+        stage,
+        convertedOrganizationId: null,
+      });
+      mocks.opportunityUpdateMany.mockResolvedValue({ count: 0 });
 
-    const error = await executePlatformCommand(actor, 'crm.opportunity.convert',
-      { ...payload('admin@acme.com'), opportunityId: 'opp_1' }, request
-    ).catch((caught: unknown) => caught);
+      const error = await executePlatformCommand(
+        actor,
+        'crm.opportunity.convert',
+        { ...payload('admin@acme.com'), opportunityId: 'opp_1' },
+        request
+      ).catch((caught: unknown) => caught);
 
-    expect(error).toMatchObject({ status: 409 });
-    expect(mocks.opportunityUpdateMany).toHaveBeenCalledWith({
-      where: { id: 'opp_1', stage, convertedOrganizationId: null },
-      data: { stage: 'WON', wonAt: expect.any(Date) },
-    });
-    expect(mocks.accountForUpdate).not.toHaveBeenCalled();
-    expect(platformDb.organization.create).not.toHaveBeenCalled();
-  });
+      expect(error).toMatchObject({ status: 409 });
+      expect(mocks.opportunityUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'opp_1', stage, convertedOrganizationId: null },
+        data: { stage: 'WON', wonAt: expect.any(Date) },
+      });
+      expect(mocks.accountForUpdate).not.toHaveBeenCalled();
+      expect(platformDb.organization.create).not.toHaveBeenCalled();
+    }
+  );
 
-  it.each(['DISCOVERY', 'WON'])('rejects a %s opportunity when its account is already linked', async (stage) => {
-    mocks.opportunityFindUnique.mockResolvedValue({
-      id: 'opp_2', accountId: 'account_1', stage, convertedOrganizationId: null,
-    });
-    mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.accountForUpdate.mockResolvedValue([{ organizationId: 'org_existing' }]);
+  it.each(['DISCOVERY', 'WON'])(
+    'rejects a %s opportunity when its account is already linked',
+    async (stage) => {
+      mocks.opportunityFindUnique.mockResolvedValue({
+        id: 'opp_2',
+        accountId: 'account_1',
+        stage,
+        convertedOrganizationId: null,
+      });
+      mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
+      mocks.accountForUpdate.mockResolvedValue([{ organizationId: 'org_existing' }]);
 
-    const error = await executePlatformCommand(actor, 'crm.opportunity.convert',
-      { ...payload('admin@acme.com'), opportunityId: 'opp_2' }, request
-    ).catch((caught: unknown) => caught);
+      const error = await executePlatformCommand(
+        actor,
+        'crm.opportunity.convert',
+        { ...payload('admin@acme.com'), opportunityId: 'opp_2' },
+        request
+      ).catch((caught: unknown) => caught);
 
-    expect(mocks.accountForUpdate).toHaveBeenCalledOnce();
-    const accountLock = mocks.accountForUpdate.mock.calls[0]?.[0] as {
-      strings: string[];
-      values: unknown[];
-    };
-    expect(accountLock.values).toEqual(['account_1']);
-    expect(accountLock.strings.join('?')).toContain('FOR UPDATE');
-    expect(error).toMatchObject({
-      status: 409,
-      message: 'Account is already linked to an organization.',
-    });
-    expect(platformDb.organization.create).not.toHaveBeenCalled();
-  });
+      expect(mocks.accountForUpdate).toHaveBeenCalledOnce();
+      const accountLock = mocks.accountForUpdate.mock.calls[0]?.[0] as {
+        strings: string[];
+        values: unknown[];
+      };
+      expect(accountLock.values).toEqual(['account_1']);
+      expect(accountLock.strings.join('?')).toContain('FOR UPDATE');
+      expect(error).toMatchObject({
+        status: 409,
+        message: 'Account is already linked to an organization.',
+      });
+      expect(platformDb.organization.create).not.toHaveBeenCalled();
+    }
+  );
 
   it('applies the same replay guard to opportunity-linked organization onboarding', async () => {
     mocks.opportunityFindUnique.mockResolvedValue({
-      id: 'opp_1', accountId: 'account_1', stage: 'WON', convertedOrganizationId: 'org_existing',
+      id: 'opp_1',
+      accountId: 'account_1',
+      stage: 'WON',
+      convertedOrganizationId: 'org_existing',
     });
 
-    const error = await executePlatformCommand(actor, 'organization.create',
-      { ...payload('admin@acme.com'), opportunityId: 'opp_1' }, request
+    const error = await executePlatformCommand(
+      actor,
+      'organization.create',
+      { ...payload('admin@acme.com'), opportunityId: 'opp_1' },
+      request
     ).catch((caught: unknown) => caught);
 
     expect(error).toMatchObject({ status: 409 });
@@ -252,52 +276,58 @@ describe('crm.opportunity.convert eligibility', () => {
     ['crm.opportunity.convert', 'WON'],
     ['organization.create', 'NEGOTIATION'],
     ['organization.create', 'WON'],
-  ])('%s claims an unlinked %s opportunity and preserves its original stage in the event', async (command, stage) => {
-    mocks.opportunityFindUnique.mockResolvedValue({
-      id: 'opp_1', accountId: 'account_1', stage, convertedOrganizationId: null,
-    });
-    mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.accountForUpdate
-      .mockResolvedValueOnce([{ organizationId: null }])
-      .mockResolvedValueOnce([{ id: 'opp_1', convertedOrganizationId: null }]);
+  ])(
+    '%s claims an unlinked %s opportunity and preserves its original stage in the event',
+    async (command, stage) => {
+      mocks.opportunityFindUnique.mockResolvedValue({
+        id: 'opp_1',
+        accountId: 'account_1',
+        stage,
+        convertedOrganizationId: null,
+      });
+      mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
+      mocks.accountForUpdate
+        .mockResolvedValueOnce([{ organizationId: null }])
+        .mockResolvedValueOnce([{ id: 'opp_1', convertedOrganizationId: null }]);
 
-    await executePlatformCommand(
-      actor,
-      command,
-      { ...payload('admin@acme.com'), opportunityId: 'opp_1' },
-      request
-    );
+      await executePlatformCommand(
+        actor,
+        command,
+        { ...payload('admin@acme.com'), opportunityId: 'opp_1' },
+        request
+      );
 
-    expect(mocks.opportunityUpdateMany).toHaveBeenCalledWith({
-      where: { id: 'opp_1', stage, convertedOrganizationId: null },
-      data: { stage: 'WON', wonAt: expect.any(Date) },
-    });
-    expect(mocks.accountForUpdate).toHaveBeenCalledTimes(2);
-    const [accountQuery] = mocks.accountForUpdate.mock.calls[0];
-    expect(accountQuery.sql).toMatch(/FROM "platform_accounts"\s+WHERE "id" = \?\s+FOR UPDATE/);
-    expect(accountQuery.values).toEqual(['account_1']);
-    const [opportunityQuery, opportunityId] = mocks.accountForUpdate.mock.calls[1];
-    expect(Array.from(opportunityQuery).join('$1')).toMatch(
-      /SELECT id, "convertedOrganizationId"\s+FROM platform_opportunities\s+WHERE id = \$1\s+FOR UPDATE/
-    );
-    expect(opportunityId).toBe('opp_1');
-    expect(mocks.accountForUpdate).toHaveBeenCalledBefore(platformDb.organization.create);
-    expect(mocks.accountForUpdate.mock.invocationCallOrder[1]).toBeLessThan(
-      platformDb.organization.create.mock.invocationCallOrder[0]
-    );
-    expect(created.opportunityUpdate).toContainEqual({ convertedOrganizationId: 'org_new' });
-    expect(created.opportunityStageEvent).toContainEqual(
-      expect.objectContaining({
-        opportunityId: 'opp_1',
-        fromStage: stage,
-        toStage: 'WON',
-      })
-    );
-    expect(created.accountUpdate).toContainEqual({
-      organizationId: 'org_new',
-      status: 'CUSTOMER',
-    });
-  });
+      expect(mocks.opportunityUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'opp_1', stage, convertedOrganizationId: null },
+        data: { stage: 'WON', wonAt: expect.any(Date) },
+      });
+      expect(mocks.accountForUpdate).toHaveBeenCalledTimes(2);
+      const [accountQuery] = mocks.accountForUpdate.mock.calls[0];
+      expect(accountQuery.sql).toMatch(/FROM "platform_accounts"\s+WHERE "id" = \?\s+FOR UPDATE/);
+      expect(accountQuery.values).toEqual(['account_1']);
+      const [opportunityQuery, opportunityId] = mocks.accountForUpdate.mock.calls[1];
+      expect(Array.from(opportunityQuery).join('$1')).toMatch(
+        /SELECT id, "convertedOrganizationId"\s+FROM platform_opportunities\s+WHERE id = \$1\s+FOR UPDATE/
+      );
+      expect(opportunityId).toBe('opp_1');
+      expect(mocks.accountForUpdate).toHaveBeenCalledBefore(platformDb.organization.create);
+      expect(mocks.accountForUpdate.mock.invocationCallOrder[1]).toBeLessThan(
+        platformDb.organization.create.mock.invocationCallOrder[0]
+      );
+      expect(created.opportunityUpdate).toContainEqual({ convertedOrganizationId: 'org_new' });
+      expect(created.opportunityStageEvent).toContainEqual(
+        expect.objectContaining({
+          opportunityId: 'opp_1',
+          fromStage: stage,
+          toStage: 'WON',
+        })
+      );
+      expect(created.accountUpdate).toContainEqual({
+        organizationId: 'org_new',
+        status: 'CUSTOMER',
+      });
+    }
+  );
 });
 
 afterEach(() => {

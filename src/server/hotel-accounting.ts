@@ -1,7 +1,12 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import type { HotelProperty, HotelFolioPayment, Prisma } from '@/generated/prisma/client';
+import type {
+  HotelProperty,
+  HotelFolioPayment,
+  HotelStayExtra,
+  Prisma,
+} from '@/generated/prisma/client';
 import {
   postJournalEntry,
   reverseJournalEntry,
@@ -19,6 +24,16 @@ export const followingDay = (date: string) => iso(new Date(Date.parse(date) + 86
 export function businessDate(p: Pick<HotelProperty, 'businessDate' | 'timezone' | 'auditTime'>) {
   return iso(p.businessDate ?? initialHotelBusinessDate(new Date(), p.timezone, p.auditTime));
 }
+
+// Checkout owes at least the arrival day's booked rate, whether it was a
+// day-use slot or an overnight stay cut short. Later departures only owe
+// nights before the departure business date. Night audit has its own cutoff.
+type ChargeCutoff = { day: string; nightEndExclusive: string };
+
+export function checkoutChargeCutoff(day: string, arrivalDate: Date): ChargeCutoff {
+  return { day, nightEndExclusive: day === iso(arrivalDate) ? followingDay(day) : day };
+}
+
 function journalCurrency(currency: string) {
   if (currency !== 'PKR' && currency !== 'USD')
     throw new TRPCError({
@@ -208,11 +223,72 @@ export function dueNights(
       })
   );
 }
+
+// A service can start after the room charge for its first day has posted.
+// Schedule against all occupied dates, then exclude each posted source independently.
+export function pendingStayCharges(
+  reservation: {
+    adults: number;
+    children: number;
+    slotStart: string | null;
+    stayUnits: { id: string; nightlyRates: unknown; ratePlan: { billingCycle: string } }[];
+  },
+  folio: { entries: { sourceKey: string | null }[]; stayExtras: HotelStayExtra[] },
+  cutoff: ChargeCutoff
+) {
+  const posted = new Set(folio.entries.map((entry) => entry.sourceKey));
+  const due = dueNights(reservation.stayUnits, cutoff.nightEndExclusive);
+  if (!due.length)
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'No booked rate covers the occupied stay. Review the rate snapshot.',
+    });
+  const accommodation = due
+    .filter((night) => !posted.has(night.sourceKey))
+    .map((night) => ({
+      ...night,
+      kind: 'ROOM_NIGHT' as const,
+      catalogItemId: null,
+      description: (reservation.slotStart ? 'Day use · ' : 'Accommodation · ') + night.date,
+      quantity: 1,
+      unitMinor: night.netMinor,
+    }));
+  const dates = due.map((night) => night.date);
+  const services = folio.stayExtras.flatMap((item) => {
+    // A one-time service can start on the departure day without another night.
+    const once = item.recurrence === 'PER_STAY' || item.recurrence === 'PER_PERSON';
+    const scheduled = scheduledChargeDates(
+      item,
+      once ? [...dates, cutoff.day] : dates,
+      reservation.stayUnits[0].ratePlan.billingCycle
+    );
+    const quantity =
+      item.recurrence === 'PER_PERSON' ? reservation.adults + reservation.children : 1;
+    const amounts = derivePostingMoney(item, quantity);
+    return scheduled
+      .map((date) => ({ date, sourceKey: 'service:' + item.id + ':' + date }))
+      .filter(({ sourceKey }) => !posted.has(sourceKey))
+      .map(({ date, sourceKey }) => ({
+        date,
+        sourceKey,
+        kind: 'EXTRA' as const,
+        catalogItemId: item.catalogItemId,
+        description: item.description,
+        quantity,
+        unitMinor: BigInt(item.unitMinor),
+        netMinor: BigInt(amounts.netMinor),
+        taxMinor: BigInt(amounts.taxMinor),
+        totalMinor: BigInt(amounts.grossMinor),
+      }));
+  });
+  return [...accommodation, ...services];
+}
+
 export async function postDueCharges(
   db: Db,
   scope: AccountingScope,
   reservationId: string,
-  throughDateExclusive: string
+  cutoff: ChargeCutoff
 ) {
   const { organizationId, branchId } = scope;
   const reservation = await db.hotelReservation.findFirstOrThrow({
@@ -231,6 +307,7 @@ export async function postDueCharges(
           status: true,
           currency: true,
           entries: { where: { organizationId, branchId }, select: { sourceKey: true } },
+          stayExtras: { where: { organizationId, branchId } },
         },
       },
     },
@@ -238,66 +315,27 @@ export async function postDueCharges(
   const f = reservation.folio;
   if (!f || f.status !== 'OPEN')
     throw new TRPCError({ code: 'CONFLICT', message: 'Reconcile the open folio before posting.' });
-  const posted = new Set(f.entries.map((e) => e.sourceKey));
-  const due = dueNights(reservation.stayUnits, throughDateExclusive);
-  for (const night of due) {
-    if (posted.has(night.sourceKey)) continue;
+  for (const charge of pendingStayCharges(reservation, f, cutoff)) {
     const entry = await db.hotelFolioEntry.create({
       data: {
         organizationId,
         branchId,
         folioId: f.id,
-        kind: 'ROOM_NIGHT',
-        serviceDate: new Date(night.date),
-        description: (reservation.slotStart ? 'Day use · ' : 'Accommodation · ') + night.date,
-        quantity: 1,
-        unitMinor: night.netMinor,
-        netMinor: night.netMinor,
-        taxMinor: night.taxMinor,
-        grossMinor: night.totalMinor,
+        kind: charge.kind,
+        catalogItemId: charge.catalogItemId,
+        serviceDate: new Date(charge.date),
+        description: charge.description,
+        quantity: charge.quantity,
+        unitMinor: charge.unitMinor,
+        netMinor: charge.netMinor,
+        taxMinor: charge.taxMinor,
+        grossMinor: charge.totalMinor,
         currency: f.currency,
         createdById: scope.actorId,
-        sourceKey: night.sourceKey,
+        sourceKey: charge.sourceKey,
       },
     });
     await journalCharge(db, scope, entry.id);
-  }
-  const services = await db.hotelStayExtra.findMany({
-    where: { organizationId, branchId, folioId: f.id },
-  });
-  for (const item of services) {
-    const dates = scheduledChargeDates(
-      item,
-      due.map((n) => n.date),
-      reservation.stayUnits[0].ratePlan.billingCycle
-    );
-    const quantity =
-      item.recurrence === 'PER_PERSON' ? reservation.adults + reservation.children : 1;
-    const amounts = derivePostingMoney(item, quantity);
-    for (const date of dates) {
-      const sourceKey = 'service:' + item.id + ':' + date;
-      if (posted.has(sourceKey)) continue;
-      const entry = await db.hotelFolioEntry.create({
-        data: {
-          organizationId,
-          branchId,
-          folioId: f.id,
-          kind: 'EXTRA',
-          catalogItemId: item.catalogItemId,
-          serviceDate: new Date(date),
-          description: item.description,
-          quantity,
-          unitMinor: item.unitMinor,
-          netMinor: amounts.netMinor,
-          taxMinor: amounts.taxMinor,
-          grossMinor: amounts.grossMinor,
-          currency: f.currency,
-          createdById: scope.actorId,
-          sourceKey,
-        },
-      });
-      await journalCharge(db, scope, entry.id);
-    }
   }
 }
 

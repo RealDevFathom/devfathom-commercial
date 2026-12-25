@@ -35,7 +35,11 @@ import {
 import { snapshotPayloadHash, verifySnapshotSignature } from './offline-snapshots';
 import type { PharmacyOfflineSnapshotKind } from './offline-action-matrix';
 
-const ENROLMENT = { ...FIXTURE_SCOPE, name: 'Front counter', enrolledAt: '2026-11-19T08:00:00.000Z' };
+const ENROLMENT = {
+  ...FIXTURE_SCOPE,
+  name: 'Front counter',
+  enrolledAt: '2026-11-19T08:00:00.000Z',
+};
 const KINDS: PharmacyOfflineSnapshotKind[] = ['CATALOG', 'PRICES', 'TAX', 'RULES', 'LOT_BALANCES'];
 
 function issued(version = 1, recalled: string[] = ['lot_ors_recalled']) {
@@ -94,9 +98,9 @@ describe('DEV-957 browser snapshot verification', () => {
     expect(await verifier.verify({ ...good, publicKey: key })).toBe(true);
     const forged = { ...good.envelope, version: good.envelope.version + 1 };
     expect(verifySnapshotSignature(forged, good.signature, key)).toBe(false);
-    expect(await verifier.verify({ envelope: forged, signature: good.signature, publicKey: key })).toBe(
-      false
-    );
+    expect(
+      await verifier.verify({ envelope: forged, signature: good.signature, publicKey: key })
+    ).toBe(false);
     expect(await verifier.verify({ ...good, publicKey: 'not-a-key' })).toBe(false);
     expect(await verifier.verify({ ...good, signature: 'AAAA', publicKey: key })).toBe(false);
   });
@@ -119,10 +123,16 @@ describe('DEV-957 installing snapshots on an enrolled counter', () => {
 
   it('never installs a tampered payload, a forged envelope or another counter’s snapshot', async () => {
     const good = issued();
-    const tamperedPayload = { ...good[1]!, payload: [{ ...fixturePayloads().PRICES[0], printedMrpMinor: 1 }] };
+    const tamperedPayload = {
+      ...good[1]!,
+      payload: [{ ...fixturePayloads().PRICES[0], printedMrpMinor: 1 }],
+    };
     const forgedEnvelope = {
       ...good[0]!,
-      envelope: { ...good[0]!.envelope, expiresAt: new Date(Date.now() + 99 * 3_600_000).toISOString() },
+      envelope: {
+        ...good[0]!.envelope,
+        expiresAt: new Date(Date.now() + 99 * 3_600_000).toISOString(),
+      },
     };
     const otherCounter = signedSnapshot('RULES', fixturePayloads().RULES, {
       scope: { ...FIXTURE_SCOPE, deviceId: 'device_someone_else' },
@@ -139,7 +149,9 @@ describe('DEV-957 installing snapshots on an enrolled counter', () => {
     expect(kinds?.sort()).toEqual(['LOT_BALANCES', 'TAX']);
     // Nothing unverified reaches the offline catalogue.
     expect(offlineCatalogueRows(opened.runtime.snapshot(), Date.now())).toEqual([]);
-    expect(counterOfflineReadiness(opened.runtime.snapshot(), Date.now()).snapshotsReady).toBe(false);
+    expect(counterOfflineReadiness(opened.runtime.snapshot(), Date.now()).snapshotsReady).toBe(
+      false
+    );
   });
 
   it('opens offline from the stored document, with no request at all', async () => {
@@ -161,7 +173,17 @@ describe('DEV-957 installing snapshots on an enrolled counter', () => {
     await installCounterSnapshots(opened.runtime, opened.sessionToken!, d);
     const mismatched = await openCounterRuntime(
       { ...ENROLMENT, deviceId: 'device_offline_fixture' },
-      { ...d, transport: { ...d.transport, establish: async () => ({ sessionToken: 't', snapshotPublicKey: fixturePublicKey(), device: { id: 'device_other' } }) } },
+      {
+        ...d,
+        transport: {
+          ...d.transport,
+          establish: async () => ({
+            sessionToken: 't',
+            snapshotPublicKey: fixturePublicKey(),
+            device: { id: 'device_other' },
+          }),
+        },
+      },
       true
     );
     // The server named another device: no session is trusted.
@@ -213,7 +235,9 @@ describe('DEV-957 offline catalogue', () => {
     expect(searchOfflineCatalogue(rows, 'ors')).toEqual([]);
     expect(searchOfflineCatalogue(rows, 'p')).toEqual([]);
     // After the lot expires it is gone too.
-    expect(offlineCatalogueRows(runtime.snapshot(), Date.parse('2030-02-01T00:00:00Z'))).toEqual([]);
+    expect(offlineCatalogueRows(runtime.snapshot(), Date.parse('2030-02-01T00:00:00Z'))).toEqual(
+      []
+    );
   });
 
   it('reports readiness: price list age, offline end, receipt numbers and items', async () => {
@@ -278,4 +302,3 @@ describe('DEV-957 prepare this counter for offline', () => {
     ]);
   });
 });
-

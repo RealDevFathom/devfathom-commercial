@@ -102,9 +102,24 @@ export function fixturePayloads() {
     },
   ];
   const LOT_BALANCES = [
-    { inventoryLotId: 'lot_panadol_a', stockLocationId: 'loc_front', quotaUnits: 20, consumedUnits: 0 },
-    { inventoryLotId: 'lot_ors_recalled', stockLocationId: 'loc_front', quotaUnits: 5, consumedUnits: 0 },
-    { inventoryLotId: 'lot_rx_only', stockLocationId: 'loc_front', quotaUnits: 5, consumedUnits: 0 },
+    {
+      inventoryLotId: 'lot_panadol_a',
+      stockLocationId: 'loc_front',
+      quotaUnits: 20,
+      consumedUnits: 0,
+    },
+    {
+      inventoryLotId: 'lot_ors_recalled',
+      stockLocationId: 'loc_front',
+      quotaUnits: 5,
+      consumedUnits: 0,
+    },
+    {
+      inventoryLotId: 'lot_rx_only',
+      stockLocationId: 'loc_front',
+      quotaUnits: 5,
+      consumedUnits: 0,
+    },
   ];
   // DEV-957 phase 2 (review): offline cash selling forced ON for the tests that sell.
   const RULES = {
@@ -214,8 +229,18 @@ export function fixtureSalePayloads(
   ];
   const units = options.quotaUnits ?? 20;
   const LOT_BALANCES = [
-    { inventoryLotId: 'lot_brufen', stockLocationId: 'loc_front', quotaUnits: units, consumedUnits: 0 },
-    { inventoryLotId: 'lot_panadol_a', stockLocationId: 'loc_front', quotaUnits: units, consumedUnits: 0 },
+    {
+      inventoryLotId: 'lot_brufen',
+      stockLocationId: 'loc_front',
+      quotaUnits: units,
+      consumedUnits: 0,
+    },
+    {
+      inventoryLotId: 'lot_panadol_a',
+      stockLocationId: 'loc_front',
+      quotaUnits: units,
+      consumedUnits: 0,
+    },
   ];
   const RULES = {
     controlledMedicinesPermittedOffline: false,

@@ -18,7 +18,7 @@ Choose Hotel or Resort for rooms and day use, Hostel for beds and dorm policies,
 Apartment for weekly or monthly units, or Venue for functions. A mode sets defaults.
 Changing a mode cannot grant modules or raise contract limits.
 
-1. Apply migrations through `20261223100900_hotel_recurring_extras`, regenerate
+1. Apply migrations through `20261223101000_hotel_terminal_guest_link_revocation`, regenerate
    Prisma and sync the platform catalog using the normal release process. Back up
    the database before any production rollout. Use the restricted runtime role.
 2. In the platform console create a hospitality workspace, select its package and
@@ -45,11 +45,20 @@ Changing a mode cannot grant modules or raise contract limits.
 | Banquets                                | Quote and reserve a space, check capacity and turnover buffers, collect a deposit, reconcile the balance and mark the event complete.                                                                                                           |
 | Central reservations                    | Search up to 25 assigned properties for up to 31 nights. The busiest-night count is a guide. The desk checks the actual unit for the whole stay before accepting a booking.                                                                     |
 
+For an overnight guest leaving on the arrival business date, post the first
+night and any scheduled services, then settle the folio. Unused future nights
+are excluded. Check pending charges again if you add a service after posting.
+Active per-stay and per-person services can start on the day of early departure.
+Average daily rate uses billed overnight stays, including same-day departures.
+Occupancy counts overnight guests still in house at close.
+
 ## Distribution and integration boundaries
 
 - Properties start private. Publish a selection of plans in Booking channels.
   Use `/book/{slug}` on the tenant hostname. Guest access uses a revocable
   link with its token in the URL fragment. Keep links out of logs and tickets.
+  A cancelled stay still shows its cancellation confirmation until staff revoke
+  the link or it expires. Revocation leaves closed stay details unchanged.
 - Agency and channel referrals associate one external reference with an existing
   booking. The commission shown after checkout uses corrected net accommodation
   revenue. Channel inventory is a local snapshot. External booking sites do not

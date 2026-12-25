@@ -160,6 +160,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'restaurant/print-bridge/enroll',
   ],
   'An API token.': [
+    'hotel/availability',
     'v1/boards/[id]',
     'v1/clients',
     'v1/clients/[id]',
@@ -213,6 +214,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
   ],
   'Public: health checks, sign-in, single sign-on, and links handed to customers.': [
     'auth/[...nextauth]',
+    'book/[slug]',
     'health',
     'live',
     'login',

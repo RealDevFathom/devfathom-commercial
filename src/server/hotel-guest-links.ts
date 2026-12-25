@@ -183,11 +183,20 @@ export const revokeGuestLink = reservations
       async (tx, property) => {
         // Permit revocation even if publishing was disabled or the package changed.
         stayConfiguration(tx, property, 'hotel:reservations');
+        const where = { ...stayScope(property), id: input.id };
         const result = await tx.db.hotelReservation.updateMany({
-          where: { ...stayScope(property), id: input.id },
+          where: { ...where, guestTokenHash: { not: null } },
           data: { version: { increment: 1 }, guestTokenHash: null, guestTokenExpiresAt: null },
         });
-        if (!result.count) throw new TRPCError({ code: 'NOT_FOUND' });
+        if (!result.count) {
+          // A retry must not write to a terminal reservation or audit a second revocation.
+          const cleared = await tx.db.hotelReservation.findFirst({
+            where: { ...where, guestTokenHash: null },
+            select: { id: true },
+          });
+          if (!cleared) throw new TRPCError({ code: 'NOT_FOUND' });
+          return { revoked: true };
+        }
         recordHotelAudit(ctx, {
           entity: { type: 'HotelReservation', id: input.id },
           action: 'hotel.reservation.revokeGuestLink',

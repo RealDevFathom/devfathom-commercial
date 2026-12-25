@@ -234,7 +234,9 @@ describe('shared pharmacy sale operations enforce the persisted regulatory gate'
         pharmacySaleEvent: { create: vi.fn() },
       };
 
-      await expect(changeSaleStatus(db as never, scope, 'sale-a', action, cashier)).rejects.toBe(lapsed);
+      await expect(changeSaleStatus(db as never, scope, 'sale-a', action, cashier)).rejects.toBe(
+        lapsed
+      );
       expect(assertStoredPharmacyMayOperate).toHaveBeenCalledWith(db, 'org-a', 'branch-a', {
         name: `pharmacy.sale.${action}`,
       });
@@ -254,7 +256,9 @@ describe('shared pharmacy sale operations enforce the persisted regulatory gate'
       pharmacySaleEvent: { create: vi.fn() },
     };
 
-    await expect(changeSaleStatus(db as never, scope, 'sale-a', 'hold', cashier)).resolves.toBe(sale);
+    await expect(changeSaleStatus(db as never, scope, 'sale-a', 'hold', cashier)).resolves.toBe(
+      sale
+    );
     expect(assertStoredPharmacyMayOperate).not.toHaveBeenCalled();
     expect(db.pharmacySale.updateMany).toHaveBeenCalledOnce();
   });

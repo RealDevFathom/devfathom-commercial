@@ -270,7 +270,9 @@ export async function installCounterSnapshots(
       // DEV-957 phase 2 (review B3): with sales waiting, the counter keeps its own debits,
       // but a quota the server released (a recall, a quarantine, an expiry removal, a
       // release) is gone from the signed list: that lot is refused offline from now on.
-      const held = new Set(quotas.map((quota) => `${quota.inventoryLotId}:${quota.stockLocationId}`));
+      const held = new Set(
+        quotas.map((quota) => `${quota.inventoryLotId}:${quota.stockLocationId}`)
+      );
       const local = state.queue.quotas;
       const next = local.map((quota) =>
         held.has(`${quota.inventoryLotId}:${quota.stockLocationId}`)
@@ -306,10 +308,13 @@ export async function prepareCounterForOffline(
   input: { receiptBlock?: number; grants: readonly PrepareGrant[] }
 ): Promise<PrepareReport> {
   const size = input.receiptBlock ?? COUNTER_PREPARE_RECEIPT_BLOCK;
-  const renewal = await runtime.renewReceiptLeases((blockSize) => deps.transport.lease(sessionToken, blockSize), {
-    lowWater: size,
-    size,
-  });
+  const renewal = await runtime.renewReceiptLeases(
+    (blockSize) => deps.transport.lease(sessionToken, blockSize),
+    {
+      lowWater: size,
+      size,
+    }
+  );
   const report: PrepareReport = {
     receipts:
       renewal.status === 'RENEWED'
@@ -347,7 +352,12 @@ export async function discardCounterDrafts(
   if (!enrolment) return;
   try {
     // Never verifies anything: it only reads the stored document and rewrites its drafts.
-    const runtime = new PharmacyCounterRuntime(scopeOf(enrolment), driver, { verify: () => false }, '');
+    const runtime = new PharmacyCounterRuntime(
+      scopeOf(enrolment),
+      driver,
+      { verify: () => false },
+      ''
+    );
     try {
       if ((await runtime.hydrate()) === 'ready' && runtime.drafts().length > 0)
         await runtime.discardDrafts();

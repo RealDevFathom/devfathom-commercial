@@ -17,10 +17,7 @@ export function pharmacyDeviceSecretExpiry(now: Date): Date {
 }
 
 /** True once the server no longer issues snapshots, receipt blocks or quotas to this secret. */
-export function pharmacyDeviceSecretExpired(
-  device: { secretExpiresAt: Date },
-  now: Date
-): boolean {
+export function pharmacyDeviceSecretExpired(device: { secretExpiresAt: Date }, now: Date): boolean {
   return device.secretExpiresAt.getTime() <= now.getTime();
 }
 
@@ -35,4 +32,3 @@ export function pharmacyDeviceSecretDueForRenewal(
       PHARMACY_DEVICE_SECRET_RENEW_WITHIN_DAYS * DAY_MS
   );
 }
-

@@ -466,7 +466,7 @@ function CheckoutPreview({
           <dd>{stayMoney(balanceMinor, stay.currency)}</dd>
         </div>
         <div className="flex flex-wrap justify-between gap-2">
-          <dt>Unposted accommodation at {day}</dt>
+          <dt>Unposted charges at {day}</dt>
           <dd>{stayMoney(unposted, stay.currency)}</dd>
         </div>
         <div className="flex flex-wrap justify-between gap-2 font-medium">

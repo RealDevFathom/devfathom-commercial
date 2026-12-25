@@ -98,7 +98,8 @@ export const OFFLINE_ACTION_MATRIX: readonly OfflineActionRule[] = [
     allowedOffline: true,
     requiresSnapshots: ['CATALOG', 'PRICES', 'TAX', 'RULES', 'LOT_BALANCES'],
     requires: ['RECEIPT_NUMBER', 'STOCK_QUOTA'],
-    rationale: 'A manually confirmed Raast or wallet OTC sale uses signed branch merchant policy, a receipt lease and device stock quota. Its evidence queues for replay.',
+    rationale:
+      'A manually confirmed Raast or wallet OTC sale uses signed branch merchant policy, a receipt lease and device stock quota. Its evidence queues for replay.',
   },
   {
     action: 'KHATA_SALE_WITHIN_CACHED_LIMIT',

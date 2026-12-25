@@ -23,6 +23,7 @@ export async function hotelSummary(db: Db, where: Scope, day: string) {
   const entries = await db.hotelFolioEntry.findMany({
     where: { ...where, businessDate: date },
     select: {
+      id: true,
       netMinor: true,
       taxMinor: true,
       grossMinor: true,
@@ -71,6 +72,17 @@ export async function hotelSummary(db: Db, where: Scope, day: string) {
     select: { status: true, slotStart: true, source: true, checkedOutAt: true, arrivalDate: true },
   });
   const occupied = stays.filter((r) => !r.slotStart && r.status === 'CHECKED_IN').length;
+  // A paid arrival-day departure sold a night even though the room is vacant
+  // at close. Match the ADR numerator and denominator to the same billed nights.
+  const reversed = new Set(entries.map((e) => e.reversesEntryId));
+  const sold = entries.filter(
+    (e) =>
+      e.kind === 'ROOM_NIGHT' &&
+      !e.folio.reservation.slotStart &&
+      !e.reversesEntryId &&
+      !reversed.has(e.id)
+  );
+  const soldRevenue = sold.reduce((sum, e) => sum + e.netMinor, BigInt(0));
   const departments: Record<string, bigint> = {};
   for (const e of entries) {
     const key =
@@ -98,7 +110,7 @@ export async function hotelSummary(db: Db, where: Scope, day: string) {
     capacity,
     occupied,
     occupancyPct: capacity ? Math.round((occupied * 1000) / capacity) / 10 : null,
-    adrMinor: occupied ? (roomRevenue / BigInt(occupied)).toString() : null,
+    adrMinor: sold.length ? (soldRevenue / BigInt(sold.length)).toString() : null,
     revParMinor: capacity ? (roomRevenue / BigInt(capacity)).toString() : null,
     departments: Object.fromEntries(Object.entries(departments).map(([k, v]) => [k, v.toString()])),
     arrivalsBySource: arrivals.map((r) => ({ source: r.source, count: r._count })),
@@ -223,7 +235,8 @@ export async function closeHotelDay(db: Db, p: HotelProperty, scope: AccountingS
     data: { status: 'CLOSED', version: { increment: 1 } },
   });
   const next = followingDay(day);
-  for (const stay of plan.stays) await postDueCharges(db, scope, stay.id, next);
+  for (const stay of plan.stays)
+    await postDueCharges(db, scope, stay.id, { day, nightEndExclusive: next });
   const snapshot = await hotelSummary(db, where, day);
   const closed = await db.hotelAuditClose.create({
     data: { ...where, businessDate: date, createdById: actorId, snapshot },

@@ -74,6 +74,9 @@ function StayBoard({ selection, id, initial }: Pick<PanelProps, 'selection' | 'i
   const reload = () => void view.refetch();
   const data = !view.error && view.data;
   const stay = data && data.reservations.find((r) => r.id === id);
+  const canIssueLink = Boolean(
+    selection.guestLinks && stay && ['HOLD', 'CONFIRMED', 'CHECKED_IN'].includes(stay.status)
+  );
   if (statement && stay && stay.tenancy && !desk && !selection.support) {
     return (
       <section data-report-print="" className="space-y-4">
@@ -218,8 +221,22 @@ function StayBoard({ selection, id, initial }: Pick<PanelProps, 'selection' | 'i
                 reload();
               }}
             />
-            {selection.guestLinks && ['HOLD', 'CONFIRMED', 'CHECKED_IN'].includes(stay.status) && (
-              <HotelGuestLink reload={reload} key={stay.id} branchId={branchId} id={stay.id} />
+            {!desk && !selection.support && (canIssueLink || stay.hasGuestLink) && (
+              <HotelGuestLink
+                reload={() => {
+                  setNotice('');
+                  reload();
+                }}
+                key={stay.id}
+                branchId={branchId}
+                id={stay.id}
+                canIssue={canIssueLink}
+                hasLink={stay.hasGuestLink}
+                onRevoked={() => {
+                  setNotice('Guest link revoked.');
+                  reload();
+                }}
+              />
             )}
           </>
         ) : (

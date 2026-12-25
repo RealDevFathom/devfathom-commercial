@@ -207,7 +207,7 @@ export async function seedHotelScenarios(tx: ScopedDb, scope: AccountingScope, t
         version: { increment: 1 },
       },
     });
-    await postDueCharges(tx, scope, stay.id, today);
+    await postDueCharges(tx, scope, stay.id, { day: day(-1), nightEndExclusive: today });
   }
   async function collect(stay: Stay, tender: 'CASH' | 'EXTERNAL_CARD', partial?: number) {
     const evidence = await readFolioEvidence(tx, where, stay.id);

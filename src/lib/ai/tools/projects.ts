@@ -686,8 +686,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           }),
           tx.projectMember.count({ where: { projectId: pr.id, role: 'LEAD' } }),
         ]);
-        if (!currentTarget)
-          return { error: `"${person}" is not a member of that project.` };
+        if (!currentTarget) return { error: `"${person}" is not a member of that project.` };
         if (role === 'MEMBER' && currentTarget.role === 'LEAD' && leadCount <= 1) {
           return { error: 'Cannot demote the last lead. Promote another member first.' };
         }

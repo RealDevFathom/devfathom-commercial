@@ -9,7 +9,9 @@ import type { OfflineSaleSeal, SealableSale } from '@/lib/pharmacy/offline-sale-
 type Scope = { organizationId: string; branchId: string };
 
 /** Line totals that add up to the bill: the whole amount on the first line. */
-export function wholeAmountOnFirstLine(sale: Pick<SealableSale, 'lines' | 'amountMinor'>): number[] {
+export function wholeAmountOnFirstLine(
+  sale: Pick<SealableSale, 'lines' | 'amountMinor'>
+): number[] {
   return sale.lines.map((_, index) => (index === 0 ? sale.amountMinor : 0));
 }
 

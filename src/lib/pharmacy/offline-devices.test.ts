@@ -106,30 +106,29 @@ describe('rotatePharmacyCounterSecret', () => {
   it.each([
     ['a counter 1 ms before expiry', current.secretExpiresAt, true],
     ['a manager at expiry', now, false],
-  ] as const)('rotates for %s, replacing the hash and extending expiry from server time', async (
-    _label,
-    secretExpiresAt,
-    requireUnexpired
-  ) => {
-    const { db, devices, query, transaction } = mockDb();
-    query.mockResolvedValue([{ ...current, secretExpiresAt }]);
-    devices.update.mockResolvedValue({ id, secretExpiresAt: expiry });
+  ] as const)(
+    'rotates for %s, replacing the hash and extending expiry from server time',
+    async (_label, secretExpiresAt, requireUnexpired) => {
+      const { db, devices, query, transaction } = mockDb();
+      query.mockResolvedValue([{ ...current, secretExpiresAt }]);
+      devices.update.mockResolvedValue({ id, secretExpiresAt: expiry });
 
-    const result = await rotatePharmacyCounterSecret(db, scope, id, current.deviceSecretHash, {
-      now,
-      requireUnexpired,
-    });
+      const result = await rotatePharmacyCounterSecret(db, scope, id, current.deviceSecretHash, {
+        now,
+        requireUnexpired,
+      });
 
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0]?.slice(1)).toEqual([id, scope.organizationId, scope.branchId]);
-    expect(query.mock.calls[0]?.[0].join(' ')).toMatch(/FOR UPDATE/);
-    expect(result).toMatchObject({ device: { id, secretExpiresAt: expiry } });
-    expect(result.secret).toMatch(/^pcd_[A-Za-z0-9_-]{43}$/);
-    expect(devices.update).toHaveBeenCalledExactlyOnceWith({
-      where,
-      data: { deviceSecretHash: hash(result.secret), secretExpiresAt: expiry },
-    });
-  });
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0]?.slice(1)).toEqual([id, scope.organizationId, scope.branchId]);
+      expect(query.mock.calls[0]?.[0].join(' ')).toMatch(/FOR UPDATE/);
+      expect(result).toMatchObject({ device: { id, secretExpiresAt: expiry } });
+      expect(result.secret).toMatch(/^pcd_[A-Za-z0-9_-]{43}$/);
+      expect(devices.update).toHaveBeenCalledExactlyOnceWith({
+        where,
+        data: { deviceSecretHash: hash(result.secret), secretExpiresAt: expiry },
+      });
+    }
+  );
 
   it.each([
     ['no matching row', [], current.deviceSecretHash, 'NOT_FOUND'],
@@ -137,7 +136,12 @@ describe('rotatePharmacyCounterSecret', () => {
     ['revocation stamp', [{ ...current, revokedAt: now }], current.deviceSecretHash, 'REVOKED'],
     ['stale hash', [current], hash('pcd_previous-fixture'), 'STALE_ROTATION'],
     ['exact expiry', [{ ...current, secretExpiresAt: now }], current.deviceSecretHash, 'EXPIRED'],
-    ['past expiry', [{ ...current, secretExpiresAt: new Date(now.getTime() - 1) }], current.deviceSecretHash, 'EXPIRED'],
+    [
+      'past expiry',
+      [{ ...current, secretExpiresAt: new Date(now.getTime() - 1) }],
+      current.deviceSecretHash,
+      'EXPIRED',
+    ],
   ] as const)('refuses %s without updating the row', async (_label, rows, expectedHash, reason) => {
     const { db, devices, query } = mockDb();
     query.mockResolvedValue(rows);

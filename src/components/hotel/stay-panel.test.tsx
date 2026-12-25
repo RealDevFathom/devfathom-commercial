@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   query: vi.fn(),
   push: vi.fn(),
   status: 'CONFIRMED',
+  hasGuestLink: false,
   date: '2028-02-29',
   available: 3,
   tenancy: false,
@@ -54,6 +55,7 @@ vi.mock('@/lib/trpc', () => {
     currency: 'PKR',
     totalMinor: '22000',
     status: h.status,
+    hasGuestLink: h.hasGuestLink,
     firstName: 'Nida',
     lastName: 'Test',
     arrivalDate: h.date,
@@ -86,6 +88,8 @@ vi.mock('@/lib/trpc', () => {
         })),
       },
       hotelReservations: {
+        guestLink: action('guestLink'),
+        revokeGuestLink: action('revokeGuestLink'),
         list: read('list', list),
         confirm: action('confirm'),
         confirmGroup: action('confirmGroup'),
@@ -148,12 +152,39 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.date = '2028-02-29';
   h.status = 'CONFIRMED';
+  h.hasGuestLink = false;
   h.groupId = null;
   h.available = 3;
   h.tenancy = false;
 });
 
 describe('Guest stay workflows', () => {
+  it('lets staff revoke a cancelled stay link without issuing a replacement', async () => {
+    h.status = 'CANCELLED';
+    h.hasGuestLink = true;
+    render(<StayPanel {...props} selection={{ ...selection, guestLinks: true }} />);
+    expect(screen.queryByRole('button', { name: 'Create guest link' })).toBeNull();
+    click('Revoke guest link');
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(h.mutation).not.toHaveBeenCalled();
+    click('Yes, revoke');
+    expect(h.mutation).toHaveBeenCalledWith('revokeGuestLink', {
+      branchId: 'hotel',
+      id: 'reservation',
+    });
+  });
+
+  it('hides closed guest link controls when access is cleared or a support session is active', () => {
+    h.status = 'CANCELLED';
+    const { rerender } = render(
+      <StayPanel {...props} selection={{ ...selection, guestLinks: true }} />
+    );
+    expect(screen.queryByText('Guest access')).toBeNull();
+    h.hasGuestLink = true;
+    rerender(<StayPanel {...props} selection={{ ...selection, support: true }} />);
+    expect(screen.queryByText('Guest access')).toBeNull();
+  });
+
   it('blocks stale session data before issuing any reads', () => {
     render(<StayPanel {...props} selection={{ ...selection, organizationId: 'another' }} />);
     expect(screen.getByText('Session changed')).toBeInTheDocument();

@@ -2,8 +2,8 @@ import {
   journalCharge,
   businessDate,
   postDueCharges,
-  followingDay,
-  dueNights,
+  checkoutChargeCutoff,
+  pendingStayCharges,
 } from '../hotel-accounting';
 import { randomUUID } from 'node:crypto';
 
@@ -326,7 +326,17 @@ export const hotelFoliosRouter = router({
               arrivalDate: true,
               departureDate: true,
               slotStart: true,
-              stayUnits: { where, select: { id: true, nightlyRates: true, totalMinor: true } },
+              adults: true,
+              children: true,
+              stayUnits: {
+                where,
+                select: {
+                  id: true,
+                  nightlyRates: true,
+                  totalMinor: true,
+                  ratePlan: { select: { billingCycle: true } },
+                },
+              },
             },
           },
         },
@@ -342,18 +352,34 @@ export const hotelFoliosRouter = router({
         orderBy: { name: 'asc' },
       });
       const day = businessDate(p);
-      const keys = new Set(f.entries.map((e) => e.sourceKey));
       const pending =
         f.reservation.status === 'CHECKED_IN'
-          ? dueNights(
-              f.reservation.stayUnits,
-              f.reservation.slotStart ? followingDay(day) : day
-            ).filter((n) => !keys.has(n.sourceKey))
+          ? pendingStayCharges(
+              f.reservation,
+              f,
+              checkoutChargeCutoff(day, f.reservation.arrivalDate)
+            )
           : [];
+      const { confirmationNumber, status, arrivalDate, departureDate, slotStart, stayUnits } =
+        f.reservation;
       return {
         property: p.name,
         day,
-        folio: f,
+        folio: {
+          ...f,
+          reservation: {
+            confirmationNumber,
+            status,
+            arrivalDate,
+            departureDate,
+            slotStart,
+            stayUnits: stayUnits.map(({ id, nightlyRates, totalMinor }) => ({
+              id,
+              nightlyRates,
+              totalMinor,
+            })),
+          },
+        },
         balanceMinor: calculateFolioBalance(f.currency, f.entries, f.payments),
         extras,
         pending,
@@ -379,14 +405,14 @@ export const hotelFoliosRouter = router({
               id: input.reservationId,
               status: 'CHECKED_IN',
             },
-            select: { slotStart: true },
+            select: { arrivalDate: true },
           });
           const day = businessDate(p);
           await postDueCharges(
             tx.db,
             scope,
             input.reservationId,
-            stay.slotStart ? followingDay(day) : day
+            checkoutChargeCutoff(day, stay.arrivalDate)
           );
           recordHotelAudit(ctx, {
             entity: { type: 'HotelReservation', id: input.reservationId },

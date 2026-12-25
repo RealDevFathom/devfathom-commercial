@@ -170,7 +170,8 @@ function Statement({
         {!!pending.length && (
           <div className={line}>
             <span>
-              {pending.length} pending accommodation charges · {price(pendingTotal)}
+              {pending.length} pending {pending.length === 1 ? 'charge' : 'charges'} ·{' '}
+              {price(pendingTotal)}
             </span>
             {capabilities.includes('hotel:front-desk') && (
               <Button
