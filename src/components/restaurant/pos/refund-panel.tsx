@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { type FormEvent, useEffect, useState } from 'react';
@@ -442,9 +443,9 @@ export function RefundPanel({
             ) : demo ? (
               <p role="alert" className="text-sm text-destructive">
                 {demoApprovalExpiredMessage}{' '}
-                <a className="underline" href="/demo/restaurants">
+                <Link className="underline" href="/demo/restaurants" prefetch={false}>
                   Reopen demo
-                </a>
+                </Link>
               </p>
             ) : (
               <div>
