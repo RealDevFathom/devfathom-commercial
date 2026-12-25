@@ -50,7 +50,7 @@
     "@ai-sdk/anthropic": "^3",
     "@ai-sdk/google": "^3.0.89",
     "@ai-sdk/google-vertex": "^4",
-    "@ai-sdk/groq": "^3.0.42",
+    "@ai-sdk/groq": "^4.0.86",
     "@ai-sdk/openai": "^3",
     "@ai-sdk/provider": "^3",
     "@ai-sdk/react": "4.0.194",
