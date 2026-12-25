@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 19:05 PKT — Independent review claimed for #2999
+
+[Storefront review](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable), turn `01a2ad86-1822-760f-9677-7524e0027560`, admitted for a read-only technical review at `b823298d96c4a34c04c24b58c3000b0352cff830`. Effort xhigh for public tenant/branch access and release boundaries. GitHub showed no submitted reviews, Main’s external review did not complete, and no other claim for this head was found. Do not duplicate this review or rerun completed tests. Main retains all implementation and integration decisions. This does not replace formal approvals, clear the three failing repository checks, or lift any rollout hold.
+
 ## 25 December 2026 · 18:55 PKT — #2429 catalogue and basket PR opened
 
 Main completed turn `01a2ad5e-14af-710c-9011-d8804e2a5b38` and pushed [PR #2999](https://github.com/RealDevFathom/devfathom-commercial/pull/2999) to `develop` from `feat/pharmacy-shop-catalogue-2429` at `b823298d96c4a34c04c24b58c3000b0352cff830`. Open and unmerged. Main reports 445 passing checks (403 focused, 35 migration/owner-copy, 7 restricted-role and onboarding checks), a production build with type checking separate, and synthetic Chromium QA. Full TypeScript still reports the existing D14 fixture failure; broader Wallet gate and historical restaurant migration wrapper tests reproduced on base. Independent security review did not complete. No live store, DNS, payment, or order activated. #2429 stays open.
