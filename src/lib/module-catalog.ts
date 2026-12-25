@@ -551,6 +551,7 @@ export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
   ['/pharmacy/reports', 'pharmacy-reports'],
   ['/pharmacy/medicines', 'pharmacy-core'],
   ['/pharmacy/settings/branches', 'pharmacy-core'],
+  ['/pharmacy/settings/online-store', 'pharmacy-counter'],
   ['/pharmacy/settings/data-export', 'pharmacy-core'],
   ['/pharmacy/settings/provider-refunds', 'pharmacy-core'],
   ['/pharmacy/settings/pharmacist-check', 'pharmacy-core'],

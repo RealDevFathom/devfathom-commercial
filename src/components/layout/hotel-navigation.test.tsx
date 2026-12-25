@@ -121,6 +121,7 @@ const priorHrefs = [
   '/pharmacy/controlled-register',
   '/pharmacy/sop',
   '/pharmacy/regulatory',
+  '/pharmacy/settings/online-store',
   '/pharmacy/settings/branches',
   '/pharmacy/settings/pin',
   '/pharmacy/settings/printers',
@@ -232,11 +233,11 @@ beforeEach(() => {
 afterEach(cleanup);
 describe('Hotel navigation composition', () => {
   it('retains Menu import and every accepted link alongside all hospitality routes', () => {
-    expect(priorHrefs).toHaveLength(66);
-    expect(navigation).toHaveLength(89);
+    expect(priorHrefs).toHaveLength(67);
+    expect(navigation).toHaveLength(90);
     expect(navigation).toHaveLength(priorHrefs.length + hospitalityHrefs.length);
     const hrefs = navigation.map((n) => n.href);
-    expect(new Set(hrefs).size).toBe(89);
+    expect(new Set(hrefs).size).toBe(90);
     expect(new Set(hrefs)).toEqual(new Set([...priorHrefs, ...hospitalityHrefs]));
     expect(hrefs).toEqual(expect.arrayContaining(priorHrefs));
     expect(navigation.find((n) => n.href === MENU_IMPORT)).toMatchObject({

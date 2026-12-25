@@ -33,6 +33,7 @@ import {
   CookingPot,
   PackageSearch,
   ShoppingCart,
+  Store,
   ListChecks,
   ShieldCheck,
   Bell,
@@ -561,6 +562,14 @@ export const navigation: NavItem[] = [
     module: 'pharmacy-core',
   },
   {
+    label: 'Online store',
+    href: '/pharmacy/settings/online-store',
+    icon: Store,
+    adminOnly: true,
+    group: 'Pharmacy',
+    module: 'pharmacy-counter',
+  },
+  {
     label: 'Branch assignments',
     href: '/pharmacy/settings/branches',
     icon: MapPin,
@@ -807,6 +816,7 @@ const PHARMACY_MENUS: readonly TaskMenu[] = [
     hrefs: [
       '/pharmacy',
       '/pharmacy/regulatory',
+      '/pharmacy/settings/online-store',
       '/pharmacy/settings/branches',
       '/pharmacy/settings/printers',
       '/pharmacy/settings/counters',
