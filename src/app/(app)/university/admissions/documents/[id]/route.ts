@@ -22,7 +22,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
           AND r.kind='OPENED' AND r.occurred_at>now()-interval '30 minutes' AND p.staff_user_id IS DISTINCT FROM ${ctx.userId} LIMIT 1`;
       if (!reasonedAccess) throw new UniversityAccessError();
       return downloadDocument(ctx, id, person, 'staff');
-    });
+    }, request);
   } catch (e) {
     if (e instanceof PortalError || e instanceof UniversityAccessError)
       return new Response('Document unavailable.', {

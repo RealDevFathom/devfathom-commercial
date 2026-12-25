@@ -97,8 +97,11 @@ export function canAccessOffice(ctx: StaffContext, office: UniversityOffice) {
   );
 }
 
-export async function withUniversityStaff<T>(run: (ctx: StaffContext) => Promise<T>) {
-  const actor = await resolveTenantActor();
+export async function withUniversityStaff<T>(
+  run: (ctx: StaffContext) => Promise<T>,
+  request?: Request
+) {
+  const actor = await resolveTenantActor({ request });
   if (
     !actor?.session.user?.id ||
     actor.support ||

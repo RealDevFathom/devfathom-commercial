@@ -2,7 +2,6 @@
 
 import { revalidatePath } from 'next/cache';
 import { TRPCError } from '@trpc/server';
-import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { recordAudit, recordRefusedAudit } from '@/server/audit';
 import {
   bindOfficeScope,
@@ -145,20 +144,20 @@ export async function performOfficeAction(
     const actor = attempt.actor;
     if (actor) {
       try {
-        await withTenantDb(
-          actor.organizationId,
-          (db) =>
-            recordRefusedAudit(
-              {
-                ...audit,
-                ...actor,
-                errorCode:
-                  error instanceof UniversityAccessError ? 'FORBIDDEN' : 'OPERATION_REFUSED',
-              },
-              db
-            ),
-          { userId: actor.actorId, skipDrain: true }
-        );
+        // The failed operation rolled back. Recheck access for the independent
+        // audit transaction and bind it to the original tenant and member.
+        await withUniversityStaff(async (ctx) => {
+          if (ctx.organizationId !== actor.organizationId || ctx.userId !== actor.actorId)
+            throw new UniversityAccessError();
+          await recordRefusedAudit(
+            {
+              ...audit,
+              ...actor,
+              errorCode: error instanceof UniversityAccessError ? 'FORBIDDEN' : 'OPERATION_REFUSED',
+            },
+            ctx.db
+          );
+        });
       } catch {
         console.error('University operation refusal could not be audited.');
         return {

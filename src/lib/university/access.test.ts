@@ -51,7 +51,9 @@ describe('university office roles and capability inheritance', () => {
     const db = { user: { findFirst: member }, $queryRaw: vi.fn() };
     mocks.withTenantDb.mockImplementation(async (_id, fn) => fn(db));
     const act = vi.fn(async (ctx: StaffContext) => ctx.userId);
-    const pending = withUniversityStaff(act);
+    const request = new Request('https://campus.example.test/university/admissions/documents/123');
+    const pending = withUniversityStaff(act, request);
+    expect(mocks.actor).toHaveBeenCalledWith({ request });
     await vi.waitFor(() => expect(mocks.entitlements).toHaveBeenCalledWith('university'));
     expect(mocks.withTenantDb).not.toHaveBeenCalled();
     authorize();

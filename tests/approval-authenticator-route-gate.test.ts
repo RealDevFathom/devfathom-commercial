@@ -79,6 +79,9 @@ const NO_MEMBER_SESSION: Record<string, string> = {
   'api/scim/v2/Users/[id]/route.ts': MACHINE,
   'api/scim/v2/Users/route.ts': MACHINE,
   '(public)/my-pharmacy/manifest.webmanifest/route.ts': PUBLIC,
+  'api/hotel/availability/route.ts': 'host-bound hotel partner bearer token, no staff session',
+  'apply/documents/[id]/route.ts': 'learner portal session, scoped to the document owner',
+  'apply/portal/[action]/route.ts': 'learner sign-in and learner portal session, no staff session',
   'api/health/route.ts': PUBLIC,
   'api/live/route.ts': PUBLIC,
   'api/ready/route.ts': PUBLIC,
@@ -94,6 +97,8 @@ const NO_MEMBER_SESSION: Record<string, string> = {
   'api/wallet/apple/v1/passes/[passTypeIdentifier]/[serialNumber]/route.ts': PUBLIC,
   'api/wallet/enroll/start/route.ts': PUBLIC,
   'api/wallet/enroll/verify/route.ts': PUBLIC,
+  // Google Wallet fetches the tenant's published PNG without a member session.
+  'api/wallet/logo/[suffix]/route.ts': PUBLIC,
 };
 
 /** A member resolved with no request cannot be told apart from a page render. */

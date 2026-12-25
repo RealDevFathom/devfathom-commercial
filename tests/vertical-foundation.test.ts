@@ -657,6 +657,9 @@ describe('§9 contract item 6 — restaurant activation preflight matrix', () =>
 // ---------------------------------------------------------------------------
 describe('§16 / §2.3 contract item 7 — Phase-1 scattered-conditional audit', () => {
   const APPROVED_EXACT_FILES = new Set([
+    // University tests reject foreign workspace actors and build the enum in a disposable database.
+    'src/app/(app)/university/actions.test.ts',
+    'src/lib/university/staff-scope.test.ts',
     // b01f8aec: prior catalogs stay intact in additive Hotel integration fixtures.
     'src/lib/hotel/foundation.test.ts',
     // 5c7be21b: Hotel maintenance denies the wrong vertical.

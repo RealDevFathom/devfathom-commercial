@@ -67,11 +67,17 @@ export default async function LoginPage(props: LoginPageProps) {
   const shared = isSharedHost(host);
   const organization = shared ? null : await resolveOrganizationByHost(host);
   if (!shared && !organization) notFound();
-  const vertical = loginVertical(searchParams.vertical, host, organization?.vertical);
-  const demo =
-    vertical === 'default' &&
-    typeof searchParams.vertical === 'string' &&
-    isDemoVertical(searchParams.vertical)
+  // University accounts are provisioned by an administrator. Use neutral sign-in
+  // and the university tour even when the URL advertises a different workspace.
+  const university = organization?.vertical === 'UNIVERSITY';
+  const vertical = university
+    ? 'default'
+    : loginVertical(searchParams.vertical, host, organization?.vertical);
+  const demo = university
+    ? 'university'
+    : vertical === 'default' &&
+        typeof searchParams.vertical === 'string' &&
+        isDemoVertical(searchParams.vertical)
       ? searchParams.vertical
       : vertical;
   const copy = verticalCopy[vertical];
