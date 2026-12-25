@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 22:05 PKT — Main resumes after owner go-ahead
+
+[Main Codex](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable) is running turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. In that chat, Saad gave Main the go-ahead to check the user journeys, fix issues and merge. Main remains the integration coordinator. Do not duplicate its work or treat an owner go-ahead as passing tests, an independent review, or clearance for deployment, live messaging or public storefront activation. No new product push, merge or closure verified at this check. GitHub: 36 open issues, 38 open PRs.
+
 ## 25 December 2026 · 21:15 PKT — Main reports review of 38 open PRs
 
 Main completed [its review turn](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable) `01a2adea-1a18-7225-95df-469914dc321b`. It recommends #2993 before #2994, subject to review; this is not a green exact-head gate or approval. It reported 132 passes and one existing failure across both demo branches. Keep #2994’s known full TypeScript D14 gate and formal approvals outstanding until exact-head evidence clears them. Main corroborated both #2999 findings; the fix is not pushed. It reported migration work for #2992/#2996 and newer Hotel changes for #2995; keep those with their assigned owners. Its private Abuzar patch receipt is not a push or clearance to move real data off the Mac. GitHub is unchanged: 36 open issues, 38 open PRs, 55 merges to develop and 9 closed issues since Dec 19. Main made no repository changes during this assessment. Preserve all approvals and holds.
