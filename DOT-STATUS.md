@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 22:25 PKT — Main pushed combined integration draft #2995
+
+GitHub confirms [draft #2995](https://github.com/RealDevFathom/devfathom-commercial/pull/2995) at `538ad23f2f84444464a2d6648f5bb574401fbf30`, now Main’s proposed single merge path for #2991, #2992, #2996 and #2999. Main reports fixes for both storefront findings on the combined branch: deactivation independent of invalid draft/closed branch, and a coherent catalogue snapshot. Original #2999 was not updated or merged separately. Main reports 457 disposable PostgreSQL 16 migrations applied, selected migrations replayed, 684 forced-RLS tables, and 205 restricted tests across runs. Final TypeScript, build and browser checks are still in progress; fixes not independently re-reviewed. The checksum-pinned historical validation change does not itself clear QA-12; retain existing history evidence and approvals. No deployment or live store activation. Main owns all integration and remains on turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. No duplicate work. Current totals: 36 open issues, 36 open PRs; no new merges or closures this interval.
+
 ## 25 December 2026 · 22:15 PKT — Product demo PRs merged to develop
 
 GitHub confirms [#2993](https://github.com/RealDevFathom/devfathom-commercial/pull/2993), captioned product demos, merged to `develop` as `909cf683bfd91d3b09e84f2a1c64072963d34097`, followed by [#2994](https://github.com/RealDevFathom/devfathom-commercial/pull/2994), interactive demos, as `b0e828cf3a2a7657694d80b5fa10ccf95836de4b`. Main is still running turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. Merge state verified directly; exact merged-tree test evidence and deployment are not yet verified. Do not infer that D14 TypeScript or unrelated release gates cleared. No new issues closed. Current GitHub totals: 36 open issues, 36 open PRs, 57 merges to develop and 9 issue closures since December 19.
