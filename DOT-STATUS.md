@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 25 December 2026 · 22:15 PKT — Product demo PRs merged to develop
+
+GitHub confirms [#2993](https://github.com/RealDevFathom/devfathom-commercial/pull/2993), captioned product demos, merged to `develop` as `909cf683bfd91d3b09e84f2a1c64072963d34097`, followed by [#2994](https://github.com/RealDevFathom/devfathom-commercial/pull/2994), interactive demos, as `b0e828cf3a2a7657694d80b5fa10ccf95836de4b`. Main is still running turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. Merge state verified directly; exact merged-tree test evidence and deployment are not yet verified. Do not infer that D14 TypeScript or unrelated release gates cleared. No new issues closed. Current GitHub totals: 36 open issues, 36 open PRs, 57 merges to develop and 9 issue closures since December 19.
+
 ## 25 December 2026 · 22:05 PKT — Main resumes after owner go-ahead
 
 [Main Codex](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable) is running turn `01a2ae29-4a16-72dd-99fd-f4f687c585f3`. In that chat, Saad gave Main the go-ahead to check the user journeys, fix issues and merge. Main remains the integration coordinator. Do not duplicate its work or treat an owner go-ahead as passing tests, an independent review, or clearance for deployment, live messaging or public storefront activation. No new product push, merge or closure verified at this check. GitHub: 36 open issues, 38 open PRs.
