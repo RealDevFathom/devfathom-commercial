@@ -32,7 +32,7 @@ export function QuickSwitcher({
     staleTime: 30_000,
   });
 
-  const { data: people = [] } = trpc.team.getAll.useQuery(undefined, {
+  const { data: people = [] } = trpc.chat.memberOptions.useQuery(undefined, {
     enabled: open,
     staleTime: 60_000,
   });

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { verticalForModuleKey } from '@/lib/module-catalog';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 
 const mocks = vi.hoisted(() => ({
   role: 'USER',
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   signIns: [] as { id: string; ip: string | null; userAgent: string | null; createdAt: string }[],
   profileSave: vi.fn(),
   passwordSave: vi.fn(),
+  resignations: vi.fn(() => []),
 }));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({
@@ -51,7 +53,9 @@ vi.mock('@/lib/trpc', () => {
                 ? { name: 'Pharmacy owner', skills: [], phone: null, bio: null }
                 : path === 'team.mySignIns'
                   ? mocks.signIns
-                  : undefined,
+                  : path === 'resignations.mine'
+                    ? mocks.resignations()
+                    : undefined,
             isLoading: false,
             isError: false,
           });
@@ -80,6 +84,19 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 describe('the complete settings workspace', () => {
+  it.each(ALL_VERTICALS)('mounts resignation self-service only with HR for %s', (vertical) => {
+    mocks.vertical = vertical;
+    mocks.modules = ['finance'];
+    const view = render(<SettingsContent />);
+    expect(screen.queryByText('Leave the company')).not.toBeInTheDocument();
+    expect(mocks.resignations).not.toHaveBeenCalled();
+
+    mocks.modules.push('hr');
+    view.rerender(<SettingsContent />);
+    expect(screen.getByText('Leave the company')).toBeVisible();
+    expect(mocks.resignations).toHaveBeenCalled();
+  });
+
   it.each(['USER', 'ADMIN'])('uses a responsive, wider settings grid for %s', (role) => {
     mocks.role = role;
     const { container } = render(<SettingsContent />);

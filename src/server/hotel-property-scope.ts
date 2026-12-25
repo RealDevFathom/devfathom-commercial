@@ -60,12 +60,23 @@ export async function requireHotelPropertyScope(
   )
     forbidden();
 
+  return requireHotelAssignment(ctx.db, organizationId, user.id, requestedBranchId, capability);
+}
+
+/** Also checked when serving a publication authorized by an assigned employee. */
+export async function requireHotelAssignment(
+  db: Prisma.TransactionClient,
+  organizationId: string,
+  userId: string,
+  requestedBranchId: string,
+  capability: HotelCapability
+) {
   const { branchId } = hotelPropertySelectionInput.parse({ branchId: requestedBranchId });
-  const assignment = await ctx.db.hotelPropertyAssignment.findFirst({
+  const assignment = await db.hotelPropertyAssignment.findFirst({
     where: {
       organizationId,
       branchId,
-      userId: user.id,
+      userId,
       active: true,
       user: { organizationId, status: { in: ['ACTIVE', 'ON_LEAVE'] } },
       property: { organizationId, active: true },

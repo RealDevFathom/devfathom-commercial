@@ -739,7 +739,7 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
             { ...legacy, inventoryRuleSnapshot: {} },
             { ...legacy, inventoryRuleSnapshot: { source: null } },
             { ...legacy, inventoryRuleSnapshot: incomplete },
-            { ...legacy, inventoryRuleSnapshot: { ...orderSnapshot, reviewed: true } },
+            { ...legacy, inventoryRuleSnapshot: { ...orderSnapshot, reviewed: true as const } },
             { ...legacy, strength: '20mg', inventoryRuleSnapshot: orderSnapshot },
           ],
         });

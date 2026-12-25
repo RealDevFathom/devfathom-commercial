@@ -77,6 +77,46 @@ function save() {
   fireEvent.submit(screen.getByRole('form', { name: 'Property facts' }));
 }
 describe('Hotel facts and mode snapshot safety', () => {
+  it('publishes explicit tax, levy amounts, and a night audit rule together', () => {
+    mount();
+    const set = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label, { selector: 'input,select,textarea' }), {
+        target: { value },
+      });
+    set('Tax profile', 'Provincial tax');
+    set('Province or territory', 'SINDH');
+    set('Services tax (%)', '12.35');
+    set('Price treatment', 'INCLUSIVE');
+    set('Additional room levies (PKR)', 'CITY 60.50\nLOCAL 20');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Advance the business date/ }));
+    save();
+    expect(h.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taxProfileId: 'Provincial tax',
+        taxConfiguration: expect.objectContaining({
+          productClass: 'HOTEL',
+          province: 'SINDH',
+          roomServicesTaxBps: 1235,
+          priceMode: 'INCLUSIVE',
+          levies: [
+            { code: 'CITY', amountMinor: 6050 },
+            { code: 'LOCAL', amountMinor: 2000 },
+          ],
+        }),
+        businessDatePolicy: { rollover: 'audit' },
+      })
+    );
+  });
+  it('keeps an incomplete or duplicate levy configuration on screen for correction', () => {
+    mount();
+    fireEvent.change(screen.getByLabelText('Additional room levies (PKR)'), {
+      target: { value: 'CITY 10\nCITY 20' },
+    });
+    save();
+    expect(h.update).not.toHaveBeenCalled();
+    expect(screen.getByText(/Use one unique code/)).toBeVisible();
+    expect(screen.getByLabelText('Additional room levies (PKR)')).toHaveValue('CITY 10\nCITY 20');
+  });
   it('sends the displayed facts version and omits unedited policies', () => {
     mount();
     fireEvent.change(screen.getByLabelText('Property name'), { target: { value: 'Draft' } });

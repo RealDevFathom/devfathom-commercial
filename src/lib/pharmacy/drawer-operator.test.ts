@@ -112,7 +112,7 @@ describe('the operating cashier of a drawer (DEV-821)', () => {
     ).not.toThrow();
   });
 
-  it("refuses a colleague, and fails closed when no operator is given", () => {
+  it('refuses a colleague, and fails closed when no operator is given', () => {
     const till = { operatingCashierId: 'cashier-2', openedByActorId: 'cashier-2' };
     expect(() => assertDrawerOperator(till, { actorId: 'cashier-1' }, cashier)).toThrowError(
       expect.objectContaining({ reason: 'DRAWER_NOT_YOURS' })
@@ -132,7 +132,9 @@ describe('the operating cashier of a drawer (DEV-821)', () => {
 });
 
 describe('resolveOperatingPharmacyDrawer (DEV-821)', () => {
-  const db = () => ({ pharmacyDrawerSession: { findFirst: vi.fn(async (args) => findTill(args)) } });
+  const db = () => ({
+    pharmacyDrawerSession: { findFirst: vi.fn(async (args) => findTill(args)) },
+  });
 
   it("resolves the caller's own till, scoped to the organization, branch, device and day", async () => {
     const fake = db();
@@ -157,7 +159,7 @@ describe('resolveOperatingPharmacyDrawer (DEV-821)', () => {
 
   it.each([
     ["a colleague's till on the same branch", 'device-colleague', 'DRAWER_NOT_YOURS'],
-    ["a till on another branch", 'device-other-branch', 'DRAWER_NOT_OPEN'],
+    ['a till on another branch', 'device-other-branch', 'DRAWER_NOT_OPEN'],
     ['a forged device id', 'forged-device', 'DRAWER_NOT_OPEN'],
   ])('refuses %s', async (_case, deviceId, reason) => {
     await expect(
@@ -597,7 +599,7 @@ describe('close reports flag cash moved by anyone but the till cashier (DEV-821)
     createdAt: at(minute),
   });
 
-  it("follows the handovers and leaves out the open and the close", () => {
+  it('follows the handovers and leaves out the open and the close', () => {
     const flagged = movementsByOtherThanOperator(
       { operatingCashierId: 'cashier-2', openedByActorId: 'manager-1' },
       [

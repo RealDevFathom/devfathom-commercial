@@ -56,7 +56,8 @@ const CATALOG = [
     name: 'Restaurant Insights',
     category: 'Insights',
   },
-  { id: 'mod_projects', key: 'projects', name: 'Agency Projects', category: 'Delivery' },
+  { id: 'mod_projects', key: 'projects', name: 'Projects', category: 'Delivery' },
+  { id: 'mod_agency', key: 'agency-core', name: 'Agency Core', category: 'Core' },
 ];
 
 const PACKAGES = [
@@ -276,9 +277,10 @@ describe('OrganizationDetailPage vertical presentation', () => {
     expect(screen.getByRole('heading', { name: 'Organization type' })).toBeInTheDocument();
     expect(screen.getByText('LOCKED')).toBeInTheDocument();
 
-    // Only the organization's own vertical owns modules it could be granted.
+    // Show shared modules alongside compatible specialist modules.
     expect(screen.getByText('POS and Fulfilment')).toBeInTheDocument();
-    expect(screen.queryByText('Agency Projects')).toBeNull();
+    expect(screen.getByText('Projects')).toBeInTheDocument();
+    expect(screen.queryByText('Agency Core')).toBeNull();
 
     // The profile form may only offer same-vertical packages.
     const profileForm = screen.getByRole('heading', { name: 'Workspace profile' }).closest('form');
@@ -449,6 +451,30 @@ describe('OrganizationDetailPage effective entitlement source', () => {
     expect(row.getByText('INACTIVE')).toBeInTheDocument();
     expect(row.getByRole('button', { name: 'Enable' })).toBeInTheDocument();
   });
+
+  it.each(['UNIVERSITY', 'PHARMACY'])(
+    'shows audit as always active in %s even with a stale disabled override',
+    async (vertical) => {
+      mocks.moduleFindMany.mockResolvedValue([
+        ...CATALOG,
+        {
+          id: 'mod_audit',
+          key: 'audit',
+          name: 'Audit records',
+          category: 'Security',
+          band: 'PLATFORM',
+        },
+      ]);
+      await renderDetail({
+        org: organization({ vertical, modules: [override('mod_audit', 'DISABLED')] }),
+      });
+      const row = moduleRow('Audit records');
+      expect(row.getByText(/Source: BASELINE/)).toBeInTheDocument();
+      expect(row.getByText('ACTIVE')).toBeInTheDocument();
+      expect(row.getByText('Always enabled')).toBeInTheDocument();
+      expect(row.queryByRole('button')).toBeNull();
+    }
+  );
 
   it('never offers to disable or reset the vertical mandatory module', async () => {
     await renderDetail({

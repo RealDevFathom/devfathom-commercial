@@ -13,28 +13,22 @@ import {
   type HotelLandingProperty,
 } from '@/lib/hotel/landing';
 
-/**
- * H1 — the hospitality landing page.
- *
- * A HOSPITALITY workspace has no revenue, projects, tasks or invoices to show,
- * and its operating surfaces (reservations, folios) arrive with later lanes.
- * What exists today is the property onboarding walk, the property list and the
- * configuration pages, so the landing is built from exactly those, in the
- * Studio dashboard order: header → KPI ledger → the setup walk as the decision
- * panel → the property list and next steps as the watch list. Every state
- * (no access, no property, load failure) says what happened and what to do.
- */
+import type { HotelWorkspace } from '@/lib/hotel/navigation';
+
 export function HotelDashboardContent({
   landing,
+  workspaces = [],
   organizationName,
   isAdmin,
 }: {
   landing: HotelLanding;
+  workspaces?: HotelWorkspace[] | null;
   organizationName: string;
   isAdmin: boolean;
 }) {
   const properties = landing.kind === 'properties' ? landing.properties : [];
   const summary = summarizeHotelLanding(properties);
+  const hasTasks = Boolean(workspaces?.length);
   const propertyHref =
     properties.length === 1
       ? `/hotel/settings/property?branchId=${encodeURIComponent(properties[0]!.branchId)}`
@@ -76,14 +70,16 @@ export function HotelDashboardContent({
         eyebrow="Hospitality"
         heading={organizationName}
         description={
-          landing.kind === 'properties'
-            ? summary.ready
-              ? 'Every property can be activated. Reservations and folios arrive with the operating modules.'
-              : 'Property setup, where each property stands, and what to do next. Reservations and folios arrive with the operating modules.'
-            : 'Property setup lives here once a property is assigned to you.'
+          hasTasks
+            ? 'Choose a task for the property where you are working.'
+            : landing.kind === 'properties'
+              ? summary.ready
+                ? 'Every property can be activated.'
+                : 'Check which setup steps are blocking activation.'
+              : 'Property setup lives here once a property is assigned to you.'
         }
         actions={
-          landing.kind === 'properties' ? (
+          landing.kind === 'properties' && !hasTasks ? (
             <>
               <Link
                 className={buttonVariants({ variant: 'outline', size: 'lg' })}
@@ -114,6 +110,32 @@ export function HotelDashboardContent({
         }
       />
 
+      {workspaces === null ? (
+        <SectionCard title="Property tasks could not be loaded">
+          <a href="/dashboard" className={buttonVariants({ variant: 'outline', size: 'touch' })}>
+            Reload tasks
+          </a>
+        </SectionCard>
+      ) : (
+        workspaces.map(({ branchId, name, tasks }) => (
+          <SectionCard key={branchId} eyebrow="Daily work" title={name}>
+            <div className="flex flex-wrap gap-2">
+              {tasks.map(({ label, href }, index) => (
+                <Link
+                  key={href}
+                  href={href + '?branchId=' + encodeURIComponent(branchId)}
+                  className={buttonVariants({
+                    variant: index === 0 ? 'default' : 'outline',
+                    size: 'touch',
+                  })}
+                >
+                  {label}
+                </Link>
+              ))}
+            </div>
+          </SectionCard>
+        ))
+      )}
       {landing.kind === 'properties' ? (
         <>
           <section aria-label="Property setup at a glance">
@@ -149,9 +171,11 @@ export function HotelDashboardContent({
             </div>
           </section>
 
-          {properties.map((property) => (
-            <PropertySetup key={property.branchId} property={property} />
-          ))}
+          {properties
+            .filter((property) => !hasTasks || !property.checklist.ready)
+            .map((property) => (
+              <PropertySetup key={property.branchId} property={property} />
+            ))}
 
           <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <SectionCard eyebrow="Properties" title="Your properties" titleLevel={2}>
@@ -171,7 +195,7 @@ export function HotelDashboardContent({
             />
           </div>
         </>
-      ) : (
+      ) : hasTasks && landing.kind !== 'error' ? null : (
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <SectionCard
             eyebrow="Property setup"
@@ -395,10 +419,6 @@ function NextSteps({
           </li>
         ))}
       </ol>
-      <p className="mt-4 text-xs text-text-muted">
-        Rates, reservations and folios are not available in this build; your DevFathom delivery team
-        enables them.
-      </p>
     </SectionCard>
   );
 }

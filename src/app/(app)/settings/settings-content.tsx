@@ -1,5 +1,6 @@
 'use client';
 
+import { AVAILABLE_SCOPES } from '@/lib/api-scopes';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useRef, useState } from 'react';
@@ -53,7 +54,11 @@ import { ApprovalAuthenticatorSection } from './approval-authenticator-section';
 import { PrintRoutingSection } from '@/components/restaurant/print-routing-section';
 export { PrintRoutingSection };
 import { useEntitlements } from '@/components/entitlements-provider';
-import { supportsRestaurantPrintSettings, type EntitlementView } from '@/lib/module-catalog';
+import {
+  isModuleGranted,
+  supportsRestaurantPrintSettings,
+  type EntitlementView,
+} from '@/lib/module-catalog';
 import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
@@ -109,22 +114,21 @@ export function RestaurantPrintRoutingSection() {
   return supportsRestaurantPrintSettings(vertical) ? <PrintRoutingSection /> : null;
 }
 
-/**
- * Every notification category (tasks, meetings, time off, invoices, projects,
- * clients, resignations, notes, chat mentions) belongs to a workspace module a
- * pharmacy package never licenses, so pharmacy members do not see the matrix.
- */
+/** Only mount the preferences query if a licensed module can send these notifications. */
 export function WorkspaceNotificationsSection() {
-  const { vertical } = useEntitlements();
-  return vertical === 'PHARMACY' ? null : <NotificationsSection />;
+  const { enabledModules, vertical } = useEntitlements();
+  const categories = NOTIFICATION_SETTINGS.filter(({ module }) =>
+    isModuleGranted(module, enabledModules, vertical)
+  );
+  return categories.length ? <NotificationsSection categories={categories} /> : null;
 }
 
 export function SettingsContent({
   providerRefundSettings,
 }: { providerRefundSettings?: React.ReactNode } = {}) {
   const { data: session } = useSession();
-  const walletEntitlements = useEntitlements();
-  const walletModule = walletModuleForVertical(walletEntitlements.vertical);
+  const { enabledModules, modules, vertical } = useEntitlements();
+  const walletModule = walletModuleForVertical(vertical);
   const isAdmin = session?.user?.role === 'ADMIN';
 
   return (
@@ -144,18 +148,16 @@ export function SettingsContent({
             Manage your approval PIN
           </Link>
         </SectionCard>
-        {isAdmin &&
-          walletModule &&
-          walletEntitlements.modules.some((m) => m.key === walletModule && m.enabled) && (
-            <SectionCard title="Wallet loyalty card">
-              <Link
-                className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}
-                href="/settings/wallet"
-              >
-                Manage card and branch posters
-              </Link>
-            </SectionCard>
-          )}
+        {isAdmin && walletModule && modules.some((m) => m.key === walletModule && m.enabled) && (
+          <SectionCard title="Wallet loyalty card">
+            <Link
+              className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}
+              href="/settings/wallet"
+            >
+              Manage card and branch posters
+            </Link>
+          </SectionCard>
+        )}
         {providerRefundSettings}
         {/* Profile */}
         <ProfileSection />
@@ -172,7 +174,7 @@ export function SettingsContent({
         {/* Recent sign-ins (IMP-AUTH-03 — visibility half) */}
         <RecentSignInsSection />
 
-        {/* Notification preferences (IMP-AUTH-04; workspace categories, not pharmacy) */}
+        {/* Notification preferences (IMP-AUTH-04) */}
         <WorkspaceNotificationsSection />
 
         {/* Appearance */}
@@ -227,7 +229,7 @@ export function SettingsContent({
         </Card>
 
         {/* Leave the company */}
-        <ResignationSection />
+        {isModuleGranted('hr', enabledModules, vertical) && <ResignationSection />}
       </div>
 
       <SecurityDangerZone />
@@ -1051,23 +1053,29 @@ function RecentSignInsSection() {
    ============================================================ */
 const NOTIFICATION_SETTINGS: ReadonlyArray<{
   key: NotificationCategory;
+  module: string;
   label: string;
   desc: string;
 }> = [
-  { key: 'task', label: 'Tasks', desc: 'Task assignments and updates' },
-  { key: 'mention', label: 'Mentions', desc: 'When someone @mentions you in chat' },
-  { key: 'meeting', label: 'Meetings', desc: 'Meeting invites' },
-  { key: 'leave', label: 'Time off', desc: 'Decisions on your leave requests' },
-  { key: 'invoice', label: 'Invoices', desc: 'Invoice and billing activity' },
-  { key: 'project', label: 'Projects', desc: 'Project membership and files' },
-  { key: 'client', label: 'Clients', desc: 'Client and contract changes' },
-  { key: 'resignation', label: 'Resignations', desc: 'Resignation submissions and decisions' },
-  { key: 'note', label: 'Notes', desc: 'When a note is shared with you' },
+  { key: 'task', module: 'projects', label: 'Tasks', desc: 'Task assignments and updates' },
+  { key: 'mention', module: 'chat', label: 'Mentions', desc: 'When someone @mentions you in chat' },
+  { key: 'meeting', module: 'meetings', label: 'Meetings', desc: 'Meeting invites' },
+  { key: 'leave', module: 'hr', label: 'Time off', desc: 'Decisions on your leave requests' },
+  { key: 'invoice', module: 'finance', label: 'Invoices', desc: 'Invoice and billing activity' },
+  { key: 'project', module: 'projects', label: 'Projects', desc: 'Project membership and files' },
+  { key: 'client', module: 'clients', label: 'Clients', desc: 'Client and contract changes' },
+  {
+    key: 'resignation',
+    module: 'hr',
+    label: 'Resignations',
+    desc: 'Resignation submissions and decisions',
+  },
+  { key: 'note', module: 'notes', label: 'Notes', desc: 'When a note is shared with you' },
 ];
 
-function NotificationsSection() {
+function NotificationsSection({ categories }: { categories: typeof NOTIFICATION_SETTINGS }) {
   const utils = trpc.useUtils();
-  const { data: prefs, isLoading } = trpc.team.getNotificationPrefs.useQuery();
+  const { data: prefs, isLoading, isError, refetch } = trpc.team.getNotificationPrefs.useQuery();
 
   const update = trpc.team.updateNotificationPrefs.useMutation({
     // Optimistic: flip the cell in cache immediately, roll back on error,
@@ -1080,6 +1088,7 @@ function NotificationsSection() {
     },
     onError: (_err, _next, context) => {
       utils.team.getNotificationPrefs.setData(undefined, context?.prev ?? null);
+      toast.error('Could not save notification preferences. Please try again.');
     },
     onSettled: () => {
       utils.team.getNotificationPrefs.invalidate();
@@ -1090,14 +1099,9 @@ function NotificationsSection() {
   const isOn = (cat: NotificationCategory, ch: NotificationChannel) => prefs?.[cat]?.[ch] !== false;
 
   const toggle = (cat: NotificationCategory, ch: NotificationChannel, value: boolean) => {
-    // Build a full explicit matrix from current state, then flip one cell, so
-    // the persisted blob is self-contained and unambiguous.
-    const next = {} as Record<NotificationCategory, { inApp: boolean; email: boolean }>;
-    for (const s of NOTIFICATION_SETTINGS) {
-      next[s.key] = { inApp: isOn(s.key, 'inApp'), email: isOn(s.key, 'email') };
-    }
-    next[cat][ch] = value;
-    update.mutate(next);
+    // The endpoint replaces the sparse preferences object. Preserve opt-outs
+    // for modules the workspace might re-enable later.
+    update.mutate({ ...prefs, [cat]: { ...prefs?.[cat], [ch]: value } });
   };
 
   return (
@@ -1118,6 +1122,16 @@ function NotificationsSection() {
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading preferences…
           </div>
+        ) : isError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground"
+          >
+            Could not load notification preferences.
+            <Button variant="outline" size="sm" onClick={() => void refetch()}>
+              Retry
+            </Button>
+          </div>
         ) : (
           <div className="divide-y divide-border/60">
             {/* Column headers */}
@@ -1130,7 +1144,7 @@ function NotificationsSection() {
                 Email
               </span>
             </div>
-            {NOTIFICATION_SETTINGS.map((s) => (
+            {categories.map((s) => (
               <div key={s.key} className="flex items-center gap-4 py-3">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-foreground">{s.label}</p>
@@ -1140,6 +1154,7 @@ function NotificationsSection() {
                   <Switch
                     size="sm"
                     checked={isOn(s.key, 'inApp')}
+                    disabled={update.isPending}
                     aria-label={`${s.label} in-app notifications`}
                     onCheckedChange={(v) => toggle(s.key, 'inApp', v)}
                   />
@@ -1148,6 +1163,7 @@ function NotificationsSection() {
                   <Switch
                     size="sm"
                     checked={isOn(s.key, 'email')}
+                    disabled={update.isPending}
                     aria-label={`${s.label} email notifications`}
                     onCheckedChange={(v) => toggle(s.key, 'email', v)}
                   />
@@ -1460,21 +1476,6 @@ function TwoFactorSection() {
   );
 }
 
-const AVAILABLE_SCOPES = [
-  { value: '*', label: 'Full Access' },
-  { value: 'tasks:read', label: 'Tasks (read)' },
-  { value: 'tasks:write', label: 'Tasks (write)' },
-  { value: 'projects:read', label: 'Projects (read)' },
-  { value: 'projects:write', label: 'Projects (write)' },
-  { value: 'clients:read', label: 'Clients (read)' },
-  { value: 'clients:write', label: 'Clients (write)' },
-  { value: 'team:read', label: 'Team (read)' },
-  { value: 'finance:read', label: 'Finance (read)' },
-  { value: 'finance:write', label: 'Finance (write)' },
-  { value: 'meetings:read', label: 'Meetings (read)' },
-  { value: 'meetings:write', label: 'Meetings (write)' },
-];
-
 export function ApiTokensSection() {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
@@ -1484,7 +1485,9 @@ export function ApiTokensSection() {
   const noticeId = 'api-entitlement-notice';
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
-  const [selectedScopes, setSelectedScopes] = useState<string[]>(['*']);
+  const university = entitlements.vertical === 'UNIVERSITY';
+  const defaultScopes = () => (university ? ['university:integrations:read'] : ['*']);
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(defaultScopes);
   const [boundUserId, setBoundUserId] = useState<string>('');
   const [formError, setFormError] = useState('');
   const [newToken, setNewToken] = useState<string | null>(null);
@@ -1505,7 +1508,7 @@ export function ApiTokensSection() {
       setNewTokenBoundUser(result.boundUser?.name ?? null);
       setShowCreate(false);
       setName('');
-      setSelectedScopes(['*']);
+      setSelectedScopes(defaultScopes());
       setBoundUserId('');
       setFormError('');
     },
@@ -1816,13 +1819,18 @@ export function ApiTokensSection() {
                 aria-labelledby="api-token-scopes-label"
                 className="flex flex-wrap gap-1.5"
               >
-                {AVAILABLE_SCOPES.map((s) => {
+                {AVAILABLE_SCOPES.filter((s) =>
+                  university
+                    ? s.value.startsWith('university:')
+                    : !s.value.startsWith('university:')
+                ).map((s) => {
                   const isFinance = s.value.startsWith('finance:');
                   const isBlocked = isEmployeeBinding && isFinance;
                   return (
                     <button
                       key={s.value}
                       disabled={isBlocked}
+                      aria-pressed={selectedScopes.includes(s.value)}
                       onClick={() =>
                         setSelectedScopes((prev) =>
                           prev.includes(s.value)
@@ -1857,7 +1865,7 @@ export function ApiTokensSection() {
                 onClick={() => {
                   setShowCreate(false);
                   setName('');
-                  setSelectedScopes(['*']);
+                  setSelectedScopes(defaultScopes());
                   setBoundUserId('');
                 }}
                 className="rounded-lg px-3 py-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"

@@ -9,3 +9,10 @@ export type InvoiceTotal = {
 export function invoiceTotalLabel(invoice: InvoiceTotal): string {
   return moneyLabel(Number(invoice.total), invoice.currency);
 }
+
+export function invoiceRecipientName(invoice: {
+  billingName?: string | null;
+  client?: { name: string } | null;
+}) {
+  return invoice.billingName ?? invoice.client?.name ?? 'Invoice recipient';
+}

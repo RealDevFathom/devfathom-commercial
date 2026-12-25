@@ -33,6 +33,7 @@ import {
   CookingPot,
   PackageSearch,
   ShoppingCart,
+  Store,
   ListChecks,
   ShieldCheck,
   Bell,
@@ -55,8 +56,18 @@ import {
   MonitorSmartphone,
   X,
   KeyRound,
+  Wrench,
+  CreditCard,
+  Moon,
+  Brush,
+  PartyPopper,
+  Globe,
+  Cable,
+  Network,
+  Send,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { workspaceSubtitleForVertical } from '@/lib/vertical-catalog';
 import { easeOutExpo } from '@/lib/motion';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -70,13 +81,32 @@ import { useBrowserOnline } from '@/components/pharmacy/counter/use-browser-onli
 import type { TenantBrand } from '@/lib/tenant-brand';
 import { isModuleGranted, moduleForPath, verticalForModuleKey } from '@/lib/module-catalog';
 import type { EntitlementView } from '@/lib/module-catalog';
-import type { Action } from '@/lib/abac/policies';
+import { hotelTasks, type HotelCapability, type HotelTask } from '@/lib/hotel/navigation';
 import { pharmacyReportsMenuName } from '@/lib/pharmacy/navigation-titles';
 
-type NavGroup = 'Workspace' | 'Restaurant' | 'Pharmacy' | 'Hospitality' | 'Firm';
+type NavGroup = 'Workspace' | 'Restaurant' | 'Pharmacy' | 'Hospitality' | 'University' | 'Firm';
 
-/** A hospitality property capability, as the property scope check names it. */
-export type HotelCapability = Extract<Action, `hotel:${string}`>;
+export type { HotelCapability } from '@/lib/hotel/navigation';
+
+const hotelTaskIcons: Record<HotelTask['href'], typeof CalendarClock> = {
+  '/hotel/reservations': CalendarClock,
+  '/hotel/availability': ListChecks,
+  '/hotel/front-desk': ConciergeBell,
+  '/hotel/rooms': Brush,
+  '/hotel/maintenance': Wrench,
+  '/hotel/folio': ReceiptText,
+  '/hotel/payments': CreditCard,
+  '/hotel/night-audit': Moon,
+  '/hotel/reports': BarChart3,
+  '/hotel/upsell': Send,
+  '/hotel/banquets': PartyPopper,
+  '/hotel/agents': Briefcase,
+  '/hotel/channels': Globe,
+  '/hotel/api': Cable,
+  '/hotel/central-reservations': Network,
+  '/hotel/marketing': MessageSquare,
+  '/hotel/settings/rates': Landmark,
+};
 
 interface NavItem {
   label: string;
@@ -131,6 +161,13 @@ interface NavItem {
 // numbered index (recomputed after RBAC filtering so numbers stay contiguous).
 export const navigation: NavItem[] = [
   {
+    label: 'University',
+    href: '/university',
+    icon: Landmark,
+    group: 'University',
+    module: 'university-core',
+  },
+  {
     label: 'Dashboard',
     href: '/dashboard',
     icon: LayoutDashboard,
@@ -170,6 +207,7 @@ export const navigation: NavItem[] = [
   {
     label: 'Finance',
     href: '/finance',
+    pharmacyLabel: 'Workspace finance',
     icon: DollarSign,
     adminOnly: true,
     group: 'Firm',
@@ -524,6 +562,14 @@ export const navigation: NavItem[] = [
     module: 'pharmacy-core',
   },
   {
+    label: 'Online store',
+    href: '/pharmacy/settings/online-store',
+    icon: Store,
+    adminOnly: true,
+    group: 'Pharmacy',
+    module: 'pharmacy-counter',
+  },
+  {
     label: 'Branch assignments',
     href: '/pharmacy/settings/branches',
     icon: MapPin,
@@ -557,16 +603,7 @@ export const navigation: NavItem[] = [
     group: 'Pharmacy',
     module: 'pharmacy-counter',
   },
-  // H1-01 — the hospitality rail. Only configuration surfaces are here so far:
-  // every operating surface arrives with its own lane, and a nav entry pointing
-  // at a route that does not exist is a dead end (UX rule 12). Gated through
-  // explicit module ownership, so the vertical filter hides it from restaurant
-  // and pharmacy workspaces without a `/hotel` catch-all, and per entry on the
-  // capability its page checks (`hotelCapabilities`), so each entry shows to
-  // whoever holds that capability at some property and to no one else.
-  // Labelled by what it configures: the workspace "Settings" entry sits in the
-  // same rail, and two entries reading "Settings" named nothing. In the order a
-  // property is set up: the property, what it sells, then what it adds.
+  // Hotel settings and operations share the property-scoped rail.
   {
     label: 'Property',
     href: '/hotel/settings/property',
@@ -621,6 +658,14 @@ export const navigation: NavItem[] = [
     module: 'hotel-upsell',
     hotelCapabilities: ['hotel:property-admin', 'hotel:marketing'],
   },
+  ...hotelTasks.map(({ label, href, module, capability }): NavItem => ({
+    label,
+    href,
+    icon: hotelTaskIcons[href],
+    group: 'Hospitality',
+    module,
+    hotelCapabilities: [capability],
+  })),
   {
     label: 'Reviews',
     href: '/reviews',
@@ -666,7 +711,14 @@ export const navigation: NavItem[] = [
   },
 ];
 
-const GROUP_ORDER: NavGroup[] = ['Workspace', 'Restaurant', 'Pharmacy', 'Hospitality', 'Firm'];
+const GROUP_ORDER: NavGroup[] = [
+  'Workspace',
+  'Restaurant',
+  'Pharmacy',
+  'Hospitality',
+  'University',
+  'Firm',
+];
 
 type VisibleNavItem = (typeof navigation)[number];
 
@@ -757,13 +809,14 @@ const PHARMACY_MENUS: readonly TaskMenu[] = [
   },
   // DEV-913: one destination, so the bar shows it as its own entry.
   { label: 'Audit log: who did what', icon: ScrollText, hrefs: ['/audit-logs'] },
-  { label: 'Accounts', icon: Landmark, hrefs: ['/pharmacy/finance'] },
+  { label: 'Accounts', icon: Landmark, hrefs: ['/pharmacy/finance', '/finance'] },
   {
     label: 'Settings',
     icon: Settings,
     hrefs: [
       '/pharmacy',
       '/pharmacy/regulatory',
+      '/pharmacy/settings/online-store',
       '/pharmacy/settings/branches',
       '/pharmacy/settings/printers',
       '/pharmacy/settings/counters',
@@ -773,6 +826,57 @@ const PHARMACY_MENUS: readonly TaskMenu[] = [
     ],
   },
 ];
+
+const HOTEL_MENUS: readonly TaskMenu[] = [
+  { label: 'Dashboard', icon: LayoutDashboard, hrefs: ['/dashboard'] },
+  {
+    label: 'Stays',
+    icon: ConciergeBell,
+    hrefs: ['/hotel/reservations', '/hotel/availability', '/hotel/front-desk'],
+  },
+  {
+    label: 'Operations',
+    icon: ClipboardCheck,
+    hrefs: ['/hotel/rooms', '/hotel/maintenance', '/hotel/banquets'],
+  },
+  {
+    label: 'Sales',
+    icon: Globe,
+    hrefs: [
+      '/hotel/central-reservations',
+      '/hotel/channels',
+      '/hotel/agents',
+      '/hotel/upsell',
+      '/hotel/marketing',
+      '/hotel/api',
+    ],
+  },
+  {
+    label: 'Billing',
+    icon: ReceiptText,
+    hrefs: ['/hotel/folio', '/hotel/payments', '/hotel/night-audit'],
+  },
+  { label: 'Reports', icon: BarChart3, hrefs: ['/hotel/reports', '/audit-logs'] },
+  {
+    label: 'Setup',
+    icon: Settings,
+    hrefs: [
+      '/hotel/settings/property',
+      '/hotel/settings/rooms',
+      '/hotel/settings/rates',
+      '/hotel/settings/meal-plans',
+      '/hotel/settings/spaces',
+      '/hotel/settings/extras',
+      '/hotel/settings/journey',
+      '/organization',
+      '/settings',
+    ],
+  },
+];
+
+function groupHotelNavigation(items: readonly NavItem[]) {
+  return groupTaskNavigation(items, HOTEL_MENUS, { label: 'More', icon: LayoutGrid });
+}
 
 const RESTAURANT_MENUS: readonly TaskMenu[] = [
   {
@@ -891,6 +995,7 @@ export function visibleNavigation(
         !isModuleGranted(moduleKey, entitlements.enabledModules, entitlements.vertical)
       )
         return false;
+      if (item.group === 'University' && entitlements.vertical !== 'UNIVERSITY') return false;
       if (item.group === 'Hospitality')
         return (item.hotelCapabilities ?? []).some((capability) =>
           hotelCapabilities.includes(capability)
@@ -1008,7 +1113,14 @@ export function useVisibleNavigation() {
   // labels with icons, never by numeric prefixes.
   const pharmacy = entitlements.vertical === 'PHARMACY';
 
-  return { bestMatch, filteredNav, indexByHref, pharmacy };
+  return {
+    bestMatch,
+    filteredNav,
+    indexByHref,
+    pharmacy,
+    hospitality: entitlements.vertical === 'HOSPITALITY',
+    vertical: entitlements.vertical,
+  };
 }
 
 interface SidebarProps {
@@ -1040,11 +1152,16 @@ export function Sidebar({
   // presents the last person as the one at the computer.
   const browserOnline = useBrowserOnline();
   const { icons } = usePreferences();
-  const { bestMatch, filteredNav, indexByHref, pharmacy } = useVisibleNavigation();
-  const numbered = icons !== 'architectural' && !pharmacy;
-  // DEV-497: a pharmacy drawer uses the same task menus as the desktop bar.
-  const sections = pharmacy
-    ? groupPharmacyNavigation(filteredNav, { onboarding: pharmacyOnboarding }).map((section) => ({
+  const { bestMatch, filteredNav, indexByHref, pharmacy, hospitality, vertical } =
+    useVisibleNavigation();
+  const numbered = icons !== 'architectural' && !pharmacy && !hospitality;
+  const grouped = hospitality
+    ? groupHotelNavigation(filteredNav)
+    : pharmacy
+      ? groupPharmacyNavigation(filteredNav, { onboarding: pharmacyOnboarding })
+      : null;
+  const sections = grouped
+    ? grouped.map((section) => ({
         key: section.label,
         heading:
           section.items.length > 1 || section.items[0]?.label !== section.label
@@ -1113,7 +1230,7 @@ export function Sidebar({
                 pharmacy ? 'text-xs' : 'text-[9px]'
               )}
             >
-              {pharmacy ? 'Pharmacy workspace' : 'Company workspace'}
+              {workspaceSubtitleForVertical(vertical)}
             </span>
           </div>
         )}
@@ -1306,6 +1423,11 @@ export function TopNavigation({ pharmacyOnboarding = false }: { pharmacyOnboardi
   const { vertical } = useEntitlements();
   const visible = useVisibleNavigation();
   const { bestMatch, filteredNav } = visible;
+  if (vertical === 'HOSPITALITY') {
+    return (
+      <GroupedTopNavigation sections={groupHotelNavigation(filteredNav)} bestMatch={bestMatch} />
+    );
+  }
   if (vertical === 'PHARMACY') {
     const sections = groupPharmacyNavigation(filteredNav, { onboarding: pharmacyOnboarding });
     return <GroupedTopNavigation sections={sections} bestMatch={bestMatch} />;
@@ -1334,7 +1456,7 @@ function ActivePill() {
 }
 
 /**
- * Pharmacy and restaurant desktop navigation. Destinations sit in a
+ * Grouped desktop navigation. Destinations sit in a
  * handful of task menus (disclosure buttons, so links keep their own keyboard
  * and `aria-current` semantics); the bar wraps rather than scrolls, so no entry
  * is ever cut off. The menu holding the current page wears the active pill and

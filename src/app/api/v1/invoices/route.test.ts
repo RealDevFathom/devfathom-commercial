@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/api-auth', () => ({
+  canIncludeAdminResource: () => true,
   withApiAuth: (_scope: string, handler: unknown) => handler,
 }));
 vi.mock('@/server/activity', () => ({ logActivity: mocks.logActivity }));
@@ -50,8 +51,24 @@ describe('POST /api/v1/invoices money calculation', () => {
     mocks.create.mockImplementation(async ({ data }) => ({
       ...data,
       id: 'invoice-1',
-      client: { name: 'Acme' },
+      client: data.clientId ? { name: 'Acme' } : null,
     }));
+  });
+
+  it('can issue an independent invoice with no client or project lookup', async () => {
+    const db = tenantDb();
+    const response = await post(
+      { clientId: undefined, billingName: '  Sam  ', billingEmail: 'sam@example.com' },
+      db
+    );
+    expect(response.status).toBe(201);
+    expect((await response.json()).data).toMatchObject({
+      clientId: null,
+      billingName: 'Sam',
+      billingEmail: 'sam@example.com',
+    });
+    expect(db.client.findFirst).not.toHaveBeenCalled();
+    expect(db.project.findFirst).not.toHaveBeenCalled();
   });
 
   it('rounds each half-cent line and the tax half up before persisting totals', async () => {

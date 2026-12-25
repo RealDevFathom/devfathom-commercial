@@ -38,6 +38,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
@@ -46,6 +47,7 @@ import { NotesContent } from '@/app/(app)/notes/notes-content';
 import { uploadAttachment } from '@/lib/chat/upload-client';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
+import { invoiceTotalLabel } from '@/lib/finance/invoice-display';
 import { moneyListLabel } from '@/lib/finance/currency';
 import { clientInvoiceTotals } from '@/lib/finance/client-invoice-totals';
 
@@ -117,6 +119,10 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'ADMIN';
+  const { enabledModules } = useEntitlements();
+  const finance = isAdmin && enabledModules.includes('finance');
+  const projects = enabledModules.includes('projects');
+  const notes = enabledModules.includes('notes');
   const { data: client, isLoading } = trpc.clients.getById.useQuery({ id: clientId });
 
   const statusSelectId = useId();
@@ -451,14 +457,16 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
       <Tabs defaultValue="overview" className="space-y-6">
         <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="projects">Projects ({client.projects.length})</TabsTrigger>
-          {isAdmin && (
+          {projects && (
+            <TabsTrigger value="projects">Projects ({client.projects.length})</TabsTrigger>
+          )}
+          {finance && (
             <TabsTrigger value="invoices">Invoices ({client.invoices.length})</TabsTrigger>
           )}
           {isAdmin && (
             <TabsTrigger value="contracts">Contracts ({client.contracts.length})</TabsTrigger>
           )}
-          <TabsTrigger value="notes">Notes</TabsTrigger>
+          {notes && <TabsTrigger value="notes">Notes</TabsTrigger>}
           <TabsTrigger value="contacts">Contacts ({client.contacts.length})</TabsTrigger>
           <TabsTrigger value="activity">Activity</TabsTrigger>
         </TabsList>
@@ -486,13 +494,17 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                       </p>
                     </div>
                   )}
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                      Projects
-                    </p>
-                    <p className="text-sm font-medium text-foreground">{client.projects.length}</p>
-                  </div>
-                  {isAdmin && (
+                  {projects && (
+                    <div>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                        Projects
+                      </p>
+                      <p className="text-sm font-medium text-foreground">
+                        {client.projects.length}
+                      </p>
+                    </div>
+                  )}
+                  {finance && (
                     <>
                       <div>
                         <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
@@ -561,16 +573,18 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
         </TabsContent>
 
         {/* PROJECTS */}
-        <TabsContent value="projects">
-          <ClientProjectsTab
-            clientId={clientId}
-            clientName={client.name}
-            projects={client.projects}
-          />
-        </TabsContent>
+        {projects && (
+          <TabsContent value="projects">
+            <ClientProjectsTab
+              clientId={clientId}
+              clientName={client.name}
+              projects={client.projects}
+            />
+          </TabsContent>
+        )}
 
         {/* INVOICES — admin only */}
-        {isAdmin && (
+        {finance && (
           <TabsContent value="invoices">
             {client.invoices.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-20">
@@ -598,7 +612,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                           </div>
                           <div className="flex items-center gap-4">
                             <span className="text-sm font-semibold text-foreground tabular-nums">
-                              ${Number(inv.total).toLocaleString()}
+                              {invoiceTotalLabel(inv)}
                             </span>
                             <span
                               className={cn(
@@ -632,9 +646,11 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
         )}
 
         {/* NOTES */}
-        <TabsContent value="notes">
-          <NotesContent clientId={clientId} embedded />
-        </TabsContent>
+        {notes && (
+          <TabsContent value="notes">
+            <NotesContent clientId={clientId} embedded />
+          </TabsContent>
+        )}
 
         {/* CONTACTS */}
         <TabsContent value="contacts">
@@ -938,7 +954,7 @@ function ClientProjectsTab({
 }) {
   const router = useRouter();
   const utils = trpc.useUtils();
-  const { data: team } = trpc.team.getAll.useQuery();
+  const { data: team } = trpc.projects.memberOptions.useQuery();
 
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
@@ -1174,6 +1190,8 @@ function ClientContractsTab({
 }) {
   const utils = trpc.useUtils();
   const statusSelectId = useId();
+  const { enabledModules } = useEntitlements();
+  const projectsEnabled = enabledModules.includes('projects');
   const projectSelectId = useId();
 
   // IMP-CLI-05: per-client total contracted value, grouped by currency.
@@ -1329,7 +1347,7 @@ function ClientContractsTab({
         status,
         value: numericValue ?? null,
         currency,
-        projectId: projectId || null,
+        projectId: projectsEnabled ? projectId || null : undefined,
         startDate: toDate(startDate) ?? null,
         endDate: toDate(endDate) ?? null,
         signedAt: toDate(signedAt) ?? null,
@@ -1343,7 +1361,7 @@ function ClientContractsTab({
         status,
         value: numericValue,
         currency,
-        projectId: projectId || undefined,
+        projectId: projectsEnabled ? projectId || undefined : undefined,
         startDate: toDate(startDate),
         endDate: toDate(endDate),
         signedAt: toDate(signedAt),
@@ -1481,27 +1499,29 @@ function ClientContractsTab({
                   />
                 </div>
               </div>
-              <div>
-                <label
-                  htmlFor={projectSelectId}
-                  className="block text-xs font-medium text-foreground mb-1"
-                >
-                  Linked Project
-                </label>
-                <StudioSelect
-                  id={projectSelectId}
-                  value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">No project</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </StudioSelect>
-              </div>
+              {projectsEnabled && (
+                <div>
+                  <label
+                    htmlFor={projectSelectId}
+                    className="block text-xs font-medium text-foreground mb-1"
+                  >
+                    Linked Project
+                  </label>
+                  <StudioSelect
+                    id={projectSelectId}
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">No project</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </StudioSelect>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">Start Date</label>
                 <input
@@ -1760,24 +1780,26 @@ function ClientContractsTab({
                             </>
                           ) : (
                             <>
-                              {c.value != null && Number(c.value) > 0 && (
-                                <button
-                                  onClick={() => generateInvoice.mutate({ contractId: c.id })}
-                                  disabled={
-                                    generateInvoice.isPending &&
-                                    generateInvoice.variables?.contractId === c.id
-                                  }
-                                  title="Generate draft invoice from value"
-                                  className="rounded-lg border border-border bg-card p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors disabled:opacity-50"
-                                >
-                                  {generateInvoice.isPending &&
-                                  generateInvoice.variables?.contractId === c.id ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <FileText className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                              )}
+                              {enabledModules.includes('finance') &&
+                                c.value != null &&
+                                Number(c.value) > 0 && (
+                                  <button
+                                    onClick={() => generateInvoice.mutate({ contractId: c.id })}
+                                    disabled={
+                                      generateInvoice.isPending &&
+                                      generateInvoice.variables?.contractId === c.id
+                                    }
+                                    title="Generate draft invoice from value"
+                                    className="rounded-lg border border-border bg-card p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors disabled:opacity-50"
+                                  >
+                                    {generateInvoice.isPending &&
+                                    generateInvoice.variables?.contractId === c.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <FileText className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                )}
                               <button
                                 onClick={() => openEdit(c)}
                                 title="Edit"

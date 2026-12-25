@@ -15,7 +15,7 @@ export async function assertControlledWarehouseStorage(
     throw new PharmacyInventoryError('UNSALEABLE_DESTINATION', 'Scan a safe for controlled stock.');
   const user = await db.user.findFirst({
     where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },
-    include: { organizationRole: { include: { permissions: true } }, permissionOverrides: true },
+    select: { id: true, role: true, department: true, status: true },
   });
   if (!user || !(await can(user, 'pharmacy:dispense', undefined, { db, now: at })))
     throw new PharmacyInventoryError(

@@ -1,13 +1,52 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ withPlatformDb: vi.fn() }));
+const mocks = vi.hoisted(() => ({ withPlatformDb: vi.fn(), withTenantDb: vi.fn() }));
 
-vi.mock('@/lib/tenancy/scoped-db', () => ({ withPlatformDb: mocks.withPlatformDb }));
+vi.mock('@/lib/tenancy/scoped-db', () => mocks);
 
-import { resolveOrganizationEntitlements } from './entitlements';
+import {
+  resolveCurrentOrganizationEntitlements,
+  resolveOrganizationEntitlements,
+  resolvePlatformOrganizationEntitlements,
+} from './entitlements';
 
 describe('baseline entitlement resolution', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['HOSPITALITY', 2],
+    ['UNIVERSITY', 10],
+    ['AGENCY', 10],
+  ] as const)(
+    'applies the hotel seat ceiling only to hospitality (%s)',
+    async (vertical, expected) => {
+      const db = {
+        organization: {
+          findUnique: vi
+            .fn()
+            .mockResolvedValue({ id: 'org_1', seatLimit: 10, packageId: null, vertical }),
+        },
+        organizationModule: { findMany: vi.fn().mockResolvedValue([]) },
+        organizationLimit: {
+          findMany: vi.fn().mockResolvedValue([{ key: 'hotel.users.max', value: 2 }]),
+        },
+        user: { count: vi.fn().mockResolvedValue(1) },
+        platformModule: { findMany: vi.fn().mockResolvedValue([]) },
+        platformContract: { findMany: vi.fn().mockResolvedValue([]) },
+      };
+      const snapshot = await resolvePlatformOrganizationEntitlements('org_1', db as never);
+      expect(snapshot.seatLimit).toBe(expected);
+      expect(mocks.withPlatformDb).not.toHaveBeenCalled();
+      expect(mocks.withTenantDb).not.toHaveBeenCalled();
+      expect(snapshot.enabledModules).toEqual(vertical === 'UNIVERSITY' ? ['audit'] : []);
+
+      mocks.withTenantDb.mockImplementationOnce((_id, run) => run(db));
+      mocks.withPlatformDb.mockImplementationOnce((run) => run(db));
+      const current = await resolveCurrentOrganizationEntitlements('org_1');
+      expect(current).toEqual(snapshot);
+      expect(mocks.withPlatformDb).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('always enables baseline modules and ignores package or override plumbing', async () => {
     const now = new Date('2026-09-02T00:00:00.000Z');
@@ -209,5 +248,104 @@ describe('DEV-913 pharmacy audit log entitlement', () => {
     );
     const result = await resolveOrganizationEntitlements('org_1', db as never, now);
     expect(result.enabledModules).toEqual(['audit']);
+  });
+});
+
+describe('current entitlement snapshots', () => {
+  const moduleId = 'mod_academics';
+  const moduleKey = 'university-academics';
+
+  function gate() {
+    let open!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { wait, open };
+  }
+
+  it('shares queued reads by tenant, releases the tenant connection, and observes a revocation while a prior snapshot is still finishing', async () => {
+    const connection = gate();
+    const firstControlRead = gate();
+    const controlStarted = gate();
+    const disabled = new Set<string>();
+    const held = new Set<string>();
+    mocks.withTenantDb.mockImplementation(async (id, read) => {
+      await connection.wait;
+      held.add(id);
+      try {
+        return await read({
+          organization: {
+            findUnique: () => ({ id, seatLimit: 5, packageId: id, vertical: 'UNIVERSITY' }),
+          },
+          organizationModule: {
+            findMany: () =>
+              disabled.has(id)
+                ? [
+                    {
+                      moduleId,
+                      status: 'DISABLED',
+                      seatLimit: null,
+                      startsAt: new Date(0),
+                      expiresAt: null,
+                      overrides: null,
+                    },
+                  ]
+                : [],
+          },
+          organizationLimit: { findMany: () => [] },
+          user: { count: () => 1 },
+        });
+      } finally {
+        held.delete(id);
+      }
+    });
+    let firstAlpha = true;
+    mocks.withPlatformDb.mockImplementation(async (read) =>
+      read({
+        platformModule: {
+          findMany: () => [
+            { id: moduleId, key: moduleKey, name: 'Academics', band: 'VERTICAL_OPTIONAL' },
+          ],
+        },
+        platformContract: { findMany: () => [] },
+        platformPackage: {
+          findUnique: async ({ where }: { where: { id: string } }) => {
+            expect(held.has(where.id)).toBe(false);
+            if (where.id === 'alpha' && firstAlpha) {
+              firstAlpha = false;
+              controlStarted.open();
+              await firstControlRead.wait;
+            }
+            return { moduleLinks: [{ limits: null, module: { id: moduleId, active: true } }] };
+          },
+        },
+      })
+    );
+    const prior = resolveCurrentOrganizationEntitlements('alpha');
+    expect(resolveCurrentOrganizationEntitlements('alpha')).toBe(prior);
+    const other = resolveCurrentOrganizationEntitlements('bravo');
+    expect(other).not.toBe(prior);
+    connection.open();
+    await controlStarted.wait;
+    disabled.add('alpha');
+    const fresh = await resolveCurrentOrganizationEntitlements('alpha');
+    expect(fresh.enabledModules).not.toContain(moduleKey);
+    firstControlRead.open();
+    expect((await prior).enabledModules).toContain(moduleKey);
+    expect((await other).organizationId).toBe('bravo');
+    disabled.delete('alpha');
+    expect((await resolveCurrentOrganizationEntitlements('alpha')).enabledModules).toContain(
+      moduleKey
+    );
+  });
+
+  it('drops failed queued reads so the tenant can retry immediately', async () => {
+    mocks.withTenantDb
+      .mockRejectedValueOnce(new Error('connection one'))
+      .mockRejectedValueOnce(new Error('connection two'));
+    const first = resolveCurrentOrganizationEntitlements('retry');
+    expect(resolveCurrentOrganizationEntitlements('retry')).toBe(first);
+    await expect(first).rejects.toThrow('connection one');
+    await expect(resolveCurrentOrganizationEntitlements('retry')).rejects.toThrow('connection two');
   });
 });

@@ -59,6 +59,6 @@ describe('UtilizationBar', () => {
 
       expect(progressbar).toHaveValue(expectedValue);
       expect(progressbar.firstElementChild).toHaveStyle({ width: expectedWidth });
-    },
+    }
   );
 });

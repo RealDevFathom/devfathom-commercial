@@ -115,3 +115,15 @@ it.each([
   const { getByRole } = render(page);
   expect(getByRole('link', { name: /Try the demo/ })).toHaveAttribute('href', href);
 });
+
+it('keeps a university tenant on its own tour even with a different vertical query', async () => {
+  mocks.actor.mockResolvedValue(null);
+  mocks.shared = false;
+  mocks.organization.mockResolvedValue({ id: 'campus', vertical: 'UNIVERSITY' });
+  const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+  vi.mocked(withTenantDb).mockResolvedValueOnce({ connections: [], enforced: false });
+  const page = await LoginPage({ searchParams: Promise.resolve({ vertical: 'restaurant' }) });
+  const { getByRole, queryByRole } = render(page);
+  expect(getByRole('link', { name: /Try the demo/ })).toHaveAttribute('href', '/demo/university');
+  expect(queryByRole('link', { name: /Unlock a till/ })).toBeNull();
+});

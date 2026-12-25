@@ -7,7 +7,7 @@
 **Depth in everything we build.**
 
 A multi-tenant point-of-sale and AI growth platform for businesses in Pakistan,
-with dedicated verticals for **pharmacies**, **restaurants** and **hotels**, plus
+with dedicated verticals for **pharmacies**, **restaurants**, **hotels** and **universities**, plus
 a shared company workspace and a seller control plane.
 
 </div>
@@ -109,17 +109,24 @@ of live gateway authorization. Printing supports browser output and a local ESC/
 bridge running on the till PC. Physical hardware has not been validated, and cash
 drawer kick is not implemented. See [printing operations](./docs/product/modules/printing.md).
 
-### 🏨 Hotel — `src/app/(app)/hotel` _(in progress)_
+### 🏨 Hotel — `src/app/(app)/hotel`
 
-Currently setup/configuration only, under **Hotel settings**:
+- Property setup, roles, inventory, pricing, extras and meal plans
+- Availability, group reservations, waitlists, front desk and housekeeping
+- Folios, recorded payments and refunds, daily close and reporting
+- Direct booking, guest links, agencies, maintenance, events and chain search
+- Consent-based guest messaging in a sandbox, partner availability and GL exports
 
-- **Property** profile and staff property assignments
-- **Rooms** — room types, rooms, beds, room blocks and room status events
-- **Meal plans**, **extras**
-- **Function spaces** and space bookings
-- **Guest journey** templates
+See [Hotel operations](docs/dev/hotel-operations.md) for package boundaries and
+external integration limits. Try a synthetic shift in [Harbour Light](docs/demo-hotel.md).
 
-Front-desk operations (reservations, check-in/out, folios) are not built yet.
+### University — Pakistan
+
+The staff workspace at `/university` covers admissions, academics, student finance, research,
+campus services and HEC reporting. Applicants use `/apply` and learners use `/student` on
+their university’s tenant host. Both portals support English and Urdu. See the
+[Pakistan university operating guide](docs/university/pakistan.md) for provisioning, fee
+reconciliation, connector contracts and cohort cutover.
 
 ## Platform features
 

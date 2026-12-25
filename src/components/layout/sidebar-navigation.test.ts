@@ -411,9 +411,9 @@ describe('pharmacy navigation', () => {
 
 describe('hospitality navigation', () => {
   const hotelModules = ['hotel-core', 'hotel-banquets', 'hotel-upsell'];
-  const everyRailCapability = ['hotel:property-admin', 'hotel:rates', 'hotel:marketing'] as const;
+  const setupCapabilities = ['hotel:property-admin', 'hotel:rates', 'hotel:marketing'] as const;
 
-  it('defines the hospitality group in setup order, each entry with the capability its page checks', () => {
+  it('lists hotel settings and tasks in order with the capabilities their pages check', () => {
     expect(
       navigation
         .filter((item) => item.group === 'Hospitality')
@@ -425,31 +425,68 @@ describe('hospitality navigation', () => {
       ['/hotel/settings/spaces', ['hotel:property-admin']],
       ['/hotel/settings/extras', ['hotel:property-admin']],
       ['/hotel/settings/journey', ['hotel:property-admin', 'hotel:marketing']],
+      ['/hotel/reservations', ['hotel:reservations']],
+      ['/hotel/availability', ['hotel:reservations']],
+      ['/hotel/front-desk', ['hotel:front-desk']],
+      ['/hotel/rooms', ['hotel:housekeeping']],
+      ['/hotel/banquets', ['hotel:banquets']],
+      ['/hotel/maintenance', ['hotel:maintenance']],
+      ['/hotel/folio', ['hotel:folio']],
+      ['/hotel/payments', ['hotel:payments']],
+      ['/hotel/night-audit', ['hotel:night-audit']],
+      ['/hotel/channels', ['hotel:channels']],
+      ['/hotel/agents', ['hotel:agents']],
+      ['/hotel/upsell', ['hotel:marketing']],
+      ['/hotel/marketing', ['hotel:marketing']],
+      ['/hotel/api', ['hotel:api-admin']],
+      ['/hotel/central-reservations', ['hotel:reservations']],
+      ['/hotel/reports', ['hotel:reports-financial']],
+      ['/hotel/settings/rates', ['hotel:rates']],
     ]);
   });
 
-  it('keeps restaurant and pharmacy entries out of a hospitality workspace holding every hotel capability', () => {
+  it('shows only permitted hotel routes and excludes other verticals even with their modules', () => {
     const visible = visibleNavigation(
       {
         vertical: 'HOSPITALITY',
-        enabledModules: [...hotelModules, 'restaurant-core', 'pharmacy-core', 'pharmacy-counter'],
+        enabledModules: [
+          ...hotelModules,
+          'restaurant-core',
+          'pharmacy-core',
+          'pharmacy-counter',
+          'university-core',
+        ],
       },
       'ADMIN',
-      everyRailCapability
+      setupCapabilities
     );
     expect(
-      visible.filter((item) => item.group === 'Restaurant' || item.group === 'Pharmacy')
+      visible.filter(
+        (item) =>
+          item.group === 'Restaurant' || item.group === 'Pharmacy' || item.group === 'University'
+      )
     ).toEqual([]);
-    expect(visible.filter((item) => item.group === 'Hospitality')).toHaveLength(6);
+    expect(visible.filter((item) => item.group === 'Hospitality').map((item) => item.href)).toEqual(
+      [
+        '/hotel/settings/property',
+        '/hotel/settings/rooms',
+        '/hotel/settings/meal-plans',
+        '/hotel/settings/spaces',
+        '/hotel/settings/extras',
+        '/hotel/settings/journey',
+        '/hotel/upsell',
+        '/hotel/settings/rates',
+      ]
+    );
   });
 
-  it.each(['RESTAURANT', 'PHARMACY', 'AGENCY'] as const)(
-    'keeps every hospitality entry out of %s even with every hotel module and capability',
+  it.each(['RESTAURANT', 'PHARMACY', 'AGENCY', 'UNIVERSITY'] as const)(
+    'keeps hospitality entries out of %s even with hotel modules and setup capabilities',
     (vertical) => {
       const visible = visibleNavigation(
         { vertical, enabledModules: hotelModules },
         'ADMIN',
-        everyRailCapability
+        setupCapabilities
       );
       expect(visible.filter((item) => item.group === 'Hospitality')).toEqual([]);
     }

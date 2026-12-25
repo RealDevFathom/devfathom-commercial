@@ -1,6 +1,7 @@
 import {
   AGENCY_MODULES,
   HOSPITALITY_MODULES,
+  UNIVERSITY_MODULES,
   PHARMACY_MODULES,
   RESTAURANT_MODULES,
   type OrganizationVertical,
@@ -36,8 +37,9 @@ const sharedModules = [
   ['identity', 'Enterprise SSO', 'Security', '/organization/authentication', 'PLATFORM'],
   ['scim', 'SCIM provisioning', 'Security', '/organization/provisioning', 'PLATFORM'],
   ['data', 'Data controls', 'Governance', '/organization/data', 'PLATFORM'],
-  ['pharmacy-core', 'Pharmacy Core', 'Pharmacy', '/pharmacy', 'PLATFORM'],
-  ['pharmacy-dispensing', 'Pharmacy Dispensing', 'Pharmacy', '/pharmacy/prescriptions', 'PLATFORM'],
+  ['projects', 'Projects', 'Delivery', '/projects', 'PLATFORM'],
+  ['clients', 'Clients', 'Delivery', '/clients', 'PLATFORM'],
+  ['finance', 'Finance', 'Operations', '/finance', 'PLATFORM'],
 ] as const;
 
 /** The single registry used by catalog sync, entitlement resolution, and UI compatibility. */
@@ -63,7 +65,7 @@ export const MODULE_CATALOG: readonly ModuleDefinition[] = [
     ...module,
     band: module.mandatory ? ('VERTICAL_CORE' as const) : ('VERTICAL_OPTIONAL' as const),
   })),
-  ...HOSPITALITY_MODULES.map((module) => ({
+  ...[...HOSPITALITY_MODULES, ...UNIVERSITY_MODULES].map((module) => ({
     ...module,
     band: module.mandatory ? ('VERTICAL_CORE' as const) : ('VERTICAL_OPTIONAL' as const),
   })),
@@ -97,18 +99,44 @@ export type EntitlementView = {
 };
 
 /**
- * §2.3 / §6 — the vertical that owns a platform-module key. Restaurant module
- * keys are defined by the single server-owned vertical catalog; every other
- * catalog module belongs to the AGENCY platform registry. The enablement guard
- * consults this rather than branching on the vertical inline, so the key list
- * lives only in the catalog.
+ * Built-in ownership is authoritative even during a rolling catalog migration.
+ * Custom catalog entries keep their operator-defined vertical. Compatibility
+ * alone never grants a module or a member capability.
  */
+export function isModuleCompatibleWithVertical(
+  module: { key: string; vertical?: OrganizationVertical | null },
+  vertical: OrganizationVertical | null | undefined
+): boolean {
+  const definition = MODULES_BY_KEY.get(module.key);
+  const owner = definition ? definition.vertical : module.vertical;
+  return owner == null || owner === vertical;
+}
+
 export function verticalForModuleKey(key: string): OrganizationVertical | null {
   return MODULES_BY_KEY.get(key)?.vertical ?? null;
 }
 
 export function moduleDefinitionForKey(key: string): ModuleDefinition | undefined {
   return MODULES_BY_KEY.get(key);
+}
+
+// Shared Finance is independent. Show a source report only when its native
+// modules are also licensed. The server checks branch reach and permissions.
+export function operationalFinanceSource({
+  vertical,
+  enabledModules,
+}: Pick<EntitlementView, 'vertical' | 'enabledModules'>) {
+  const has = (key: string) => enabledModules.includes(key);
+  if (!has('finance')) return null;
+  if (
+    vertical === 'RESTAURANT' &&
+    has('restaurant-core') &&
+    (has('restaurant-pos') || has('restaurant-purchasing'))
+  )
+    return 'restaurant';
+  if (vertical === 'PHARMACY' && has('pharmacy-finance') && has('pharmacy-reports'))
+    return 'pharmacy';
+  return null;
 }
 
 /**
@@ -138,6 +166,7 @@ export function isModuleGranted(
   enabledModules: readonly string[],
   vertical?: OrganizationVertical | null
 ): boolean {
+  if (vertical && !isModuleCompatibleWithVertical({ key: moduleKey }, vertical)) return false;
   return (
     MODULES_BY_KEY.get(moduleKey)?.band === 'BASELINE' ||
     isVerticalBaselineModule(vertical, moduleKey) ||
@@ -146,10 +175,9 @@ export function isModuleGranted(
 }
 
 /**
- * DEV-913: shared modules that are part of one vertical's core, whatever the
- * plan. Every pharmacy workspace keeps its audit log ("who did what") for the
- * owner and administrators: a package, contract or override can neither omit
- * nor disable it there. Other verticals still buy `audit` as before.
+ * DEV-913: pharmacy and university workspaces keep their audit logs across
+ * plans. A package, contract or override cannot disable them. Other verticals
+ * still buy `audit` as before.
  * `resolveOrganizationEntitlements` reports these as BASELINE for the vertical,
  * so the tRPC module gate, the route gate and the navigation agree.
  */
@@ -157,6 +185,7 @@ const VERTICAL_BASELINE_MODULES: Readonly<
   Partial<Record<OrganizationVertical, readonly string[]>>
 > = {
   PHARMACY: ['audit'],
+  UNIVERSITY: ['audit'],
 };
 
 export function verticalBaselineModules(
@@ -177,6 +206,7 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   projects: 'projects',
   trelloImport: 'projects',
   finance: 'finance',
+  operationalFinance: 'finance',
   clients: 'clients',
   chat: 'chat',
   team: 'hr',
@@ -318,10 +348,29 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   // DEV-931: every pharmacy member's own approval PIN ("Your PIN" in Settings).
   pharmacyPin: 'pharmacy-core',
   hotelProperty: 'hotel-core',
+  hotelJourneys: 'hotel-upsell',
+  hotelMarketing: 'hotel-marketing',
   // H1-07 (MEAL-01): the meal plans a property sells are commercial
   // configuration every hospitality tenant holds, so they gate on the mandatory
   // Hotel Core module; the per-procedure capability is `hotel:rates`.
   hotelRates: 'hotel-core',
+  // Hotel MVP: reservations and their availability are the Reservations module;
+  // the folio ledger is Folio and Billing. Housekeeping is part of operating
+  // any property, so it rides on the mandatory Hotel Core (capability
+  // `hotel:housekeeping`).
+  hotelReservations: 'hotel-reservations',
+  hotelEvents: 'hotel-banquets',
+  hotelFrontDesk: 'hotel-front-desk',
+  hotelFolios: 'hotel-folio',
+  hotelPayments: 'hotel-payments',
+  hotelNightAudit: 'hotel-night-audit',
+  hotelChannels: 'hotel-channels',
+  hotelAgents: 'hotel-agents',
+  hotelApi: 'hotel-api',
+  hotelCentral: 'hotel-crs',
+  hotelReports: 'hotel-reports',
+  hotelMaintenance: 'hotel-maintenance',
+  hotelHousekeeping: 'hotel-core',
 };
 
 /**
@@ -368,6 +417,14 @@ export function alternativeModulesForProcedure(path: string): readonly string[] 
 }
 
 export function moduleForProcedure(path: string): string | null {
+  if (path === 'organizationAdmin.updateBrand') return 'branding';
+  if (path === 'organizationAdmin.addDomain' || path === 'organizationAdmin.retryDomain')
+    return 'domains';
+  if (
+    path === 'organizationAdmin.createScimToken' ||
+    path === 'organizationAdmin.scheduleScimRetirement'
+  )
+    return 'scim';
   // Inviting workspace users is baseline administration in every vertical.
   if (path === 'team.inviteMember') return 'admin';
   if (
@@ -389,6 +446,8 @@ export function moduleForProcedure(path: string): string | null {
 }
 
 export function moduleForApiScope(scope: string): string | null {
+  if (scope === 'university:integrations:read' || scope === 'university:integrations:write')
+    return 'university-core';
   const domain = scope.split(':')[0];
   if (domain === 'tasks' || domain === 'projects') return 'projects';
   if (domain === 'team') return 'hr';
@@ -409,6 +468,28 @@ export function moduleForApiScope(scope: string): string | null {
  * catalog instead of repeating module strings in the sidebar.
  */
 export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
+  ...UNIVERSITY_MODULES.filter((module) => !module.mandatory).map(
+    (module) => [module.routePrefix, module.key] as const
+  ),
+  ['/university/student-support', 'university-academics'],
+  ['/university/community', 'university-services'],
+  ['/university', 'university-core'],
+  ['/hotel/reservations', 'hotel-reservations'],
+  ['/hotel/banquets', 'hotel-banquets'],
+  ['/hotel/upsell', 'hotel-upsell'],
+  ['/hotel/marketing', 'hotel-marketing'],
+  ['/hotel/availability', 'hotel-reservations'],
+  ['/hotel/front-desk', 'hotel-front-desk'],
+  ['/hotel/rooms', 'hotel-core'],
+  ['/hotel/maintenance', 'hotel-maintenance'],
+  ['/hotel/folio', 'hotel-folio'],
+  ['/hotel/payments', 'hotel-payments'],
+  ['/hotel/channels', 'hotel-channels'],
+  ['/hotel/agents', 'hotel-agents'],
+  ['/hotel/api', 'hotel-api'],
+  ['/hotel/central-reservations', 'hotel-crs'],
+  ['/hotel/reports', 'hotel-reports'],
+  ['/hotel/night-audit', 'hotel-night-audit'],
   ['/hotel/settings', 'hotel-core'],
   // R-lane (WHA-210): the OCR menu-import review console. Listed before the
   // restaurant core catch-all because `moduleForPath` takes the first prefix match.
@@ -470,6 +551,7 @@ export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
   ['/pharmacy/reports', 'pharmacy-reports'],
   ['/pharmacy/medicines', 'pharmacy-core'],
   ['/pharmacy/settings/branches', 'pharmacy-core'],
+  ['/pharmacy/settings/online-store', 'pharmacy-counter'],
   ['/pharmacy/settings/data-export', 'pharmacy-core'],
   ['/pharmacy/settings/provider-refunds', 'pharmacy-core'],
   ['/pharmacy/settings/pharmacist-check', 'pharmacy-core'],

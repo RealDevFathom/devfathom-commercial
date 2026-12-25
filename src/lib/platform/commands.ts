@@ -22,6 +22,7 @@ import { ActivationPreflightError, PlatformSecurityError } from '@/lib/platform/
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { verifyTotp } from '@/lib/totp';
+import { universityReadiness } from '@/lib/university/readiness';
 import { type ScopedDb, withOrganizationDefaults, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { revokeOperatorSessions } from '@/lib/platform/capabilities';
 import type { DemoSeatIdentity } from '@/lib/platform/command-types';
@@ -54,7 +55,11 @@ import {
   roleTemplatesForVertical,
   VERTICALS,
 } from '@/lib/vertical-catalog';
-import { moduleDefinitionForKey, verticalForModuleKey } from '@/lib/module-catalog';
+import {
+  isModuleCompatibleWithVertical,
+  isVerticalBaselineModule,
+  moduleDefinitionForKey,
+} from '@/lib/module-catalog';
 import {
   assertStoredBranchMayOperate,
   isLegacyPlaceholderProfile,
@@ -74,9 +79,12 @@ import {
   PHARMACY_APPROVAL_WITHDRAW_ACTION,
   PHARMACY_APPROVE_ACTION,
 } from '@/lib/platform/pharmacy-approval';
-import { evaluateHotelReadiness } from '@/lib/hotel/onboarding-checklist';
-import { defaultJourneyTemplateSeeds } from '@/lib/hotel/journey-templates';
-import { DEFAULT_HOTEL_MEAL_PLANS } from '@/lib/hotel/meal-plans';
+import {
+  activateHotelProperties,
+  addHotelProperty,
+  additionalHotelPropertyInput,
+  provisionHotelProperty,
+} from './hotel-provisioning';
 import { defaultBookingEngineSlug } from '@/lib/hotel/property';
 import {
   deactivateHotelProperty,
@@ -559,6 +567,17 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
     readyProductionDeploymentCount: organization.deployments.length,
   });
   if (gates.length) throw new ActivationPreflightError(gates);
+  if (organization.vertical === 'UNIVERSITY') {
+    const { blocking } = await withOrganizationDefaults(db, organizationId, (tenant) =>
+      universityReadiness(tenant, organizationId)
+    );
+    if (blocking.length)
+      throw new PlatformSecurityError(
+        'Complete University setup first. ' + blocking.join('. '),
+        400
+      );
+    return;
+  }
 
   if (organization.vertical === 'PHARMACY') {
     const now = new Date();
@@ -615,15 +634,7 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
   // reached by writing rows. "No go-live without tax profile, mode and business
   // date" is the acceptance criterion this enforces.
   if (organization.vertical === 'HOSPITALITY') {
-    const readiness = await evaluateHotelReadiness(db, organizationId);
-    if (!readiness.ready) {
-      throw new PlatformSecurityError(
-        `Activation preflight failed: hotel onboarding steps not done (${readiness.blocking
-          .map((item) => item.key)
-          .join(', ')}).`,
-        400
-      );
-    }
+    await activateHotelProperties(db, organizationId);
     return;
   }
 
@@ -724,49 +735,31 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
   }
 }
 
-async function syncContractEntitlements(
+// Live contracts are already read by resolveOrganizationEntitlements. Copying
+// them into overrides would disable the rest of the package, overwrite explicit
+// denials and grant future-dated contracts before their start date.
+async function validateContractModules(
   db: PrismaClient,
-  actor: PlatformIdentity,
-  input: {
-    organizationId: string;
-    number: string;
-    status: string;
-    endDate: Date;
-    graceUntil: Date | null;
-    moduleIds: string[];
-  }
+  organizationId: string,
+  moduleIds: string[]
 ) {
-  if (!['ACTIVE', 'GRACE', 'RENEWAL_DUE'].includes(input.status)) return;
-  const catalogModules = await db.platformModule.findMany({
-    where: { active: true },
-    select: { id: true },
-  });
-  const included = new Set(input.moduleIds);
-  const expiresAt = input.graceUntil ?? input.endDate;
-  for (const catalogModule of catalogModules) {
-    const enabled = included.has(catalogModule.id);
-    await db.organizationModule.upsert({
-      where: {
-        organizationId_moduleId: {
-          organizationId: input.organizationId,
-          moduleId: catalogModule.id,
-        },
-      },
-      update: {
-        status: enabled ? 'ENABLED' : 'DISABLED',
-        expiresAt: enabled ? expiresAt : null,
-        reason: `Contract ${input.number}`,
-        changedById: actor.id,
-      },
-      create: {
-        organizationId: input.organizationId,
-        moduleId: catalogModule.id,
-        status: enabled ? 'ENABLED' : 'DISABLED',
-        expiresAt: enabled ? expiresAt : null,
-        reason: `Contract ${input.number}`,
-        changedById: actor.id,
-      },
-    });
+  if (!moduleIds.length) return;
+  const [organization, modules] = await Promise.all([
+    db.organization.findUnique({ where: { id: organizationId }, select: { vertical: true } }),
+    db.platformModule.findMany({
+      where: { id: { in: moduleIds }, active: true },
+      select: { key: true, vertical: true },
+    }),
+  ]);
+  if (
+    !organization ||
+    modules.length !== moduleIds.length ||
+    modules.some((module) => !isModuleCompatibleWithVertical(module, organization.vertical))
+  ) {
+    throw new PlatformSecurityError(
+      'Select active modules compatible with this organization.',
+      400
+    );
   }
 }
 
@@ -779,9 +772,9 @@ const organizationInput = z
     displayName: requiredText,
     deploymentMode: z.enum(['SHARED', 'DEDICATED']).default('SHARED'),
     packageId: id,
-    timezone: z.string().trim().min(1).max(100).default('UTC'),
+    timezone: z.string().trim().min(1).max(100).optional(),
     locale: z.string().trim().min(2).max(20).default('en'),
-    currency: currency.default('USD'),
+    currency: currency.optional(),
     // Only a platform super admin may use this untrusted override.
     seatLimit: z.unknown().optional(),
     gracePeriodDays: z.coerce.number().int().min(0).max(365).default(0),
@@ -804,6 +797,11 @@ const organizationInput = z
     firstBranchCity: z.string().trim().min(1).max(120).optional(),
     firstBranchProvinceCode: z.string().trim().min(2).max(16).optional(),
   })
+  .transform((input) => ({
+    ...input,
+    timezone: input.timezone ?? (input.vertical === 'UNIVERSITY' ? 'Asia/Karachi' : 'UTC'),
+    currency: input.currency ?? (input.vertical === 'UNIVERSITY' ? 'PKR' : 'USD'),
+  }))
   .superRefine((input, ctx) => {
     // WHA-1206 — a vertical that is provisioned with a first branch has to be
     // given that branch's own required columns at creation. Which columns those
@@ -811,6 +809,7 @@ const organizationInput = z
     // than as one shared set. AGENCY provisions no branch and asks for nothing.
     const branchFields: Record<OrganizationVertical, readonly (keyof typeof input)[]> = {
       AGENCY: [],
+      UNIVERSITY: [],
       RESTAURANT: ['firstBranchName', 'firstBranchAddress', 'businessDayCutoff'],
       HOSPITALITY: ['firstBranchName', 'firstBranchAddress', 'firstBranchCity'],
       PHARMACY: [
@@ -821,7 +820,7 @@ const organizationInput = z
       ],
     };
     const required = branchFields[input.vertical];
-    if (required.length === 0) return;
+    if (required.length === 0 && input.vertical !== 'UNIVERSITY') return;
     for (const field of required) {
       if (!input[field])
         ctx.addIssue({
@@ -1110,7 +1109,7 @@ async function bootstrapOrganization(
   const adminRole = await db.organizationRole.create({
     data: {
       organizationId: organization.id,
-      key: demo ? 'owner' : 'admin',
+      key: demo ? 'owner' : input.vertical === 'UNIVERSITY' ? 'university-admin' : 'admin',
       name: demo ? 'Owner / Administrator' : 'Organization administrator',
       description: 'Full organization administration',
       isSystem: true,
@@ -1286,7 +1285,11 @@ async function bootstrapOrganization(
   const hospitalityRoleIds = new Map<string, string>();
   if (input.vertical !== 'AGENCY') {
     for (const template of roleTemplatesForVertical(input.vertical)) {
-      if (demo && template.key === 'owner') continue;
+      if (
+        (demo && template.key === 'owner') ||
+        (input.vertical === 'UNIVERSITY' && template.key === 'university-admin')
+      )
+        continue;
       const role = await db.organizationRole.create({
         data: {
           organizationId: organization.id,
@@ -1316,56 +1319,16 @@ async function bootstrapOrganization(
         500
       );
     }
-    const property = await db.hotelProperty.create({
-      data: {
-        organizationId: organization.id,
-        name: input.firstBranchName!,
-        addressLine: input.firstBranchAddress!,
-        city: input.firstBranchCity!,
-        timezone: input.timezone,
-        bookingEngineSlug: defaultBookingEngineSlug(input.slug, input.firstBranchName!),
-      },
-    });
-    await db.hotelPropertyAssignment.create({
-      data: {
-        organizationId: organization.id,
-        branchId: property.branchId,
-        userId: admin.id,
-        organizationRoleId: ownerRoleId,
-        active: true,
-      },
-    });
-    // H1-07 / MEAL-01 — the property's meal plans (H-D15). Unlike the tax
-    // profile, these are not a readiness claim: EP and CP are the industry's
-    // own meaning of "room only" and "bed & breakfast", and MAP and AP are
-    // created inactive so a property that starts selling half board enables a
-    // plan rather than inventing one. What they cover — outlets, cut-off times —
-    // is left empty for the operator, so nothing here fakes configuration.
-    await db.hotelMealPlan.createMany({
-      data: DEFAULT_HOTEL_MEAL_PLANS.map((plan) => ({
-        organizationId: organization.id,
-        branchId: property.branchId,
-        code: plan.code,
-        name: plan.name,
-        nameUr: plan.nameUr,
-        meals: plan.meals,
-        active: plan.active,
-      })),
-    });
-    // H1-14 / UPS-04 — the English and Urdu guest-message drafts, so a new
-    // property opens on real wording to edit rather than empty boxes. Every
-    // seed is a DRAFT: UPS-04's acceptance is "template approval before use",
-    // so seeding APPROVED copy would hand a guest words nobody at the property
-    // had read — the same "seed data fakes readiness" move the checklist
-    // refuses. Seeded whatever the package: the table is Hotel Core's, and the
-    // page that edits them is gated on the Guest Journey and Upsell module.
-    await db.hotelJourneyTemplate.createMany({
-      data: defaultJourneyTemplateSeeds().map((seed) => ({
-        ...seed,
-        organizationId: organization.id,
-        branchId: property.branchId,
-        createdByUserId: admin.id,
-      })),
+    await provisionHotelProperty(db, {
+      organizationId: organization.id,
+      userId: admin.id,
+      ownerRoleId,
+      name: input.firstBranchName!,
+      addressLine: input.firstBranchAddress!,
+      city: input.firstBranchCity!,
+      timezone: input.timezone,
+      bookingEngineSlug: defaultBookingEngineSlug(input.slug, input.firstBranchName!),
+      ...(packageRecord.key === 'hotel-venue' ? { mode: 'VENUE' } : {}),
     });
   }
   // §2.3: onboarding no longer copies the package's enabled modules into
@@ -2399,6 +2362,11 @@ async function runCommand(
       // required in the same command so the organization can never commit a
       // vertical/package mismatch between requests.
       if (changesVertical) {
+        if (before.vertical === 'UNIVERSITY' || data.vertical === 'UNIVERSITY')
+          throw new PlatformSecurityError(
+            'University role and record boundaries require a new organization.',
+            400
+          );
         assertPlatformCapability(actor, 'organizations:security:write');
         correctionReason = z.object({ reason: sensitiveReason }).parse(payload).reason;
         if (before.status !== 'ONBOARDING' || before.activatedAt !== null) {
@@ -2414,7 +2382,9 @@ async function runCommand(
           );
         }
         const [branchCount, moduleOverrideCount] = await Promise.all([
-          db.restaurantBranch.count({ where: { organizationId } }),
+          before.vertical === 'HOSPITALITY'
+            ? db.hotelProperty.count({ where: { organizationId } })
+            : db.restaurantBranch.count({ where: { organizationId } }),
           db.organizationModule.count({ where: { organizationId } }),
         ]);
         if (branchCount > 0 || moduleOverrideCount > 0) {
@@ -2505,6 +2475,14 @@ async function runCommand(
         .parse(payload);
       const before = await db.organization.findUnique({ where: { id: input.id } });
       if (!before) throw new PlatformSecurityError('Organization not found.', 400);
+      if (
+        before.vertical === 'UNIVERSITY' &&
+        (input.status === 'PURGING' || input.status === 'PURGED')
+      )
+        throw new PlatformSecurityError(
+          'University records are preserved under the retention policy.',
+          400
+        );
       if (!TRANSITIONS[before.status].includes(input.status)) {
         throw new PlatformSecurityError(
           `A ${before.status} organization cannot move directly to ${input.status}.`,
@@ -2621,9 +2599,7 @@ async function runCommand(
           reason: z.string().trim().min(5).max(500),
         })
         .parse(payload);
-      // §6 — enablement guard: a module may only be attached to an organization
-      // whose vertical owns it. The key → vertical mapping is delegated to the
-      // catalog (verticalForModuleKey), so no vertical is branched on inline.
+      // Shared modules are optional in every vertical. Specialist modules retain their owner.
       const [targetOrg, targetModule] = await Promise.all([
         db.organization.findUnique({
           where: { id: input.organizationId },
@@ -2636,8 +2612,7 @@ async function runCommand(
       ]);
       if (!targetOrg) throw new PlatformSecurityError('Organization not found.', 400);
       if (!targetModule) throw new PlatformSecurityError('Module not found.', 400);
-      const targetVertical = targetModule.vertical ?? verticalForModuleKey(targetModule.key);
-      if (targetVertical && targetVertical !== targetOrg.vertical) {
+      if (!isModuleCompatibleWithVertical(targetModule, targetOrg.vertical)) {
         throw new PlatformSecurityError(
           `The ${targetModule.key} module does not belong to the ${targetOrg.vertical} vertical.`,
           400
@@ -2645,7 +2620,8 @@ async function runCommand(
       }
       const mandatoryKeys = [
         ...mandatoryModulesForVertical(targetOrg.vertical).map((module) => module.key),
-        ...(targetModule.band === 'BASELINE' ||
+        ...(isVerticalBaselineModule(targetOrg.vertical, targetModule.key) ||
+        targetModule.band === 'BASELINE' ||
         moduleDefinitionForKey(targetModule.key)?.band === 'BASELINE'
           ? [targetModule.key]
           : []),
@@ -3453,6 +3429,17 @@ async function runCommand(
         audit,
       };
     }
+    case 'organization.hotelproperty.create': {
+      const input = additionalHotelPropertyInput.parse(payload);
+      const property = await addHotelProperty(db, input);
+      return {
+        targetType: 'HotelProperty',
+        targetId: property.branchId,
+        organizationId: input.organizationId,
+        data: property,
+        audit: { ...property, reason: input.reason },
+      };
+    }
     // PROP-04 G2 — break-glass property recovery. The tenant write policy on
     // `hotel_property_assignments` requires the actor to already hold an
     // assignment at that branch, which is correct for ordinary delegation and
@@ -3865,6 +3852,7 @@ async function runCommand(
         })
         .parse(payload);
       const { moduleIds, ...contract } = input;
+      await validateContractModules(db, input.organizationId, moduleIds);
       const saved = await db.platformContract.create({
         data: {
           ...contract,
@@ -3872,11 +3860,6 @@ async function runCommand(
           signedAt: input.status === 'ACTIVE' ? new Date() : null,
           modules: { create: moduleIds.map((moduleId) => ({ moduleId })) },
         },
-      });
-      await syncContractEntitlements(db, actor, {
-        ...input,
-        graceUntil: input.graceUntil ?? null,
-        moduleIds,
       });
       return {
         targetType: 'PlatformContract',
@@ -3899,6 +3882,13 @@ async function runCommand(
         include: { modules: { select: { moduleId: true } } },
       });
       if (!before) throw new PlatformSecurityError('Contract not found.', 400);
+      if (['ACTIVE', 'GRACE', 'RENEWAL_DUE'].includes(input.status)) {
+        await validateContractModules(
+          db,
+          before.organizationId,
+          before.modules.map((link) => link.moduleId)
+        );
+      }
       const saved = await db.platformContract.update({
         where: { id: input.id },
         data: {
@@ -3908,14 +3898,6 @@ async function runCommand(
             .filter(Boolean)
             .join('\n'),
         },
-      });
-      await syncContractEntitlements(db, actor, {
-        organizationId: before.organizationId,
-        number: before.number,
-        status: input.status,
-        endDate: before.endDate,
-        graceUntil: before.graceUntil,
-        moduleIds: before.modules.map((module) => module.moduleId),
       });
       if (['EXPIRED', 'TERMINATED'].includes(input.status)) {
         await db.organizationModule.updateMany({
@@ -4151,6 +4133,16 @@ async function runCommand(
         })
         .parse(payload);
       const { id: moduleId, ...data } = input;
+      const definition = moduleDefinitionForKey(data.key);
+      if (
+        definition &&
+        (definition.band !== data.band || definition.vertical !== (data.vertical ?? null))
+      ) {
+        throw new PlatformSecurityError(
+          'The built-in module classification is fixed by the catalog.',
+          400
+        );
+      }
       const saved = moduleId
         ? await db.platformModule.update({ where: { id: moduleId }, data })
         : await db.platformModule.create({ data });
@@ -4375,7 +4367,7 @@ async function runCommand(
       if (targetModule.band === 'BASELINE') {
         throw new PlatformSecurityError('Baseline modules are not sellable package entries.', 400);
       }
-      if (targetModule.vertical && targetModule.vertical !== targetPackage.vertical) {
+      if (!isModuleCompatibleWithVertical(targetModule, targetPackage.vertical)) {
         throw new PlatformSecurityError(
           `The ${targetModule.key} module does not belong to the ${targetPackage.vertical} vertical.`,
           400

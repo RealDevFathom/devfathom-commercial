@@ -396,36 +396,10 @@ describe('§6 contract item 4 — module enablement outside the vertical rejecte
     expect(mocks.moduleUpsert).not.toHaveBeenCalled();
   });
 
-  // module-catalog architecture decision: only VERTICAL_* modules belong to a
-  // vertical. `dashboard` is BASELINE (always on everywhere), so it is not an
-  // agency module and enabling it is not a cross-vertical violation — the
-  // agency-owned VERTICAL_OPTIONAL keys are projects/clients/finance.
-  it.each(['projects', 'clients', 'finance'])(
-    'rejects enabling the agency VERTICAL_OPTIONAL module %s on a restaurant organization',
-    async (key) => {
-      mocks.orgFindUnique.mockResolvedValue({ vertical: 'RESTAURANT' });
-      mocks.platformModuleFindUnique.mockResolvedValue({ key });
-
-      const error = await caught(
-        run('organization.module', {
-          organizationId: 'org_r',
-          moduleId: `mod_${key}`,
-          status: 'ENABLED',
-          reason: 'operator',
-        })
-      );
-
-      expect(error).toBeInstanceOf(PlatformSecurityError);
-      expect(error).toMatchObject({ status: 400 });
-      expect(mocks.moduleUpsert).not.toHaveBeenCalled();
-    }
-  );
-
-  // The other half of the decision: PLATFORM modules are sellable into any
-  // vertical's package, so enablement itself is vertical-agnostic for them.
-  // Whether the organization actually HOLDS one stays a package/contract/override
-  // question, resolved by `resolveOrganizationEntitlements`, not by this guard.
   it.each([
+    ['finance', 'RESTAURANT'],
+    ['clients', 'RESTAURANT'],
+    ['projects', 'RESTAURANT'],
     ['notes', 'RESTAURANT'],
     ['notes', 'AGENCY'],
     ['chat', 'RESTAURANT'],
@@ -683,6 +657,9 @@ describe('§9 contract item 6 — restaurant activation preflight matrix', () =>
 // ---------------------------------------------------------------------------
 describe('§16 / §2.3 contract item 7 — Phase-1 scattered-conditional audit', () => {
   const APPROVED_EXACT_FILES = new Set([
+    // University tests reject foreign workspace actors and build the enum in a disposable database.
+    'src/app/(app)/university/actions.test.ts',
+    'src/lib/university/staff-scope.test.ts',
     // b01f8aec: prior catalogs stay intact in additive Hotel integration fixtures.
     'src/lib/hotel/foundation.test.ts',
     // 5c7be21b: Hotel maintenance denies the wrong vertical.
@@ -775,7 +752,7 @@ describe('§16 / §2.3 contract item 7 — Phase-1 scattered-conditional audit',
     // Module catalog — owns module→vertical mapping
     /src\/lib\/module-catalog(\.test)?\.(ts|tsx)$/,
     // Sidebar navigation — vertical-aware nav is approved
-    /src\/components\/layout\/sidebar(\.test)?\.(ts|tsx)$/,
+    /src\/components\/layout\/sidebar(-navigation\.test|\.test)?\.(ts|tsx)$/,
     /src\/components\/layout\/app-shell(\.test)?\.(ts|tsx)$/,
     /src\/app\/\(app\)\/dashboard\//,
     // Platform console pages for organizations and catalog

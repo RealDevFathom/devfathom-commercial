@@ -160,6 +160,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'restaurant/print-bridge/enroll',
   ],
   'An API token.': [
+    'hotel/availability',
     'v1/boards/[id]',
     'v1/clients',
     'v1/clients/[id]',
@@ -176,6 +177,8 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'v1/team',
     'v1/transactions',
     'v1/transactions/[id]',
+    'v1/university/commands',
+    'v1/university/events',
   ],
   'A SCIM token, or the public SCIM discovery documents.': [
     'scim/v2/Groups',
@@ -211,6 +214,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
   ],
   'Public: health checks, sign-in, single sign-on, and links handed to customers.': [
     'auth/[...nextauth]',
+    'book/[slug]',
     'health',
     'live',
     'login',

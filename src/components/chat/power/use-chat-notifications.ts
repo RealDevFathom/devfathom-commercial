@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
-import { useAbly } from '@/lib/ably';
+import { useChatAbly } from '@/lib/ably';
 import { RT, userRoom, type RTNotification } from '@/lib/chat/contract';
 
 // ---------------------------------------------------------------------------
@@ -26,7 +26,7 @@ import { RT, userRoom, type RTNotification } from '@/lib/chat/contract';
 export function useChatNotifications() {
   const { data: session } = useSession();
   const userId = (session?.user as { id?: string } | undefined)?.id;
-  const { client } = useAbly(userId);
+  const { client } = useChatAbly(userId);
 
   // Guard so we only call requestPermission once across re-renders / StrictMode
   const permAskedRef = useRef(false);

@@ -15,6 +15,7 @@ import { HotelDashboardContent } from './hotel-dashboard-content';
 import { FirstRunChecklist } from '@/components/onboarding/first-run-checklist';
 import { loadSetupChecklist } from '@/lib/onboarding/setup-evaluator';
 import { loadHotelLanding } from '@/lib/hotel/landing';
+import { hotelTasks, hotelWorkspaces } from '@/lib/hotel/navigation';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hotelPropertyRouter } from '@/server/routers/hotel-property';
@@ -59,6 +60,12 @@ export default async function DashboardPage({
   const restaurant = ssr?.entitlements.vertical === 'RESTAURANT';
   const pharmacy = ssr?.entitlements.vertical === 'PHARMACY';
   const hospitality = ssr?.entitlements.vertical === 'HOSPITALITY';
+
+  if (
+    ssr?.entitlements.vertical === 'UNIVERSITY' &&
+    ssr.entitlements.enabledModules.includes('university-core')
+  )
+    redirect('/university');
 
   const organizationId = ssr?.organization?.id;
   const user = ssr?.session?.user;
@@ -180,31 +187,46 @@ export default async function DashboardPage({
   //
   // `.prefetch()` never throws — react-query captures errors into the cache, so
   // an UNAUTHORIZED/FORBIDDEN result degrades gracefully to the client fetch.
-  if (helpers && !restaurant && !pharmacy && !hospitality) {
+  if (ssr && helpers && !restaurant && !pharmacy && !hospitality) {
     await Promise.all([
       helpers.dashboard.getStats.prefetch(),
       helpers.dashboard.getRecentActivity.prefetch(),
-      helpers.dashboard.getUpcomingDeadlines.prefetch(),
-      helpers.dashboard.getProjectCards.prefetch(),
-      helpers.dashboard.getMyTasks.prefetch(),
-      helpers.meetings.getUpcoming.prefetch(),
-      helpers.team.getAll.prefetch(),
+      ...(ssr.entitlements.enabledModules.includes('projects')
+        ? [
+            helpers.dashboard.getUpcomingDeadlines.prefetch(),
+            helpers.dashboard.getProjectCards.prefetch(),
+            helpers.dashboard.getMyTasks.prefetch(),
+          ]
+        : []),
+      ...(ssr.entitlements.enabledModules.includes('meetings')
+        ? [helpers.meetings.getUpcoming.prefetch(), helpers.meetings.memberOptions.prefetch()]
+        : []),
     ]);
   }
 
-  // H1: a hospitality workspace lands on its property setup, read through the
-  // hotel property router (same `hotel:property-admin` gate as the settings
-  // pages) rather than the agency widgets.
-  const hotelLanding =
-    hospitality && ssr?.ctx
-      ? await loadHotelLanding(hotelPropertyRouter.createCaller(ssr.ctx))
-      : null;
+  // Setup is restricted to property administrators. A front-desk agent or
+  // housekeeper still needs the tasks they can open at each assigned property.
+  const hotel = hospitality && ssr?.ctx ? hotelPropertyRouter.createCaller(ssr.ctx) : null;
+  const [hotelLanding, workspaces] = hotel
+    ? await Promise.all([
+        loadHotelLanding(hotel),
+        hotel.access
+          .propertiesByCapability({
+            capabilities: hotelTasks.map((task) => task.capability),
+          })
+          .then(({ properties }) =>
+            hotelWorkspaces(properties, ssr?.entitlements.enabledModules ?? [])
+          )
+          .catch(() => null),
+      ])
+    : [null, null];
 
   return (
     <HydrationBoundary state={helpers?.dehydrate()}>
       {hospitality && hotelLanding ? (
         <HotelDashboardContent
           landing={hotelLanding}
+          workspaces={workspaces}
           organizationName={ssr.organization?.displayName ?? 'Your properties'}
           isAdmin={ssr.session?.user?.role === 'ADMIN'}
         />

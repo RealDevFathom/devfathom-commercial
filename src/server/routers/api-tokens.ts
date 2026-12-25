@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { router, adminProcedure, entitlementIndependentAdminProcedure } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { AVAILABLE_SCOPES } from '@/lib/api-scopes';
 import { generateApiToken } from '@/lib/api-auth';
 import { ACTIVE_STATUSES } from '@/lib/abac';
 import { annotateAudit } from '../audit';
@@ -95,6 +96,19 @@ export const apiTokensRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      if (
+        input.scopes.some((s) => s.startsWith('university:')) &&
+        (ctx.entitlements.vertical !== 'UNIVERSITY' ||
+          input.scopes.some(
+            (scope) =>
+              !AVAILABLE_SCOPES.some((s) => s.value.startsWith('university:') && s.value === scope)
+          ))
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Select only University integration scopes for a University provider token.',
+        });
+      }
       // Determine the user the token will act as
       const targetUserId = input.userId ?? ctx.session.user.id;
 

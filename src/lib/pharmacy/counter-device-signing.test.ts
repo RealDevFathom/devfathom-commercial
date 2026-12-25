@@ -57,7 +57,11 @@ describe('DEV-957 browser command signing', () => {
         signPharmacyCommand(SCOPE, DEVICE, payload, SECRET)
       );
     }
-    const signatures = await counterReplaySigner(key, SCOPE, DEVICE)(
+    const signatures = await counterReplaySigner(
+      key,
+      SCOPE,
+      DEVICE
+    )(
       COMMAND as unknown as Record<string, unknown>,
       COMMAND.leasedReceipt as unknown as Record<string, unknown>
     );
@@ -72,7 +76,9 @@ describe('DEV-957 browser command signing', () => {
     const pinned = signPharmacyCommand(SCOPE, DEVICE, { amountMinor: 100 }, SECRET);
     expect(pinned).toMatch(/^[0-9a-f]{64}$/);
     expect(await signCounterCommand(key, SCOPE, DEVICE, { amountMinor: 100 })).toBe(pinned);
-    expect(new TextDecoder().decode(counterCommandSigningInput(SCOPE, DEVICE, { b: 1, a: 2 }))).toBe(
+    expect(
+      new TextDecoder().decode(counterCommandSigningInput(SCOPE, DEVICE, { b: 1, a: 2 }))
+    ).toBe(
       `${PHARMACY_COMMAND_SIGNING_DOMAIN}{"branchId":"branch_vector","deviceId":"device_vector","organizationId":"org_vector","payload":{"a":2,"b":1}}`
     );
   });

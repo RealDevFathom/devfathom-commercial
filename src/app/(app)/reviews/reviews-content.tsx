@@ -360,7 +360,7 @@ function CycleDetail({ cycle, onBack }: { cycle: Cycle; onBack: () => void }) {
 
 function AssignReviewerForm({ cycleId }: { cycleId: string }) {
   const utils = trpc.useUtils();
-  const { data: roster } = trpc.team.getRoster.useQuery();
+  const { data: roster } = trpc.reviews.memberOptions.useQuery();
   const subjectSelectId = useId();
   const reviewerSelectId = useId();
   const [subjectId, setSubjectId] = useState('');

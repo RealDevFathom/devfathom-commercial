@@ -31,6 +31,27 @@ function authenticatedTenantRequest(path: string) {
 }
 
 describe('platform host routing', () => {
+  it('permits anonymous reads only on a single hosted shop path', async () => {
+    const path = '/shop/00000000-0000-4000-8000-000000000001';
+    const response = await proxy(tenantRequest(path));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect((await proxy(new Request(tenantRequest(path), { method: 'HEAD' }))).status).toBe(200);
+    expect((await proxy(adminRequest(path))).status).toBe(404);
+    const write = await proxy(new Request(tenantRequest(path), { method: 'POST' }));
+    expect(write.status).toBe(405);
+    expect(write.headers.get('Allow')).toBe('GET, HEAD');
+    for (const other of [
+      '/shop',
+      path + '/manage',
+      '/shopper',
+      '/pharmacy/settings/online-store',
+    ]) {
+      expect((await proxy(tenantRequest(other))).status).toBe(307);
+    }
+  });
+
   it('loads platform auth only on platform login after tenant pharmacy requests', async () => {
     const getPlatformSession = vi.fn().mockResolvedValue(null);
     const loadPlatformAuth = vi.fn(() => ({ getPlatformSession }));

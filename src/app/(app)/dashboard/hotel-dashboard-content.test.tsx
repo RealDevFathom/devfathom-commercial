@@ -13,6 +13,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 
+import { hotelWorkspaces } from '@/lib/hotel/navigation';
 import { HotelDashboardContent } from './hotel-dashboard-content';
 
 const checklist = evaluateHotelOnboarding('org_hotel', {
@@ -118,11 +119,35 @@ describe('HotelDashboardContent', () => {
     expect(
       screen.getByRole('link', { name: 'Invite the team and assign Hotel roles' })
     ).toHaveAttribute('href', '/organization');
-    // Rooms exist in this build; what does not is still said out loud.
-    expect(
-      screen.getByText(/Rates, reservations and folios are not available/)
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/Rooms, rates, reservations/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rates, reservations and folios are not available/)).toBeNull();
+  });
+
+  it('offers assigned staff the tasks their role grants at each licensed property', () => {
+    const workspaces = hotelWorkspaces(
+      [
+        { branchId: 'a', name: 'Lahore', capabilities: ['hotel:front-desk', 'hotel:payments'] },
+        { branchId: 'b', name: 'Islamabad', capabilities: ['hotel:housekeeping'] },
+      ],
+      ['hotel-core', 'hotel-front-desk']
+    );
+    render(
+      <HotelDashboardContent
+        landing={{ kind: 'denied' }}
+        workspaces={workspaces}
+        organizationName="Fathom"
+        isAdmin={false}
+      />
+    );
+    expect(screen.getByRole('link', { name: 'Front desk' })).toHaveAttribute(
+      'href',
+      '/hotel/front-desk?branchId=a'
+    );
+    expect(screen.getByRole('link', { name: 'Housekeeping' })).toHaveAttribute(
+      'href',
+      '/hotel/rooms?branchId=b'
+    );
+    expect(screen.queryByRole('link', { name: 'Payments' })).toBeNull();
+    expect(screen.queryByText(/Property administration is not/)).toBeNull();
   });
 
   it('reports a property that is ready to activate', () => {

@@ -13,6 +13,7 @@ import {
   type AllocationScope,
 } from './inventory';
 import { priceFromLot } from './medicine';
+import { saleLineServableUnits } from './counter-pricing';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { currentPharmacyBusinessDate } from './business-day-clock';
 import { reversedTenderRefundIds } from './card-terminal/provider-refunds';
@@ -142,18 +143,18 @@ export async function activateBranchScope(
   );
 }
 
-export async function listStorefrontCatalog(
+// Shared prefilter for catalogue pages. Recheck pack sizes and stock with
+// orderPackQuotesBatch before displaying the availability of any of these lots.
+export async function catalogStockSql(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  search = ''
+  packLevelId?: string
 ) {
-  await activateBranchScope(db, scope);
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
-  const query = search.trim();
-  const rows = await db.$queryRaw<CatalogRow[]>(Prisma.sql`
-    WITH safe_stock AS (
+  return Prisma.sql`
       SELECT batch."medicineId", lot."packLevelId", lot."id" AS "inventoryLotId",
              lot."unitsPerPack", lot."printedMrpMinor", batch."expiresAt", lot."receivedAt",
+             balance."sealedPacks",
              GREATEST(0, balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}
                - COALESCE((SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
                    WHERE claim."organizationId" = balance."organizationId"
@@ -175,11 +176,24 @@ export async function listStorefrontCatalog(
       WHERE balance."organizationId" = ${scope.organizationId}
         AND balance."branchId" = ${scope.branchId}
         AND balance."disposition" = 'AVAILABLE'
+        ${packLevelId === undefined ? Prisma.empty : Prisma.sql`AND lot."packLevelId" = ${packLevelId}`}
         AND lot."receivedAt" <= CURRENT_TIMESTAMP
         AND batch."state" = 'ACTIVE'
         -- DEV-853: an unrecorded expiry is never treated as expired.
         AND (batch."expiresAt" IS NULL OR batch."expiresAt" > CURRENT_TIMESTAMP)
-    ), catalog AS (
+  `;
+}
+
+export async function listStorefrontCatalog(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  search = ''
+) {
+  await activateBranchScope(db, scope);
+  const stock = await catalogStockSql(db, scope);
+  const query = search.trim();
+  const rows = await db.$queryRaw<CatalogRow[]>(Prisma.sql`
+    WITH safe_stock AS (${stock}), catalog AS (
       SELECT medicine."id" AS "medicineId", medicine."productName", medicine."brandName",
              presentation."id" AS "presentationId", presentation."presentation",
              pack."id" AS "packLevelId", pack."level" AS "packLabel",
@@ -344,6 +358,7 @@ export async function reservableOrderPacks(
 
 type OrderPackQuote = {
   firstLot: ReservationCandidate | undefined;
+  frozenSizeOnly: boolean;
   counts: { units: number; packs: number };
 };
 
@@ -359,7 +374,7 @@ async function orderPackQuote(
   const firstLot = firstOrderableLot(candidates, packLevelId, { ...scope, at });
   const size = Number(firstLot?.unitsPerPack);
   if (!firstLot || !Number.isSafeInteger(size) || size <= 0) {
-    return { firstLot, counts: { units: 0, packs: 0 } };
+    return { firstLot, frozenSizeOnly: false, counts: { units: 0, packs: 0 } };
   }
   const sized = await saleLineBuckets(
     db,
@@ -383,7 +398,11 @@ async function orderPackQuote(
         : total,
     0
   );
-  return { firstLot, counts: { units, packs: Math.floor(units / size) } };
+  return {
+    firstLot,
+    frozenSizeOnly: sized.wholePacks.has(firstLot.inventoryLotId),
+    counts: { units, packs: Math.floor(units / size) },
+  };
 }
 
 /**
@@ -402,10 +421,10 @@ export async function reservableOrderPacksBatch(
   return result;
 }
 
-async function orderPackQuotesBatch(
+export async function orderPackQuotesBatch(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  pairs: readonly { medicineId: string; packLevelId: string }[]
+  pairs: readonly { medicineId: string; packLevelId: string; wholePackOnly?: boolean }[]
 ): Promise<Map<string, OrderPackQuote>> {
   const result = new Map<string, OrderPackQuote>();
   if (!pairs.length) return result;
@@ -430,10 +449,16 @@ async function orderPackQuotesBatch(
   for (const pair of pairs) {
     const key = `${pair.medicineId}:${pair.packLevelId}`;
     if (result.has(key)) continue;
-    result.set(
-      key,
-      await orderPackQuote(db, scope, pair.packLevelId, byPair.get(key) ?? [], levels)
-    );
+    const candidates = byPair.get(key) ?? [];
+    // Only the public shop supplies the counter's whole-pack restriction.
+    // Remove loose units before FEFO so they cannot set the pack size or price.
+    const stock = pair.wholePackOnly
+      ? candidates.map((row) => ({
+          ...row,
+          availableUnits: saleLineServableUnits('WHOLE_PACKS', row),
+        }))
+      : candidates;
+    result.set(key, await orderPackQuote(db, scope, pair.packLevelId, stock, levels));
   }
   return result;
 }

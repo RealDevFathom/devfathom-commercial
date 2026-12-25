@@ -13,10 +13,7 @@
  * back out of the key. The string itself is dropped by the caller and is never
  * written anywhere. Client-safe: no Node imports.
  */
-import type {
-  CounterReplaySignatures,
-  CounterReplaySigner,
-} from './counter-command-queue';
+import type { CounterReplaySignatures, CounterReplaySigner } from './counter-command-queue';
 import { canonicalJson } from './offline-snapshot-envelope';
 import type { OfflineSaleSealer, SealDigest } from './offline-sale-seal';
 
@@ -32,9 +29,7 @@ function subtleCrypto(subtle?: SubtleCrypto): SubtleCrypto {
 }
 
 function hex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, '0')).join(
-    ''
-  );
+  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Import the enrolment secret into a key that can sign but can never be exported. */
@@ -78,9 +73,7 @@ export async function signCounterCommand(
   subtle?: SubtleCrypto
 ): Promise<string> {
   const message = counterCommandSigningInput(scope, deviceId, payload);
-  return hex(
-    await subtleCrypto(subtle).sign('HMAC', key, message.buffer.slice(0) as ArrayBuffer)
-  );
+  return hex(await subtleCrypto(subtle).sign('HMAC', key, message.buffer.slice(0) as ArrayBuffer));
 }
 
 /** The runtime's replay signer: the command body and its leased receipt, one key. */

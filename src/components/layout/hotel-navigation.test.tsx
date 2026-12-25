@@ -65,6 +65,7 @@ vi.mock('motion/react', () => ({
   },
 }));
 const priorHrefs = [
+  '/university',
   '/dashboard',
   '/projects',
   '/clients',
@@ -106,6 +107,7 @@ const priorHrefs = [
   '/pharmacy/orders',
   '/pharmacy/counter/close',
   '/pharmacy/inventory',
+  '/pharmacy/inventory/warehouse',
   '/pharmacy/purchasing',
   '/pharmacy/finance',
   '/pharmacy/reports',
@@ -119,6 +121,7 @@ const priorHrefs = [
   '/pharmacy/controlled-register',
   '/pharmacy/sop',
   '/pharmacy/regulatory',
+  '/pharmacy/settings/online-store',
   '/pharmacy/settings/branches',
   '/pharmacy/settings/pin',
   '/pharmacy/settings/printers',
@@ -136,18 +139,72 @@ const MEAL_PLANS = '/hotel/settings/meal-plans';
 const SPACES = '/hotel/settings/spaces';
 const EXTRAS = '/hotel/settings/extras';
 const GUEST_MESSAGES = '/hotel/settings/journey';
-const hospitalityHrefs = [PROPERTY, ROOMS, MEAL_PLANS, SPACES, EXTRAS, GUEST_MESSAGES];
+const RATES = '/hotel/settings/rates';
+const HOUSEKEEPING = '/hotel/rooms';
+const hospitalityHrefs = [
+  PROPERTY,
+  ROOMS,
+  MEAL_PLANS,
+  SPACES,
+  EXTRAS,
+  GUEST_MESSAGES,
+  '/hotel/reservations',
+  '/hotel/availability',
+  '/hotel/front-desk',
+  HOUSEKEEPING,
+  '/hotel/banquets',
+  '/hotel/maintenance',
+  '/hotel/folio',
+  '/hotel/payments',
+  '/hotel/night-audit',
+  '/hotel/channels',
+  '/hotel/agents',
+  '/hotel/upsell',
+  '/hotel/marketing',
+  '/hotel/api',
+  '/hotel/central-reservations',
+  '/hotel/reports',
+  RATES,
+];
 /** What the old boolean rail meant: property administration at some property. */
 const PROPERTY_ADMIN: HotelCapability[] = ['hotel:property-admin'];
 const EVERY_RAIL_CAPABILITY: HotelCapability[] = [
   'hotel:property-admin',
   'hotel:rates',
   'hotel:marketing',
+  'hotel:reservations',
+  'hotel:front-desk',
+  'hotel:housekeeping',
+  'hotel:banquets',
+  'hotel:maintenance',
+  'hotel:folio',
+  'hotel:payments',
+  'hotel:night-audit',
+  'hotel:channels',
+  'hotel:agents',
+  'hotel:api-admin',
+  'hotel:reports-financial',
 ];
 /** Hotel Pro plus Banquets: every module a hospitality entry is licensed by. */
 const everyHotelModule = {
   vertical: 'HOSPITALITY' as const,
-  enabledModules: ['hotel-core', 'hotel-banquets', 'hotel-upsell'],
+  enabledModules: [
+    'hotel-core',
+    'hotel-banquets',
+    'hotel-channels',
+    'hotel-agents',
+    'hotel-api',
+    'hotel-crs',
+    'hotel-marketing',
+    'hotel-upsell',
+    'hotel-reservations',
+    'hotel-front-desk',
+    'hotel-maintenance',
+    'hotel-folio',
+    'hotel-payments',
+    'hotel-night-audit',
+    'hotel-reports',
+  ],
 };
 const hospitality = (visible: ReturnType<typeof visibleNavigation>) =>
   visible.filter((n) => n.group === 'Hospitality').map((n) => n.href);
@@ -175,12 +232,12 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Hotel navigation composition', () => {
-  it('retains Menu import and every accepted link alongside the six hospitality routes', () => {
-    expect(priorHrefs).toHaveLength(64);
-    expect(navigation).toHaveLength(70);
+  it('retains Menu import and every accepted link alongside all hospitality routes', () => {
+    expect(priorHrefs).toHaveLength(67);
+    expect(navigation).toHaveLength(90);
     expect(navigation).toHaveLength(priorHrefs.length + hospitalityHrefs.length);
     const hrefs = navigation.map((n) => n.href);
-    expect(new Set(hrefs).size).toBe(70);
+    expect(new Set(hrefs).size).toBe(90);
     expect(new Set(hrefs)).toEqual(new Set([...priorHrefs, ...hospitalityHrefs]));
     expect(hrefs).toEqual(expect.arrayContaining(priorHrefs));
     expect(navigation.find((n) => n.href === MENU_IMPORT)).toMatchObject({
@@ -198,6 +255,25 @@ describe('Hotel navigation composition', () => {
     for (const href of [ROOMS, MEAL_PLANS, SPACES, GUEST_MESSAGES])
       expect(moduleForPath(href)).toBe('hotel-core');
     expect(moduleForPath('/hotel/future')).toBeNull();
+  });
+  it('keeps university and hotel routes isolated even with all hotel grants and both module sets', () => {
+    const enabledModules = [...everyHotelModule.enabledModules, 'university-core'];
+    const university = visibleNavigation(
+      { vertical: 'UNIVERSITY', enabledModules },
+      'ADMIN',
+      EVERY_RAIL_CAPABILITY
+    );
+    expect(hospitality(university)).toEqual([]);
+    expect(
+      university.filter((item) => item.group === 'University').map((item) => item.href)
+    ).toEqual(['/university']);
+    const hotel = visibleNavigation(
+      { vertical: 'HOSPITALITY', enabledModules },
+      'ADMIN',
+      EVERY_RAIL_CAPABILITY
+    );
+    expect(hospitality(hotel)).toEqual(hospitalityHrefs);
+    expect(hotel.map((item) => item.href)).not.toContain('/university');
   });
   it('keeps restaurant menu import hidden from fully entitled hospitality administrators', () => {
     const visibleHrefs = visibleNavigation(
@@ -234,6 +310,23 @@ describe('Hotel navigation composition', () => {
       ['Function spaces', 'hotel-banquets', ['hotel:property-admin']],
       ['Extras', 'hotel-core', ['hotel:property-admin']],
       ['Guest messages', 'hotel-upsell', ['hotel:property-admin', 'hotel:marketing']],
+      ['Reservations', 'hotel-reservations', ['hotel:reservations']],
+      ['Availability', 'hotel-reservations', ['hotel:reservations']],
+      ['Front desk', 'hotel-front-desk', ['hotel:front-desk']],
+      ['Housekeeping', 'hotel-core', ['hotel:housekeeping']],
+      ['Banquets and events', 'hotel-banquets', ['hotel:banquets']],
+      ['Maintenance', 'hotel-maintenance', ['hotel:maintenance']],
+      ['Folios', 'hotel-folio', ['hotel:folio']],
+      ['Payments', 'hotel-payments', ['hotel:payments']],
+      ['Night audit', 'hotel-night-audit', ['hotel:night-audit']],
+      ['Booking channels', 'hotel-channels', ['hotel:channels']],
+      ['Travel agents', 'hotel-agents', ['hotel:agents']],
+      ['Guest journey', 'hotel-upsell', ['hotel:marketing']],
+      ['Campaigns', 'hotel-marketing', ['hotel:marketing']],
+      ['Partner API and GL', 'hotel-api', ['hotel:api-admin']],
+      ['Central reservations', 'hotel-crs', ['hotel:reservations']],
+      ['Hotel reports', 'hotel-reports', ['hotel:reports-financial']],
+      ['Rates', 'hotel-core', ['hotel:rates']],
     ]);
     // Every hospitality entry names a capability; one that named none could never show.
     for (const n of navigation.filter((item) => item.group === 'Hospitality'))
@@ -305,11 +398,16 @@ describe('Hotel navigation composition', () => {
       ['hotel:property-admin'],
       [PROPERTY, ROOMS, SPACES, EXTRAS, GUEST_MESSAGES],
     ],
-    ['rates alone', ['hotel:rates'], [MEAL_PLANS]],
-    ['marketing alone', ['hotel:marketing'], [GUEST_MESSAGES]],
-    ['rates and marketing', ['hotel:rates', 'hotel:marketing'], [MEAL_PLANS, GUEST_MESSAGES]],
+    ['rates alone', ['hotel:rates'], [MEAL_PLANS, RATES]],
+    ['marketing alone', ['hotel:marketing'], [GUEST_MESSAGES, '/hotel/upsell', '/hotel/marketing']],
+    [
+      'rates and marketing',
+      ['hotel:rates', 'hotel:marketing'],
+      [MEAL_PLANS, GUEST_MESSAGES, '/hotel/upsell', '/hotel/marketing', RATES],
+    ],
     ['every rail capability', EVERY_RAIL_CAPABILITY, hospitalityHrefs],
-    ['a capability no entry opens', ['hotel:housekeeping'], []],
+    ['housekeeping', ['hotel:housekeeping'], [HOUSEKEEPING]],
+    ['a capability no entry opens', ['hotel:refunds'], []],
   ] as [string, HotelCapability[], string[]][])(
     'shows each entry to whoever holds its page’s capability: %s',
     (_label, held, expected) => {
@@ -324,10 +422,12 @@ describe('Hotel navigation composition', () => {
     });
     expect(
       hospitality(visibleNavigation(without('hotel-banquets'), 'ADMIN', EVERY_RAIL_CAPABILITY))
-    ).toEqual([PROPERTY, ROOMS, MEAL_PLANS, EXTRAS, GUEST_MESSAGES]);
+    ).toEqual(hospitalityHrefs.filter((href) => href !== SPACES && href !== '/hotel/banquets'));
     expect(
       hospitality(visibleNavigation(without('hotel-upsell'), 'ADMIN', EVERY_RAIL_CAPABILITY))
-    ).toEqual([PROPERTY, ROOMS, MEAL_PLANS, SPACES, EXTRAS]);
+    ).toEqual(
+      hospitalityHrefs.filter((href) => href !== GUEST_MESSAGES && href !== '/hotel/upsell')
+    );
     // The Venue package: Banquets but no Guest Journey and Upsell.
     expect(
       hospitality(
@@ -372,7 +472,7 @@ describe('Hotel navigation composition', () => {
     ];
     render(<Sidebar collapsible={false} />);
     expect(screen.getByRole('link', { name: /Meal plans/ })).toHaveAttribute('href', MEAL_PLANS);
-    expect(renderedHospitality()).toEqual([MEAL_PLANS]);
+    expect(renderedHospitality()).toEqual([MEAL_PLANS, RATES]);
   });
   it('joins the capabilities held across the member’s properties', () => {
     h.entitlements = { ...h.entitlements, enabledModules: everyHotelModule.enabledModules };
@@ -385,7 +485,13 @@ describe('Hotel navigation composition', () => {
       'href',
       GUEST_MESSAGES
     );
-    expect(renderedHospitality()).toEqual([MEAL_PLANS, GUEST_MESSAGES]);
+    expect(renderedHospitality()).toEqual([
+      MEAL_PLANS,
+      GUEST_MESSAGES,
+      '/hotel/upsell',
+      '/hotel/marketing',
+      RATES,
+    ]);
   });
   it.each(['organization', 'empty', 'fetching', 'error', 'revoked'])(
     'hides both entries for %s state',

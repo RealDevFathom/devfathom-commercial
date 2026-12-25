@@ -5,8 +5,9 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import type { PharmacyShop } from '@/generated/prisma/client';
-import { formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
 import type { listStorefrontCatalog } from '@/lib/pharmacy/customer-ordering';
+
+import { PackFacts } from './pack-facts';
 
 type Pack = Awaited<ReturnType<typeof listStorefrontCatalog>>[number];
 type Listing = Pick<
@@ -70,24 +71,7 @@ export function Storefront({ shop, organizationId, catalogue }: StorefrontProps)
                 <p>
                   {item.presentation} · {item.packLabel}
                 </p>
-                <dl className="mt-4 space-y-2 border-t border-border-subtle pt-4 tabular-nums">
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <dt>Price per pack</dt>
-                    <dd className="font-semibold text-text-strong">
-                      {item.unitPriceMinor != null && catalogue.currency?.trim()
-                        ? formatOrderMoney(item.unitPriceMinor, catalogue.currency)
-                        : 'Unknown'}
-                    </dd>
-                  </div>
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <dt>Units per pack</dt>
-                    <dd>{item.unitsPerPack ?? 'Unknown'}</dd>
-                  </div>
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <dt>Packs available</dt>
-                    <dd>{item.availablePacks ?? 'Unknown'}</dd>
-                  </div>
-                </dl>
+                <PackFacts item={item} currency={catalogue.currency} />
               </SectionCard>
             </li>
           ))}

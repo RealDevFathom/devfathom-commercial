@@ -190,11 +190,11 @@ describe('TopNavigation vertical visibility', () => {
   // module-catalog architecture decision: a vertical never sees another
   // vertical's VERTICAL_* modules, but BASELINE is always on and PLATFORM
   // modules are sellable into any vertical's package.
-  it('hides agency VERTICAL_* module navigation for restaurant organizations', () => {
+  it('shows licensed shared business modules for restaurant organizations', () => {
     const restaurant = links('RESTAURANT');
-    expect(restaurant).not.toContain('/projects');
-    expect(restaurant).not.toContain('/clients');
-    expect(restaurant).not.toContain('/finance');
+    expect(restaurant).toContain('/projects');
+    expect(restaurant).toContain('/clients');
+    expect(restaurant).toContain('/finance');
   });
 
   it('keeps BASELINE navigation visible for restaurant organizations (decision: BASELINE always on)', () => {
@@ -289,6 +289,25 @@ describe('Restaurant desktop navigation groups', () => {
   });
 });
 
+it('identifies the university workspace in the mobile drawer', () => {
+  render(
+    <EntitlementsProvider
+      value={{
+        organizationId: 'uni',
+        vertical: 'UNIVERSITY',
+        seatLimit: 10,
+        activeSeats: 1,
+        enabledModules: ['university-core'],
+        modules: [],
+        limits: {},
+      }}
+    >
+      <Sidebar collapsible={false} />
+    </EntitlementsProvider>
+  );
+  expect(screen.getByText('University workspace')).toBeInTheDocument();
+  expect(screen.queryByText('Company workspace')).not.toBeInTheDocument();
+});
 describe.each(['ltr', 'rtl'])('%s mobile drawer placement', (dir) => {
   it('anchors the visible sidebar and its inner border to the workspace direction', () => {
     render(
@@ -725,7 +744,7 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     }
   );
 
-  it('isolates Pharmacy from mis-provisioned Restaurant and Agency licenses', () => {
+  it('keeps Restaurant out of Pharmacy while admitting licensed shared tools', () => {
     renderNavigation({
       granted: [
         ...pharmacyModules,
@@ -738,7 +757,8 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     });
     const hrefs = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
     expect(hrefs.some((href) => href?.startsWith('/restaurant'))).toBe(false);
-    for (const href of ['/pos', '/projects', '/finance']) expect(hrefs).not.toContain(href);
+    expect(hrefs).not.toContain('/pos');
+    expect(hrefs).toEqual(expect.arrayContaining(['/projects', '/finance']));
     expect(hrefs).toContain('/pharmacy/finance');
   });
 
@@ -1116,8 +1136,10 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
   const hotelModules = ['hotel-core', 'hotel-banquets', 'hotel-upsell'];
   const everyRailCapability = ['hotel:property-admin', 'hotel:rates', 'hotel:marketing'];
   const entries = [
+    ['Guest journey', '/hotel/upsell'],
     ['Property', '/hotel/settings/property'],
     ['Rooms', '/hotel/settings/rooms'],
+    ['Rates', '/hotel/settings/rates'],
     ['Meal plans', '/hotel/settings/meal-plans'],
     ['Function spaces', '/hotel/settings/spaces'],
     ['Extras', '/hotel/settings/extras'],
@@ -1189,8 +1211,8 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
   });
 
   it.each([
-    [['hotel:rates'], ['/hotel/settings/meal-plans']],
-    [['hotel:marketing'], ['/hotel/settings/journey']],
+    [['hotel:rates'], ['/hotel/settings/rates', '/hotel/settings/meal-plans']],
+    [['hotel:marketing'], ['/hotel/upsell', '/hotel/settings/journey']],
     [
       ['hotel:property-admin'],
       [
@@ -1209,9 +1231,31 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
     expect(renderRail({ capabilities: everyRailCapability, granted: ['hotel-core'] })).toEqual([
       '/hotel/settings/property',
       '/hotel/settings/rooms',
+      '/hotel/settings/rates',
       '/hotel/settings/meal-plans',
       '/hotel/settings/extras',
     ]);
+  });
+
+  it('groups stays and shows only enabled, authorized destinations', () => {
+    const hrefs = renderRail({
+      capabilities: ['hotel:reservations', 'hotel:front-desk', 'hotel:payments'],
+      granted: ['hotel-core', 'hotel-reservations', 'hotel-front-desk'],
+      pathname: '/hotel/front-desk',
+    });
+    expect(hrefs).toEqual(['/hotel/reservations', '/hotel/availability', '/hotel/front-desk']);
+    if (surface === 'desktop') {
+      const trigger = screen.getByRole('button', { name: 'Stays' });
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+    }
+    expect(screen.getByRole('link', { name: 'Front desk' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
   });
 
   it('marks only Guest messages current on its page', () => {

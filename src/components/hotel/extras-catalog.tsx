@@ -243,6 +243,9 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
     disabled: busy,
   });
 
+  const rule = editing?.postingRule;
+  const settings = rule && typeof rule === 'object' && !Array.isArray(rule) ? rule : {};
+  const tax = typeof settings.taxBasisPoints === 'number' ? settings.taxBasisPoints : undefined;
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
@@ -258,6 +261,9 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
       nameUr: text('nameUr') || null,
       priceMinor: paisa(text('priceMinor') || '0'),
       taxClass: text('taxClass'),
+      ...(text('extraTax')
+        ? { postingRule: { ...settings, taxBasisPoints: paisa(text('extraTax')) } }
+        : {}),
       department: text('department') as CatalogItem['department'],
       upsellable,
       upsellPriceMinor: offer ? paisa(offer) : null,
@@ -513,6 +519,24 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
               {...fieldProps('taxClass')}
               defaultValue={editing?.taxClass ?? ''}
               required
+            />
+          </Field>
+          <Field
+            htmlFor="extraTax"
+            label="Tax added (%)"
+            error={errors.postingRule}
+            hint="Enter a rate before posting to a folio. Enter 0 for an exempt item."
+          >
+            <Input
+              id="extraTax"
+              name="extraTax"
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              className="min-h-11"
+              defaultValue={tax === undefined ? '' : tax / 100}
+              disabled={busy}
             />
           </Field>
           <Field

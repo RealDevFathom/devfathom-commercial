@@ -15,6 +15,7 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
   const [fields, setFields] = useState<Fields>({});
   const [reference, setReference] = useState('');
   const [licenceFileName, setLicenceFileName] = useState('');
+  const [venue, setVenue] = useState(false);
   const resultRef = useRef<HTMLDivElement>(null);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -106,14 +107,19 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
         <StudioSelect
           id={name}
           name={name}
-          aria-invalid={vertical === 'pharmacy' ? !!fields[name] : undefined}
-          aria-describedby={vertical === 'pharmacy' && fields[name] ? `${name}-help` : undefined}
+          onChange={
+            name === 'propertyMode'
+              ? (event) => setVenue(event.target.value === 'Venue')
+              : undefined
+          }
+          aria-invalid={!!fields[name]}
+          aria-describedby={fields[name] ? `${name}-help` : undefined}
         >
           {options.map((option) => (
             <option key={option}>{option}</option>
           ))}
         </StudioSelect>
-        {vertical === 'pharmacy' && fields[name] && (
+        {fields[name] && (
           <p id={`${name}-help`} className="text-xs leading-5 text-destructive">
             {fields[name].join(' ')}
           </p>
@@ -253,14 +259,25 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
               {field('address', 'Address', 'text', 'Street and building')}
               {field('city', 'City', 'text', 'Islamabad')}
             </div>
-            <div className="grid gap-5 sm:grid-cols-3">
-              {field('rooms', 'Rooms', 'number', '24')}
-              {field('checkIn', 'Check-in from', 'time')}
-              {field('checkOut', 'Check-out by', 'time')}
-            </div>
-            <p className="text-xs text-text-muted">
-              Proposed operating details for your setup review.
-            </p>
+            {venue ? (
+              <>
+                <input type="hidden" name="rooms" value="0" />
+                <p className="text-xs text-text-muted">
+                  Venues use function spaces. You can set up halls and event times after approval.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="grid gap-5 sm:grid-cols-3">
+                  {field('rooms', 'Rooms', 'number', '24')}
+                  {field('checkIn', 'Check-in from', 'time')}
+                  {field('checkOut', 'Check-out by', 'time')}
+                </div>
+                <p className="text-xs text-text-muted">
+                  Proposed operating details for your setup review.
+                </p>
+              </>
+            )}
           </>
         )}
       </fieldset>

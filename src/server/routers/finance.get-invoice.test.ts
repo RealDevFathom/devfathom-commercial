@@ -11,7 +11,10 @@ vi.mock('@/lib/abac', async () => ({
   ...(await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac')),
   can: mocks.can,
 }));
-vi.mock('@/lib/entitlements', () => ({ hasModule: vi.fn(() => true) }));
+vi.mock('@/lib/entitlements', () => ({
+  hasModule: (entitlements: { enabledModules: string[] }, key: string) =>
+    entitlements.enabledModules.includes(key),
+}));
 vi.mock('../activity', () => ({ logActivity: vi.fn() }));
 vi.mock('@/lib/webhooks', () => ({ emitEvent: vi.fn() }));
 vi.mock('../audit', () => ({
@@ -23,13 +26,13 @@ vi.mock('../audit', () => ({
 import type { TRPCContext } from '../trpc';
 import { financeRouter } from './finance';
 
-function caller() {
+function caller(enabledModules = ['finance', 'branding']) {
   return financeRouter.createCaller({
     db: {
       invoice: { findUnique: mocks.invoiceFindUnique },
       organization: { findUnique: mocks.organizationFindUnique },
     },
-    entitlements: { organizationId: 'org-1', enabledModules: [], modules: [] },
+    entitlements: { organizationId: 'org-1', enabledModules, modules: [] },
     session: {
       expires: 'later',
       user: { id: 'admin-1', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org-1' },
@@ -96,6 +99,21 @@ describe('finance.getInvoiceById issuer', () => {
       supportEmail: null,
       address: null,
       taxId: null,
+    });
+  });
+
+  it('retains the legal issuer without fetching a disabled branding module', async () => {
+    mocks.organizationFindUnique.mockResolvedValue({
+      legalName: 'Northwind Studio LLC',
+      displayName: 'Northwind Studio',
+      brand: { logoUrl: 'https://cdn.example.com/logo.png', supportEmail: 'billing@example.com' },
+    });
+    const invoice = await caller(['finance']).getInvoiceById({ id: 'invoice-1' });
+    expect(mocks.organizationFindUnique.mock.calls[0][0].select.brand).toBe(false);
+    expect(invoice?.issuer).toMatchObject({
+      legalName: 'Northwind Studio LLC',
+      logoUrl: null,
+      supportEmail: null,
     });
   });
 

@@ -1,7 +1,8 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
-import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
+import { assistantModuleGranted, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import { canEditNote, noteAccess, visibleNoteLinks } from '@/lib/notes/access';
 
 // Every query in this file goes through `h.db` (the shared Prisma client) so the
 // authorization context stays bound to the acting user.
@@ -60,38 +61,10 @@ function extractLinkedNoteIds(doc: unknown): string[] {
   return Array.from(ids);
 }
 
-/**
- * Can `userId` edit this note? Mirrors `canEdit` in notes.ts EXACTLY:
- * - the author always can,
- * - TEAM notes are collaboratively editable by anyone,
- * - SHARED notes only by people granted an EDIT share.
- * NOTE: admin is NOT special here — a human admin can't edit via tRPC either.
- */
-function canEditNote(
-  note: {
-    authorId: string;
-    visibility: string;
-    shares: Array<{ userId: string; permission: string }>;
-  },
-  userId: string
-): boolean {
-  if (note.authorId === userId) return true;
-  if (note.visibility === 'TEAM') return true;
-  if (note.visibility === 'SHARED') {
-    return note.shares.some((s) => s.userId === userId && s.permission === 'EDIT');
-  }
-  return false;
-}
-
-// Notes and mixed-domain insights are both registered for Agency only.
-export function agencyNoteVisibility(userId: string): Prisma.NoteWhereInput {
-  return {
-    OR: [
-      { authorId: userId },
-      { visibility: 'TEAM' },
-      { visibility: 'SHARED', shares: { some: { userId } } },
-    ],
-  };
+export function assistantNoteAccess(h: AssistantHelpers) {
+  return noteAccess(h.db, h.ctx.organizationId, h.ctx.userId, h.ctx.vertical, () =>
+    h.can('restaurant:configure')
+  );
 }
 
 // The version used to authorize the edit must still be current when the row
@@ -120,7 +93,12 @@ const changedNote = 'This note changed. Review the latest version and try again.
 
 export function buildNotesTools(h: AssistantHelpers): ToolSet {
   const tools: ToolSet = {};
-  const visibilityWhere = agencyNoteVisibility(h.ctx.userId);
+  const projectsEnabled = assistantModuleGranted(h.ctx, 'projects');
+  const clientsEnabled = assistantModuleGranted(h.ctx, 'clients');
+  const projectScope = h.isAdmin ? {} : { members: { some: { userId: h.ctx.userId } } };
+  const linkAccess = { userId: h.ctx.userId, admin: h.isAdmin, projectsEnabled, clientsEnabled };
+  const unavailableProject = { error: 'Projects are not enabled in this workspace.' };
+  const unavailableClient = { error: 'Clients are not enabled in this workspace.' };
 
   // ───────────────────────────────── READS ─────────────────────────────────
   tools.searchNotes = tool({
@@ -132,7 +110,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       clientName: z.string().nullish(),
     }),
     execute: async ({ query, projectName, clientName }) => {
-      const filters: Prisma.NoteWhereInput[] = [visibilityWhere];
+      const filters: Prisma.NoteWhereInput[] = [(await assistantNoteAccess(h)).where];
       if (query) {
         filters.push({
           OR: [
@@ -142,7 +120,11 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         });
       }
       if (projectName) {
-        const projects = await h.db.project.findMany({ select: { id: true, name: true } });
+        if (!projectsEnabled) return unavailableProject;
+        const projects = await h.db.project.findMany({
+          where: projectScope,
+          select: { id: true, name: true },
+        });
         const r = h.resolveNamed(projectName, projects);
         if (r.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (r.kind === 'ambiguous')
@@ -150,6 +132,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         filters.push({ projectId: r.value.id });
       }
       if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const clients = await h.db.client.findMany({ select: { id: true, name: true } });
         const r = h.resolveNamed(clientName, clients);
         if (r.kind === 'notfound') return { error: `No client matches "${clientName}".` };
@@ -168,11 +151,12 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
           updatedAt: true,
           visibility: true,
           author: { select: { name: true } },
-          project: { select: { name: true } },
-          client: { select: { name: true } },
+          projectId: true,
+          clientId: true,
         },
       });
-      return notes.map((n) => ({
+      const visibleNotes = await visibleNoteLinks(h.db, notes, linkAccess);
+      return visibleNotes.map((n) => ({
         title: n.title,
         author: n.author.name,
         project: n.project?.name ?? null,
@@ -191,8 +175,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       title: z.string().describe('The note title (fuzzy match), e.g. "Onboarding checklist"'),
     }),
     execute: async ({ title }) => {
+      const access = await assistantNoteAccess(h);
       const rows = await h.db.note.findMany({
-        where: visibilityWhere,
+        where: access.where,
         select: { id: true, title: true },
       });
       const r = h.resolveNamed(
@@ -204,7 +189,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const note = await h.db.note.findUnique({
-        where: { id: r.value.id },
+        where: { id: r.value.id, AND: [access.where] },
         select: {
           title: true,
           visibility: true,
@@ -213,8 +198,8 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
           createdAt: true,
           updatedAt: true,
           author: { select: { name: true } },
-          project: { select: { name: true } },
-          client: { select: { name: true } },
+          projectId: true,
+          clientId: true,
           shares: { select: { userId: true, permission: true, user: { select: { name: true } } } },
         },
       });
@@ -222,21 +207,22 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
       // Defence-in-depth: re-verify visibility even though resolution was scoped.
       const isAuthor = note.authorId === h.ctx.userId;
-      const isTeam = note.visibility === 'TEAM';
+      const isTeam = note.visibility === 'TEAM' && access.teamWide;
       const isSharedWithMe =
-        note.visibility === 'SHARED' && note.shares.some((s) => s.userId === h.ctx.userId);
+        note.visibility !== 'PRIVATE' && note.shares.some((s) => s.userId === h.ctx.userId);
       if (!isAuthor && !isTeam && !isSharedWithMe) {
         return { error: 'You do not have access to that note.' };
       }
 
+      const [links] = await visibleNoteLinks(h.db, [note], linkAccess);
       return {
         title: note.title,
         author: note.author.name,
         visibility: note.visibility,
-        project: note.project?.name ?? null,
-        client: note.client?.name ?? null,
+        project: links.project?.name ?? null,
+        client: links.client?.name ?? null,
         content: note.contentText,
-        editable: canEditNote(note, h.ctx.userId),
+        editable: canEditNote(note, h.ctx.userId, access.teamWide),
         // Only the author (or an admin) sees who a note is shared with.
         sharedWith:
           isAuthor || h.isAdmin
@@ -252,12 +238,12 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
   // ───────────────────────────────── WRITES ────────────────────────────────
   tools.createNote = tool({
     description:
-      'Create a new note / doc in the knowledge base, authored by the current user. Provide the body as plain text (paragraphs separated by newlines). Use for "make a note titled X about Y", "write up the meeting notes", "save a doc on <topic>". Set visibility: PRIVATE = only you, TEAM = everyone in the company can view & edit, SHARED = only specific people (then use setNoteShares). Optionally attach it to a project or client by name.',
+      'Create a new note / doc in the knowledge base, authored by the current user. Provide the body as plain text (paragraphs separated by newlines). Use for "make a note titled X about Y", "write up the meeting notes", "save a doc on <topic>". Set visibility: PRIVATE = only you, TEAM = members with team-wide access can view and edit, SHARED = only specific people (then use setNoteShares). Optionally attach it to a project or client by name.',
     inputSchema: z.object({
       title: z.string().nullish().describe('The note title (default "Untitled")'),
       content: z.string().nullish().describe('Note body as plain text (newlines = new paragraphs)'),
       visibility: NoteVisibilityEnum.nullish().describe(
-        'PRIVATE (only you), TEAM (whole company, editable), or SHARED (only people you share with). Default PRIVATE.'
+        'PRIVATE (only you), TEAM (editable with team-wide access), or SHARED (only people you share with). Default PRIVATE.'
       ),
       projectName: z.string().nullish().describe('Attach to this project (fuzzy name match)'),
       clientName: z.string().nullish().describe('Attach to this client (fuzzy name match)'),
@@ -277,7 +263,11 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       let clientId: string | null = null;
 
       if (projectName) {
-        const projects = await h.db.project.findMany({ select: { id: true, name: true } });
+        if (!projectsEnabled) return unavailableProject;
+        const projects = await h.db.project.findMany({
+          where: projectScope,
+          select: { id: true, name: true },
+        });
         const r = h.resolveNamed(projectName, projects);
         if (r.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (r.kind === 'ambiguous')
@@ -285,6 +275,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         projectId = r.value.id;
       }
       if (clientName) {
+        if (!clientsEnabled) return unavailableClient;
         const clients = await h.db.client.findMany({ select: { id: true, name: true } });
         const r = h.resolveNamed(clientName, clients);
         if (r.kind === 'notfound') return { error: `No client matches "${clientName}".` };
@@ -346,7 +337,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
   tools.updateNote = tool({
     description:
-      'Update an existing note / doc, found by its title (fuzzy match). Can change the title, replace the body (plain text), change visibility, or re-attach it to a project/client. Use for "update the <X> note", "change the onboarding doc to say ...", "make the <X> note team-visible". Only the author, anyone for a TEAM note, or someone with EDIT access on a SHARED note may update it. Replacing the body REPLACES the entire content.',
+      'Update an existing note / doc, found by its title (fuzzy match). Can change the title, replace the body (plain text), change visibility, or re-attach it to a project/client. Use for "update the <X> note", "change the onboarding doc to say ...", "make the <X> note team-visible". Only the author, an editor, or a member with team-wide access to a TEAM note can update it. Replacing the body REPLACES the entire content.',
     inputSchema: z.object({
       title: z.string().describe('The current title of the note to update (fuzzy match)'),
       newTitle: z.string().min(1).nullish().describe('A new title'),
@@ -374,8 +365,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         };
       }
 
+      const access = await assistantNoteAccess(h);
       const rows = await h.db.note.findMany({
-        where: visibilityWhere,
+        where: access.where,
         select: { id: true, title: true },
       });
       const r = h.resolveNamed(
@@ -387,11 +379,11 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const existing = await h.db.note.findUnique({
-        where: { id: r.value.id },
+        where: { id: r.value.id, AND: [access.where] },
         include: { shares: true },
       });
       if (!existing) return { error: 'That note was not found.' };
-      if (!canEditNote(existing, h.ctx.userId)) {
+      if (!canEditNote(existing, h.ctx.userId, access.teamWide)) {
         return { error: `You do not have permission to edit the note "${existing.title}".` };
       }
 
@@ -410,7 +402,11 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       if (visibility != null) data.visibility = visibility;
 
       if (projectName != null) {
-        const projects = await h.db.project.findMany({ select: { id: true, name: true } });
+        if (!projectsEnabled) return unavailableProject;
+        const projects = await h.db.project.findMany({
+          where: projectScope,
+          select: { id: true, name: true },
+        });
         const pr = h.resolveNamed(projectName, projects);
         if (pr.kind === 'notfound') return { error: `No project matches "${projectName}".` };
         if (pr.kind === 'ambiguous')
@@ -418,6 +414,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         data.project = { connect: { id: pr.value.id } };
       }
       if (clientName != null) {
+        if (!clientsEnabled) return unavailableClient;
         const clients = await h.db.client.findMany({ select: { id: true, name: true } });
         const cr = h.resolveNamed(clientName, clients);
         if (cr.kind === 'notfound') return { error: `No client matches "${clientName}".` };
@@ -442,7 +439,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
           await tx.noteLink.deleteMany({ where: { fromNoteId: note.id } });
           if (linkedIds.length > 0) {
             const validIds = await tx.note.findMany({
-              where: { id: { in: linkedIds.filter((id) => id !== note.id) } },
+              where: { id: { in: linkedIds.filter((id) => id !== note.id) }, AND: [access.where] },
               select: { id: true },
             });
             if (validIds.length > 0) {
@@ -490,8 +487,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
     }),
     needsApproval: true,
     execute: async ({ title }) => {
+      const access = await assistantNoteAccess(h);
       const rows = await h.db.note.findMany({
-        where: visibilityWhere,
+        where: access.where,
         select: { id: true, title: true },
       });
       const r = h.resolveNamed(
@@ -503,7 +501,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const note = await h.db.note.findUnique({
-        where: { id: r.value.id },
+        where: { id: r.value.id, AND: [access.where] },
         select: { id: true, title: true, authorId: true },
       });
       if (!note) return { error: 'That note was not found.' };
@@ -548,8 +546,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
     }),
     needsApproval: true,
     execute: async ({ title, shares }) => {
+      const access = await assistantNoteAccess(h);
       const rows = await h.db.note.findMany({
-        where: visibilityWhere,
+        where: access.where,
         select: { id: true, title: true },
       });
       const r = h.resolveNamed(
@@ -561,7 +560,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const note = await h.db.note.findUnique({
-        where: { id: r.value.id },
+        where: { id: r.value.id, AND: [access.where] },
         select: { id: true, title: true, authorId: true, visibility: true, updatedAt: true },
       });
       if (!note) return { error: 'That note was not found.' };

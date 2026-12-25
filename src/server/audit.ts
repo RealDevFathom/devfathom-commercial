@@ -1,3 +1,4 @@
+import { hotelGuestSearches } from '@/lib/hotel/private-queries';
 import { createHash } from 'node:crypto';
 
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
@@ -758,6 +759,18 @@ export async function flushAuditWritesForTest(): Promise<void> {
  * columns (same pattern as logActivity).
  */
 export function recordAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<void> {
+  return writeAudit(row, db);
+}
+
+/** Commit a refusal after its operation transaction has rolled back. */
+export async function recordRefusedAudit(
+  row: AuditRowInput & { organizationId: string },
+  db: ScopedDb
+) {
+  await writeAudit({ ...row, outcome: 'FAILURE' }, db);
+}
+
+function writeAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<void> {
   // Seed actors are uncommitted: their audit rows must share the transaction.
   // An explicit transaction is awaited and fails closed; normal writes keep
   // their existing independent, fire-and-forget behavior.
@@ -924,6 +937,17 @@ export function auditRequestBranchIds(input: unknown): string[] {
  * validation, a rate limit). Their input is never recorded, whatever the outcome.
  */
 const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'hotelPayments.collect',
+  'hotelEvents.collect',
+  'hotelEvents.cancel',
+  'hotelEvents.book',
+  'hotelPayments.refund',
+  'hotelEvents.refund',
+  ...hotelGuestSearches,
+  'hotelFrontDesk.captureIdentity',
+  'hotelReservations.create',
+  'hotelReservations.waitlist',
+  'hotelJourneys.consent',
   'team.changePassword',
   'twoFactor.beginEnrollment',
   'twoFactor.confirmEnrollment',

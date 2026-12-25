@@ -1,16 +1,29 @@
 import { NextResponse } from 'next/server';
-import { withApiAuth } from '@/lib/api-auth';
+import { withApiAuth, canIncludeAdminResource, hasScope } from '@/lib/api-auth';
+import { hasModule } from '@/lib/entitlements';
 import { canAccessProject, canManageProject } from '@/lib/authz';
 
 export const GET = withApiAuth(
   'projects:read',
   async (authCtx, _request, ctx: { params: Promise<{ id: string }> }) => {
     const { id } = await ctx.params;
+    const clients = canIncludeAdminResource(authCtx, 'clients:read');
     const project = await authCtx.db.project.findUnique({
       where: { id },
+      omit: { clientId: !clients },
       include: {
-        client: { select: { id: true, name: true } },
-        members: { include: { user: { select: { id: true, name: true, email: true } } } },
+        ...(clients ? { client: { select: { id: true, name: true } } } : {}),
+        members: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: hasScope(authCtx, 'team:read') && hasModule(authCtx.entitlements, 'hr'),
+              },
+            },
+          },
+        },
         boards: {
           include: {
             columns: {

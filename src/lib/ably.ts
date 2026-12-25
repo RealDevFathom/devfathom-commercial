@@ -19,7 +19,14 @@
  *  - Presence rides Ably's built-in presence on the tenant-scoped
  *    `presence:org:{orgId}` channel.
  */
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  useContext,
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import * as Ably from 'ably';
 import { RT, typingRoom } from '@/lib/chat/contract';
 
@@ -72,6 +79,15 @@ export function useAbly(userId: string | undefined): {
   return { client, isConnected };
 }
 
+// Chat-only hooks inherit both the module grant and the server's key check.
+// Other consumers of the personal notification room can still use useAbly.
+export const ChatRealtimeContext = createContext(false);
+
+export function useChatAbly(userId: string | undefined) {
+  const enabled = useContext(ChatRealtimeContext);
+  return useAbly(enabled ? userId : undefined);
+}
+
 // Idle window after the last keystroke before emitting a single stop-typing,
 // plus a heartbeat so a sustained typist keeps resetting the receiver's clear.
 const TYPING_IDLE_MS = 1000;
@@ -86,7 +102,7 @@ const TYPING_HEARTBEAT_MS = 2500;
 export function useChatTyping(userId: string | undefined): {
   emitTyping: (channelId: string, userName: string) => void;
 } {
-  const { client } = useAbly(userId);
+  const { client } = useChatAbly(userId);
   const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const active = useRef<Set<string>>(new Set());
   const lastEmit = useRef<Map<string, number>>(new Map());

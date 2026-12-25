@@ -114,7 +114,9 @@ for (const theme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 375, height: 812 });
     const newInvoice = invoices.getByRole('button', { name: 'New Invoice' });
     await newInvoice.press('Enter');
-    await expect(invoices.getByRole('combobox', { name: 'Client *' })).toBeVisible();
+    await expect(invoices.getByRole('combobox', { name: 'Saved client' })).toBeVisible();
+    await expect(invoices.getByLabel('Billing name *')).toBeVisible();
+    await expect(invoices.getByLabel('Billing email (optional)')).toBeVisible();
     await expect(invoices.getByLabel('Due Date *', { exact: true })).toBeVisible();
     await expect(invoices.getByRole('button', { name: 'Create Invoice' })).toBeDisabled();
     await invoices.getByRole('button', { name: 'Close new invoice form' }).press('Enter');

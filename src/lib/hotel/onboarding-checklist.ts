@@ -32,9 +32,12 @@ import { readHotelModeOverrides } from '@/lib/hotel/mode-overrides';
 import { applyHotelModeDefaults } from '@/lib/hotel/modes';
 import {
   HOTEL_PROPERTY_MODES,
+  hotelBusinessDatePolicy,
+  hotelLocalTime,
   isValidHotelTimezone,
   type HotelPropertyModeValue,
 } from '@/lib/hotel/property';
+import { publishedHotelTaxProfileSchema } from './tax-profile';
 import { roleTemplatesForVertical } from '@/lib/vertical-catalog';
 
 export type HotelOnboardingItemKey =
@@ -89,8 +92,8 @@ export const HOTEL_ONBOARDING_STEPS: readonly HotelOnboardingStep[] = [
     step: 3,
     label: 'Tax profile',
     blocking: true,
-    todo: 'Attach the tax profile every folio charge will be taxed from. No property goes live untaxed.',
-    done: 'A tax profile is attached to this property.',
+    todo: 'Record the tax profile name, province, rate, price treatment and any room levies.',
+    done: 'This property has a tax profile for pricing.',
     href: '/hotel/settings/property',
     linkLabel: 'Open property settings',
   },
@@ -253,16 +256,6 @@ function nonEmpty(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-/** Does this JSON policy column hold a decision, rather than the `{}` default? */
-function policyRecorded(value: unknown): boolean {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.keys(value as Record<string, unknown>).length > 0
-  );
-}
-
 /**
  * The property facts and the roles this organization actually holds, read as the
  * tenant. Exported separately from the queries so the evidence rules can be
@@ -287,6 +280,7 @@ export function hotelEvidence(
     checkOutTime: string | null;
     auditTime: string | null;
     taxProfileId: string | null;
+    taxConfiguration: unknown;
     businessDatePolicy: unknown;
   } | null,
   seededRoleKeyCount: number,
@@ -303,12 +297,16 @@ export function hotelEvidence(
       nonEmpty(property.city) &&
       // A stored zone the runtime cannot use is not a recorded fact.
       isValidHotelTimezone(property.timezone) &&
-      nonEmpty(property.checkInTime) &&
-      nonEmpty(property.checkOutTime)
+      hotelLocalTime.safeParse(property.checkInTime).success &&
+      hotelLocalTime.safeParse(property.checkOutTime).success
     ),
-    TAX_PROFILE: nonEmpty(property?.taxProfileId),
+    TAX_PROFILE:
+      nonEmpty(property?.taxProfileId) &&
+      publishedHotelTaxProfileSchema.safeParse(property?.taxConfiguration).success,
     BUSINESS_DATE_AND_AUDIT: Boolean(
-      property && nonEmpty(property.auditTime) && policyRecorded(property.businessDatePolicy)
+      property &&
+      hotelLocalTime.safeParse(property.auditTime).success &&
+      hotelBusinessDatePolicy.safeParse(property.businessDatePolicy).success
     ),
     ROLES_ASSIGNED: requiredRoleKeyCount > 0 && seededRoleKeyCount >= requiredRoleKeyCount,
   };
@@ -375,27 +373,17 @@ export async function countSellableInventory(
       };
 }
 
-/**
- * Run the evidence queries for one organization and evaluate every step.
- *
- * Every query carries an explicit `organizationId` predicate; forced row-level
- * security is the second wall and never the only one. The property read picks
- * the organization's first active property — PROP-04 multi-property arrives with
- * its own selector, and until then a hospitality organization holds exactly the
- * one property provisioning created. Room types — or, for a property that sells
- * no room inventory, function spaces — are counted under that same property,
- * never across the organization.
- */
+/** Evaluate exactly the selected property, including its own inventory. */
 export async function evaluateHotelReadiness(
   db: PrismaClient,
-  organizationId: string
+  organizationId: string,
+  branchId: string
 ): Promise<HotelOnboardingChecklist> {
   const requiredRoleKeys = roleTemplatesForVertical('HOSPITALITY').map((template) => template.key);
 
   const [property, seededRoleKeys] = await Promise.all([
     db.hotelProperty.findFirst({
-      where: { organizationId, active: true },
-      orderBy: { createdAt: 'asc' },
+      where: { organizationId, branchId, active: true },
       select: {
         branchId: true,
         mode: true,
@@ -408,6 +396,7 @@ export async function evaluateHotelReadiness(
         checkOutTime: true,
         auditTime: true,
         taxProfileId: true,
+        taxConfiguration: true,
         businessDatePolicy: true,
       },
     }),

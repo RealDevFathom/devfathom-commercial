@@ -39,7 +39,7 @@ export function CreateChannelDialog({
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
 
-  const { data: team } = trpc.team.getAll.useQuery(undefined, { enabled: open });
+  const { data: team } = trpc.chat.memberOptions.useQuery(undefined, { enabled: open });
 
   const createChannel = trpc.chat.createChannel.useMutation({
     onSuccess: (channel) => {

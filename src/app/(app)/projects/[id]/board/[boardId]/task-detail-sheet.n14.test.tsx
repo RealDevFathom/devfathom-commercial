@@ -47,7 +47,6 @@ vi.mock('@/lib/trpc', () => {
   return {
     trpc: {
       projects,
-      team: { getRoster: hooks },
       useUtils: () => ({
         projects: {
           listTaskTime: { invalidate },

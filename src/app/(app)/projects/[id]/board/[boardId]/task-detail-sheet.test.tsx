@@ -9,7 +9,6 @@ vi.mock('next-auth/react', () => ({ useSession: () => ({}) }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ projects: {} }),
-    team: { getRoster: { useQuery: () => ({}) } },
     projects: new Proxy(
       {},
       {

@@ -11,6 +11,17 @@ const validInvoice = {
 };
 
 describe('createInvoiceInputSchema', () => {
+  it.each([
+    { clientId: undefined },
+    { clientId: '' },
+    { clientId: undefined, billingName: ' ' },
+    { clientId: 'c', billingName: 'Someone else' },
+    { clientId: 'c', billingEmail: 'bad@example.com' },
+    { clientId: undefined, billingName: 'Someone', billingEmail: 'not an email' },
+  ])('refuses ambiguous or missing invoice recipients %j', (fields) => {
+    expect(createInvoiceInputSchema.safeParse({ ...validInvoice, ...fields }).success).toBe(false);
+  });
+
   it('requires at least one line item', () => {
     const result = createInvoiceInputSchema.safeParse({ ...validInvoice, items: [] });
 

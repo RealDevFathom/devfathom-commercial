@@ -89,7 +89,12 @@ function context(tenant: Tenant, scoped: ScopedDb) {
       },
     },
     organization: { id: tenant.id },
-    entitlements: { organizationId: tenant.id, enabledModules: [], modules: [], limits: {} },
+    entitlements: {
+      organizationId: tenant.id,
+      enabledModules: ['finance', 'clients'],
+      modules: [],
+      limits: {},
+    },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },

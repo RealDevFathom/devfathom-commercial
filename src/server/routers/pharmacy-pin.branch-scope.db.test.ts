@@ -80,7 +80,11 @@ const as = <T>(
 ) => withTenantDb(organizationId, (db) => run(app.createCaller(context(db, actorId, role))));
 
 const reset = (actorId: string, userId: string, role = 'EMPLOYEE') =>
-  as(actorId, (caller) => caller.pharmacyPin.resetForMember({ userId, currentPassword: PASSWORD }), role);
+  as(
+    actorId,
+    (caller) => caller.pharmacyPin.resetForMember({ userId, currentPassword: PASSWORD }),
+    role
+  );
 
 const setPin = (userId: string) =>
   as(userId, (caller) =>

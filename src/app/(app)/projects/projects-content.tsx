@@ -24,6 +24,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import {
@@ -310,8 +311,9 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
   const statusId = useId();
   const clientFieldId = useId();
   const utils = trpc.useUtils();
-  const { data: clients } = trpc.clients.getAll.useQuery();
-  const { data: team } = trpc.team.getAll.useQuery();
+  const clientsEnabled = useEntitlements().enabledModules.includes('clients');
+  const { data: clients } = trpc.clients.getAll.useQuery(undefined, { enabled: clientsEnabled });
+  const { data: team } = trpc.projects.memberOptions.useQuery();
 
   const createProject = trpc.projects.create.useMutation({
     onSuccess: () => {
@@ -346,7 +348,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
       description: description.trim() || undefined,
       type,
       status,
-      clientId: type === 'CLIENT' && clientId ? clientId : undefined,
+      clientId: clientsEnabled && type === 'CLIENT' && clientId ? clientId : undefined,
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
       techStack,
@@ -442,7 +444,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
             </div>
 
             {/* Client selector */}
-            {type === 'CLIENT' && (
+            {clientsEnabled && type === 'CLIENT' && (
               <div>
                 <label
                   htmlFor={clientFieldId}

@@ -1,8 +1,9 @@
+import { memberOptions } from './member-options';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
-import { isRestaurantVertical } from '@/lib/vertical-catalog';
+import { ALL_VERTICALS, isRestaurantVertical } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { admittedBranchIdsFor } from '../pharmacy-access';
 import { resolveRestaurantReadBranchIds } from '../restaurant-actor';
@@ -73,8 +74,6 @@ async function memberScope(ctx: ReviewContext): Promise<Prisma.UserWhereInput> {
     };
   }
   switch (vertical) {
-    case 'AGENCY':
-      return { organizationId };
     case 'PHARMACY': {
       const ids = [...(await admittedBranchIdsFor(ctx))];
       if (ids.length === 0) return { organizationId, id: { in: [] } };
@@ -117,6 +116,7 @@ async function memberScope(ctx: ReviewContext): Promise<Prisma.UserWhereInput> {
         },
       };
     default:
+      if (ALL_VERTICALS.some((registered) => registered === vertical)) return { organizationId };
       throw new TRPCError({ code: 'FORBIDDEN' });
   }
 }
@@ -163,6 +163,7 @@ function setCycleStatus(ctx: ReviewContext, id: string, status: 'CLOSED' | 'OPEN
 }
 
 export const reviewsRouter = router({
+  memberOptions: hrProcedure.query(async ({ ctx }) => memberOptions(ctx, await memberScope(ctx))),
   /* ---------------------------------------------------------------------------
    * Cycle management — HR / Admin only.
    * ------------------------------------------------------------------------- */

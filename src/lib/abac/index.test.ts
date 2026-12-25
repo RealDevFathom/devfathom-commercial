@@ -614,7 +614,11 @@ describe('custom ABAC decisions', () => {
       'pharmacy:shift-close',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(56);
+    expect(
+      ALL_ACTIONS.filter(
+        (action) => !action.startsWith('hotel:') && !action.startsWith('university:')
+      )
+    ).toHaveLength(56);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);

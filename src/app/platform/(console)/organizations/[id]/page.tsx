@@ -1,4 +1,9 @@
 import Link from 'next/link';
+import {
+  HotelOrganizationProperties,
+  loadHotelProperties,
+} from '@/components/platform/hotel-organization-properties';
+import { canPlatformRole } from '@/lib/platform/capabilities';
 import { notFound } from 'next/navigation';
 import { CircleDashed } from 'lucide-react';
 import {
@@ -30,7 +35,7 @@ const approvalTimeFormat = new Intl.DateTimeFormat('en', {
 function formatDateTime(value: Date): string {
   return `${approvalTimeFormat.format(value)} UTC`;
 }
-import { verticalForModuleKey } from '@/lib/module-catalog';
+import { isModuleCompatibleWithVertical, verticalBaselineModules } from '@/lib/module-catalog';
 import { resolveEntitlementLimit, SOP_TEMPLATES_LIMIT } from '@/lib/entitlement-limits';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
@@ -59,7 +64,7 @@ export default async function OrganizationDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePlatformRead('/platform/organizations');
+  const actor = await requirePlatformRead('/platform/organizations');
   const timezoneOptions = ianaTimezoneOptions();
   const { id } = await params;
   const now = new Date();
@@ -196,6 +201,7 @@ export default async function OrganizationDetailPage({
       : null;
     return {
       pharmacyReadiness,
+      hotels: organization?.vertical === 'HOSPITALITY' ? await loadHotelProperties(db, id) : null,
       approver,
       organization,
       modules,
@@ -212,7 +218,9 @@ export default async function OrganizationDetailPage({
   const vertical: OrganizationVertical = organization.vertical;
   const verticalDefinition = VERTICALS[vertical];
   const assigned = new Map(organization.modules.map((item) => [item.moduleId, item]));
-  const targets = transitionTargets[organization.status] ?? [];
+  const targets = (transitionTargets[organization.status] ?? []).filter(
+    (status) => organization.vertical !== 'UNIVERSITY' || status !== 'PURGING'
+  );
   // WHA-1180 — the same base preflight conditions `assertActivationReady`
   // enforces, evaluated against the rows this page already loaded. The
   // predicates below mirror that command's `include` filters exactly; the
@@ -252,13 +260,16 @@ export default async function OrganizationDetailPage({
 
   // §6 — the enablement guard rejects any module whose owning vertical differs
   // from the organization's, so only grantable modules are listed.
-  const catalogModules = data.modules.filter((module) => {
-    const moduleVertical = verticalForModuleKey(module.key);
-    return !moduleVertical || moduleVertical === vertical;
-  });
+  const catalogModules = data.modules.filter((module) =>
+    isModuleCompatibleWithVertical(module, vertical)
+  );
+  const baselineKeys = new Set([
+    ...verticalBaselineModules(vertical),
+    ...catalogModules.filter((module) => module.band === 'BASELINE').map((module) => module.key),
+  ]);
   const mandatoryKeys = new Set([
+    ...baselineKeys,
     ...mandatoryModulesForVertical(vertical).map((module) => module.key),
-    ...data.modules.filter((module) => module.band === 'BASELINE').map((module) => module.key),
   ]);
 
   const packageModuleIds = new Set(
@@ -274,12 +285,13 @@ export default async function OrganizationDetailPage({
 
   /**
    * The same precedence `resolveOrganizationEntitlements` applies at runtime:
-   * package defaults are the baseline, a live contract can add a module, and an
-   * organization override is final — including an explicit disable and its
+   * baseline modules are always enabled. For other modules a package or contract
+   * can grant access. Organization overrides take precedence, including the
    * start/expiry window. Reported so an operator acts on the effective state
    * rather than on the override row alone.
    */
-  function effectiveEntitlement(moduleId: string) {
+  function effectiveEntitlement(moduleId: string, key: string) {
+    if (baselineKeys.has(key)) return { source: 'BASELINE' as const, enabled: true };
     const override = assigned.get(moduleId);
     if (override) {
       const inWindow =
@@ -298,14 +310,18 @@ export default async function OrganizationDetailPage({
   // §2.2 — a vertical correction is an early-onboarding-only repair. Lane B
   // requires all four conditions server-side; the affordance mirrors them exactly
   // so the console never shows an action the command would reject.
-  const correctionTarget = ALL_VERTICALS.find((option) => option !== vertical);
+  const correctionTarget = ALL_VERTICALS.find(
+    (option) => option !== vertical && option !== 'UNIVERSITY'
+  );
   const correctionPackages = correctionTarget
     ? data.packages.filter((item) => item.vertical === correctionTarget)
     : [];
   const correctionAllowed =
+    vertical !== 'UNIVERSITY' &&
     organization.status === 'ONBOARDING' &&
     organization.activatedAt === null &&
     data.branchCount === 0 &&
+    !data.hotels?.properties.length &&
     organization.modules.length === 0;
 
   return (
@@ -421,7 +437,13 @@ export default async function OrganizationDetailPage({
               >
                 Review lifecycle requirements
               </Link>
-              {data.pharmacyReadiness ? (
+              {data.hotels ? (
+                <HotelOrganizationProperties
+                  organization={organization}
+                  data={data.hotels}
+                  canManage={canPlatformRole(actor.role, 'organizations:security:write')}
+                />
+              ) : data.pharmacyReadiness ? (
                 <ul className="mt-4 divide-y divide-border-subtle">
                   {data.pharmacyReadiness.gates.map((gate) => (
                     <li
@@ -985,14 +1007,14 @@ export default async function OrganizationDetailPage({
               </p>
               <h2 className="mt-1 font-display text-xl font-semibold">Modules</h2>
               <p className="mt-1 text-xs text-text-muted">
-                Only {verticalDefinition.label} modules are listed. Each row shows where the
-                effective entitlement comes from: a package default, a live contract, an
-                organization override, or nothing at all.
+                These modules are available to {verticalDefinition.label} workspaces. Each row shows
+                whether access is built in, granted by a package or contract, or set for this
+                organization.
               </p>
             </div>
             <div className="divide-y divide-border-subtle">
               {catalogModules.map((module) => {
-                const entitlement = effectiveEntitlement(module.id);
+                const entitlement = effectiveEntitlement(module.id, module.key);
                 const isMandatory = mandatoryKeys.has(module.key);
                 // An inherited-enabled module needs no "Enable": writing an ENABLED
                 // override would duplicate the package/contract grant and then mask
@@ -2348,7 +2370,7 @@ export default async function OrganizationDetailPage({
             </dl>
           </section>
 
-          {organization.status === 'TERMINATED' ? (
+          {organization.status === 'TERMINATED' && vertical !== 'UNIVERSITY' ? (
             <section className="border border-destructive bg-destructive/10 p-5">
               <h2 className="text-sm font-semibold text-destructive">Destructive lifecycle</h2>
               <p className="mt-2 text-xs leading-5 text-text-body">

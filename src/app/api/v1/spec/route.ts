@@ -325,6 +325,11 @@ Schedule a meeting. The token's user is auto-added as an attendee.
 
 ## Finance (admin-bound tokens only)
 
+Finance works independently of Clients and Projects. Reading or setting linked records
+also requires the corresponding module and token scope (\`clients:read\` or \`projects:read\`).
+Without that access, Finance returns the invoice billing name and omits the related
+records and their IDs.
+
 ### \`GET /transactions\`
 List income/expense transactions.
 
@@ -360,7 +365,8 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 
 \`\`\`json
 {
-  "clientId": "string (required)",
+  "billingName": "Example recipient",
+  "billingEmail": "billing@example.com",
   "items": [
     { "description": "string", "quantity": 1, "rate": 100 }
   ],
@@ -373,7 +379,9 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 }
 \`\`\`
 
-The client and optional project must belong to the token's workspace. Both \`discount\`
+Supply a billing name (1–200 characters) and optional billing email, or supply a saved
+\`clientId\` in place of both fields. The invoice retains the recipient name at creation.
+Linked clients and projects must belong to the token's workspace. Both \`discount\`
 and \`tax\` are fixed amounts in the invoice currency and default to zero. The server rounds
 each quantity × rate, discount and tax half up to cents. It sums the rounded lines for
 the subtotal and calculates \`total = subtotal − discount + tax\`. Supplied line amounts,
@@ -381,19 +389,19 @@ subtotals and totals are ignored. Negative amounts and discounts above the subto
 
 ### \`GET /invoices/:id\` / \`PATCH /invoices/:id\`
 Get or update invoice status. \`finance:read\` / \`finance:write\`.
-GET includes \`issuer\` with the agency's legal \`name\` (falling back to display name), invoice
-\`address\` and \`taxId\`. Blank optional fields are \`null\`. If no agency name is available,
+GET includes \`issuer\` with the workspace's legal \`name\` (falling back to display name), invoice
+\`address\` and \`taxId\`. Blank optional fields are \`null\`. If no workspace name is available,
 \`issuer\` is \`null\`.
-GET returns the linked client as \`{ id, name }\`. With \`clients:read\` and the Clients module it returns the full client with contacts.
+With \`clients:read\` and the Clients module it returns the full client with contacts.
 PATCH body: \`{ "status": "DRAFT | SENT | OVERDUE | CANCELLED" }\`.
 The PATCH endpoint enforces valid status transitions and logs \`invoice_sent\` activity. To mark an
 invoice PAID, record its payment through the mark-paid workflow instead.
 
 ### \`GET /finance/summary\`
-Get monthly + yearly income, expenses, profit, and outstanding invoice totals.
+Get income, expenses and profit by currency for the selected period, plus paid invoice totals and outstanding balances after partial payments.
 
 - **Scope:** \`finance:read\`
-- **Response:** \`{ data: { monthly: {...}, yearly: {...}, ... } }\`
+- **Response:** \`{ data: { period, income, expense, profit, invoices, expenseByCategory } }\`
 
 ---
 

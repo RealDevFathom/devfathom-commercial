@@ -15,7 +15,11 @@ import {
   type OfflineSaleSealer,
   type SealableSale,
 } from './offline-sale-seal';
-import { offlineSaleSealValid, recordedSaleSealHash, sealOfflineSale } from './offline-sale-seal-node';
+import {
+  offlineSaleSealValid,
+  recordedSaleSealHash,
+  sealOfflineSale,
+} from './offline-sale-seal-node';
 
 import {
   FIXTURE_SCOPE,
@@ -83,7 +87,10 @@ async function prepare(
   runtime: PharmacyCounterRuntime,
   options: { quotaUnits?: number; leases?: CounterLeaseCursor[]; operator?: typeof OPERATOR } = {}
 ) {
-  const payloads = fixtureSalePayloads({ quotaUnits: options.quotaUnits, operator: options.operator });
+  const payloads = fixtureSalePayloads({
+    quotaUnits: options.quotaUnits,
+    operator: options.operator,
+  });
   for (const kind of KINDS) {
     const snapshot = signedSnapshot(kind, payloads[kind as keyof typeof payloads]);
     const result = await runtime.installSnapshot({
@@ -101,7 +108,10 @@ function rowsOf(runtime: PharmacyCounterRuntime) {
   return offlineSaleRows(runtime.snapshot(), Date.now());
 }
 
-function bill(runtime: PharmacyCounterRuntime, picks: Array<[string, 'PACK' | 'STRIP' | 'UNIT', number]>) {
+function bill(
+  runtime: PharmacyCounterRuntime,
+  picks: Array<[string, 'PACK' | 'STRIP' | 'UNIT', number]>
+) {
   let draft: CounterDraft = newOfflineDraft(OPERATOR.userId, new Date());
   for (const [lotId, kind, quantity] of picks) {
     const row = rowsOf(runtime).find((candidate) => candidate.inventoryLotId === lotId)!;
@@ -204,7 +214,9 @@ describe('DEV-957 phase 2: the price the counter signs is the price the server c
       ]),
       rowsOf(runtime)
     );
-    expect(priced.lines.map((line) => [line.option.kind, line.unitPriceMinor, line.lineTotalMinor])).toEqual([
+    expect(
+      priced.lines.map((line) => [line.option.kind, line.unitPriceMinor, line.lineTotalMinor])
+    ).toEqual([
       ['PACK', 1_000, 1_000],
       ['STRIP', 330, 330],
       ['UNIT', 45, 135],
@@ -233,7 +245,10 @@ describe('DEV-957 phase 2: offline cash sales are queued with leased receipt num
     const queue = reopened.runtime.snapshot().queue!;
     expect(queue.commands).toHaveLength(1);
     expect(queue.commands[0]).toMatchObject({ receiptNumber: 501, sequence: 1, status: 'PENDING' });
-    const next = await sell(reopened.runtime, bill(reopened.runtime, [['lot_panadol_a', 'PACK', 1]]));
+    const next = await sell(
+      reopened.runtime,
+      bill(reopened.runtime, [['lot_panadol_a', 'PACK', 1]])
+    );
     expect(next.ok && next.command.receiptNumber).toBe(502);
     expect(next.ok && next.command.sequence).toBe(2);
     // The quota the first sale used is still spent after the reload.
@@ -250,7 +265,9 @@ describe('DEV-957 phase 2: offline cash sales are queued with leased receipt num
     ]);
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
-    expect(new Set([a.command.receiptNumber, b.command.receiptNumber])).toEqual(new Set([501, 502]));
+    expect(new Set([a.command.receiptNumber, b.command.receiptNumber])).toEqual(
+      new Set([501, 502])
+    );
     expect(new Set([a.command.sequence, b.command.sequence])).toEqual(new Set([1, 2]));
     expect(runtime.snapshot().queue!.commands).toHaveLength(2);
   });
@@ -311,8 +328,18 @@ describe('DEV-957 phase 2: offline cash sales are queued with leased receipt num
     await prepare(runtime, { leases: [lease('lease_a', 501, 501), lease('lease_b', 900, 910)] });
     const one = await sell(runtime, bill(runtime, [['lot_panadol_a', 'UNIT', 1]]));
     const two = await sell(runtime, bill(runtime, [['lot_panadol_a', 'UNIT', 1]]));
-    expect(one.ok && [one.command.receiptNumber, (one.command.payload.leasedReceipt as { leaseId: string }).leaseId]).toEqual([501, 'lease_a']);
-    expect(two.ok && [two.command.receiptNumber, (two.command.payload.leasedReceipt as { leaseId: string }).leaseId]).toEqual([900, 'lease_b']);
+    expect(
+      one.ok && [
+        one.command.receiptNumber,
+        (one.command.payload.leasedReceipt as { leaseId: string }).leaseId,
+      ]
+    ).toEqual([501, 'lease_a']);
+    expect(
+      two.ok && [
+        two.command.receiptNumber,
+        (two.command.payload.leasedReceipt as { leaseId: string }).leaseId,
+      ]
+    ).toEqual([900, 'lease_b']);
   });
 
   it('builds a replay request the server schema accepts, with the RULES envelope on the receipt', async () => {
@@ -329,18 +356,34 @@ describe('DEV-957 phase 2: offline cash sales are queued with leased receipt num
     );
     expect(sold.ok).toBe(true);
     if (!sold.ok) return;
-    const request = await buildCounterReplayRequest(runtime.snapshot().queue!, sold.command, () => ({
-      command: 'c',
-      receipt: 'r',
-    }));
+    const request = await buildCounterReplayRequest(
+      runtime.snapshot().queue!,
+      sold.command,
+      () => ({
+        command: 'c',
+        receipt: 'r',
+      })
+    );
     const parsed = counterReplaySchema.parse(request.body);
     expect(parsed.amountMinor).toBe(2 * 330 + 3_500);
     expect(parsed.cashReceivedMinor).toBe(5_000);
     expect(parsed.leasedReceipt.envelope.kind).toBe('RULES');
-    expect(parsed.snapshots.map((snapshot) => snapshot.envelope.kind).sort()).toEqual([...KINDS].sort());
+    expect(parsed.snapshots.map((snapshot) => snapshot.envelope.kind).sort()).toEqual(
+      [...KINDS].sort()
+    );
     expect(parsed.lines).toEqual([
-      expect.objectContaining({ saleUnit: 'STRIP', packLevelId: 'pack_brufen_strip', canonicalUnitsPerSaleUnit: 7, quantity: 2 }),
-      expect.objectContaining({ saleUnit: 'PACK', packLevelId: 'pack_panadol', canonicalUnitsPerSaleUnit: 10, quantity: 1 }),
+      expect.objectContaining({
+        saleUnit: 'STRIP',
+        packLevelId: 'pack_brufen_strip',
+        canonicalUnitsPerSaleUnit: 7,
+        quantity: 2,
+      }),
+      expect.objectContaining({
+        saleUnit: 'PACK',
+        packLevelId: 'pack_panadol',
+        canonicalUnitsPerSaleUnit: 10,
+        quantity: 1,
+      }),
     ]);
   });
 
@@ -398,8 +441,17 @@ describe('DEV-957 phase 2: the offline bill is saved locally', () => {
   it('refuses a draft the projection cannot read and keeps the stored ones', async () => {
     const { runtime } = await openCounter();
     await prepare(runtime);
-    expect(projectCounterDraft({ draftId: 'x', operatorUserId: null, updatedAt: 'no', lines: [] })).toBeNull();
-    expect(await runtime.saveDraft({ draftId: '', operatorUserId: null, updatedAt: '', lines: [] } as CounterDraft)).toBe(false);
+    expect(
+      projectCounterDraft({ draftId: 'x', operatorUserId: null, updatedAt: 'no', lines: [] })
+    ).toBeNull();
+    expect(
+      await runtime.saveDraft({
+        draftId: '',
+        operatorUserId: null,
+        updatedAt: '',
+        lines: [],
+      } as CounterDraft)
+    ).toBe(false);
   });
 
   it('a paid bill leaves the drafts in the same write', async () => {
@@ -455,7 +507,10 @@ describe('DEV-957 phase 2: the offline bill is saved locally', () => {
     const { runtime } = await openCounter(driver);
     expect(runtime.snapshot().queue!.leases).toEqual(leases);
     expect(runtime.drafts()).toEqual([]);
-    expect(((await driver.read(terminalScopeKey(FIXTURE_SCOPE))) as { schemaVersion: number }).schemaVersion).toBe(3);
+    expect(
+      ((await driver.read(terminalScopeKey(FIXTURE_SCOPE))) as { schemaVersion: number })
+        .schemaVersion
+    ).toBe(3);
   });
 });
 
@@ -465,7 +520,9 @@ describe('DEV-957 phase 2: what can never be sold offline', () => {
     await prepare(runtime);
     // An item the server never signed into the catalogue (prescription-only, controlled,
     // restricted, high-alert or look-alike), even with a quota and a price, is never offered.
-    const rows = rowsOf(runtime).map((row) => row.medicineId).sort();
+    const rows = rowsOf(runtime)
+      .map((row) => row.medicineId)
+      .sort();
     expect(rows).toEqual(['med_brufen', 'med_panadol']);
     const draft: CounterDraft = {
       draftId: 'crafted',
@@ -560,59 +617,63 @@ describe('DEV-957 phase 2 (review B1): offline cash selling follows the owner sw
   it.each([
     ['off', false],
     ['missing (a price list signed before the switch existed)', undefined],
-  ] as const)('refuses every offline sale when the switch is %s, and the price check still works', async (_label, value) => {
-    const { runtime } = await openCounter();
-    const payloads = fixtureSalePayloads({ offlineCashSelling: value ?? false });
-    if (value === undefined) delete (payloads.RULES as { offlineCashSelling?: boolean }).offlineCashSelling;
-    for (const kind of KINDS) {
-      const snapshot = signedSnapshot(kind, payloads[kind as keyof typeof payloads]);
-      await runtime.installSnapshot({
-        ...snapshot,
-        payloadHash: await browserSnapshotPayloadHash(snapshot.payload),
+  ] as const)(
+    'refuses every offline sale when the switch is %s, and the price check still works',
+    async (_label, value) => {
+      const { runtime } = await openCounter();
+      const payloads = fixtureSalePayloads({ offlineCashSelling: value ?? false });
+      if (value === undefined)
+        delete (payloads.RULES as { offlineCashSelling?: boolean }).offlineCashSelling;
+      for (const kind of KINDS) {
+        const snapshot = signedSnapshot(kind, payloads[kind as keyof typeof payloads]);
+        await runtime.installSnapshot({
+          ...snapshot,
+          payloadHash: await browserSnapshotPayloadHash(snapshot.payload),
+          nowMs: Date.now(),
+        });
+      }
+      await runtime.adoptQuotas(payloads.LOT_BALANCES);
+      await runtime.adoptLeases([lease('lease_a', 501, 600)]);
+      expect(offlineCashSellingOn(runtime.snapshot())).toBe(false);
+      // The price check still lists what this counter holds.
+      expect(rowsOf(runtime).length).toBeGreaterThan(0);
+      // Review round 2: with nothing set aside, it lists the signed price list itself, one
+      // row per lot, with no units to sell.
+      const priceCheck = offlinePriceCheckRows(runtime.snapshot(), Date.now());
+      expect(priceCheck.map((row) => row.inventoryLotId).sort()).toEqual(
+        [...new Set(payloads.PRICES.map((lot: { id: string }) => lot.id))].sort()
+      );
+      expect(priceCheck.every((row) => row.unitsLeft === 0)).toBe(true);
+      const composed = composeOfflineCashSale({
+        state: runtime.snapshot(),
+        rows: rowsOf(runtime),
+        draft: bill(runtime, [['lot_brufen', 'STRIP', 1]]),
+        cashReceivedMinor: 1_000,
         nowMs: Date.now(),
       });
+      expect(composed).toEqual({ ok: false, message: OFFLINE_SELLING_OFF_MESSAGE });
+      // Review round 2: and the counter's own queue refuses it too, whatever is composed.
+      const forced = await runtime.enqueue(
+        {
+          deviceId: FIXTURE_SCOPE.deviceId,
+          action: 'CASH_OTC_SALE',
+          clientOriginAt: new Date().toISOString(),
+          payload: {},
+          buckets: [{ inventoryLotId: 'lot_brufen', stockLocationId: 'loc_front', units: 1 }],
+        },
+        {
+          nowMs: Date.now(),
+          cachedCreditRemainingMinor: 0,
+          controlledMedicinesPermittedOffline: false,
+          originalSaleAvailable: false,
+          deviceUsable: true,
+        }
+      );
+      expect(forced).toMatchObject({ ok: false, reason: 'SELLING_OFF' });
+      expect(runtime.snapshot().queue?.commands).toEqual([]);
+      expect(runtime.snapshot().queue?.leases[0]?.nextNumber).toBe(501);
     }
-    await runtime.adoptQuotas(payloads.LOT_BALANCES);
-    await runtime.adoptLeases([lease('lease_a', 501, 600)]);
-    expect(offlineCashSellingOn(runtime.snapshot())).toBe(false);
-    // The price check still lists what this counter holds.
-    expect(rowsOf(runtime).length).toBeGreaterThan(0);
-    // Review round 2: with nothing set aside, it lists the signed price list itself, one
-    // row per lot, with no units to sell.
-    const priceCheck = offlinePriceCheckRows(runtime.snapshot(), Date.now());
-    expect(priceCheck.map((row) => row.inventoryLotId).sort()).toEqual(
-      [...new Set(payloads.PRICES.map((lot: { id: string }) => lot.id))].sort()
-    );
-    expect(priceCheck.every((row) => row.unitsLeft === 0)).toBe(true);
-    const composed = composeOfflineCashSale({
-      state: runtime.snapshot(),
-      rows: rowsOf(runtime),
-      draft: bill(runtime, [['lot_brufen', 'STRIP', 1]]),
-      cashReceivedMinor: 1_000,
-      nowMs: Date.now(),
-    });
-    expect(composed).toEqual({ ok: false, message: OFFLINE_SELLING_OFF_MESSAGE });
-    // Review round 2: and the counter's own queue refuses it too, whatever is composed.
-    const forced = await runtime.enqueue(
-      {
-        deviceId: FIXTURE_SCOPE.deviceId,
-        action: 'CASH_OTC_SALE',
-        clientOriginAt: new Date().toISOString(),
-        payload: {},
-        buckets: [{ inventoryLotId: 'lot_brufen', stockLocationId: 'loc_front', units: 1 }],
-      },
-      {
-        nowMs: Date.now(),
-        cachedCreditRemainingMinor: 0,
-        controlledMedicinesPermittedOffline: false,
-        originalSaleAvailable: false,
-        deviceUsable: true,
-      }
-    );
-    expect(forced).toMatchObject({ ok: false, reason: 'SELLING_OFF' });
-    expect(runtime.snapshot().queue?.commands).toEqual([]);
-    expect(runtime.snapshot().queue?.leases[0]?.nextNumber).toBe(501);
-  });
+  );
 });
 
 describe('DEV-957 phase 2 (hardening 4): each sale is sealed when it is taken, in a chain', () => {
@@ -630,10 +691,14 @@ describe('DEV-957 phase 2 (hardening 4): each sale is sealed when it is taken, i
     ] as Array<Array<[string, 'PACK' | 'STRIP' | 'UNIT', number]>>) {
       const sold = await sell(runtime, bill(runtime, picks));
       if (!sold.ok) throw new Error(sold.message);
-      const request = await buildCounterReplayRequest(runtime.snapshot().queue!, sold.command, () => ({
-        command: 'c',
-        receipt: 'r',
-      }));
+      const request = await buildCounterReplayRequest(
+        runtime.snapshot().queue!,
+        sold.command,
+        () => ({
+          command: 'c',
+          receipt: 'r',
+        })
+      );
       bodies.push(request.body as unknown as SealableSale & { seal: OfflineSaleSeal });
     }
     return { runtime, bodies };
@@ -663,7 +728,9 @@ describe('DEV-957 phase 2 (hardening 4): each sale is sealed when it is taken, i
     expect(queued.lastSealHash).toBe(queued.commands[2]!.sealHash);
     // The line totals are sealed and add up to the bill.
     for (const body of bodies)
-      expect(body.seal.lineTotalsMinor.reduce((sum, total) => sum + total, 0)).toBe(body.amountMinor);
+      expect(body.seal.lineTotalsMinor.reduce((sum, total) => sum + total, 0)).toBe(
+        body.amountMinor
+      );
     // The server's own hash of each recorded sale is the hash the counter chained.
     expect(bodies.map((body) => recordedSaleSealHash(SEAL_SCOPE, body))).toEqual(
       queued.commands.map((command) => command.sealHash)
@@ -720,7 +787,12 @@ describe('DEV-957 phase 2 (hardening 4): each sale is sealed when it is taken, i
       },
       DEVICE_SECRET
     ).seal;
-    const renumbered = [bodies[0]!, inserted, { ...bodies[1]!, sequence: 3 }, { ...bodies[2]!, sequence: 4 }];
+    const renumbered = [
+      bodies[0]!,
+      inserted,
+      { ...bodies[1]!, sequence: 3 },
+      { ...bodies[2]!, sequence: 4 },
+    ];
     expect(serverCheck(renumbered)).toBe('bad_seal');
     expect(
       verifyLocalChain(
@@ -785,7 +857,11 @@ describe('DEV-957 phase 2 (review B2): a revoke never deletes an unsent sale', (
     });
     // The counter itself is gone and stopped: nothing to sell, send or print from.
     expect(await driver.read(terminalScopeKey(FIXTURE_SCOPE))).toBeUndefined();
-    expect(runtime.snapshot().queue).toMatchObject({ replay: 'STOPPED_REVOKED', commands: [], leases: [] });
+    expect(runtime.snapshot().queue).toMatchObject({
+      replay: 'STOPPED_REVOKED',
+      commands: [],
+      leases: [],
+    });
     // The sales are kept exactly as they were taken, seal included.
     const [entry] = await readReconcileIndex(driver);
     expect(entry).toMatchObject({
@@ -804,7 +880,11 @@ describe('DEV-957 phase 2 (review B2): a revoke never deletes an unsent sale', (
       [501, 330, 'Ayesha Khan'],
       [502, 3_500, 'Ayesha Khan'],
     ]);
-    expect(rows[1]!.lines[0]).toMatchObject({ saleUnit: 'PACK', quantity: 1, lineTotalMinor: 3_500 });
+    expect(rows[1]!.lines[0]).toMatchObject({
+      saleUnit: 'PACK',
+      quantity: 1,
+      lineTotalMinor: 3_500,
+    });
     expect(rows[0]!.lines[0]!.medicineName).toBeTruthy();
     const csv = reconcileSalesCsv(rows);
     expect(csv.split('\n')[0]).toContain('Receipt number');
@@ -907,9 +987,13 @@ describe('DEV-957 phase 2 (review B3): a quota the server released stops selling
     const payloads = fixtureSalePayloads();
     const released = payloads.LOT_BALANCES.filter((row) => row.inventoryLotId !== 'lot_brufen');
     const fresh = KINDS.map((kind) =>
-      signedSnapshot(kind, kind === 'LOT_BALANCES' ? released : payloads[kind as keyof typeof payloads], {
-        version: 2,
-      })
+      signedSnapshot(
+        kind,
+        kind === 'LOT_BALANCES' ? released : payloads[kind as keyof typeof payloads],
+        {
+          version: 2,
+        }
+      )
     );
     const report = await installCounterSnapshots(runtime, 'token', {
       driver: createMemoryDriver(),
@@ -953,8 +1037,18 @@ describe('a stored line whose unit price would be zero', () => {
     roundingIncrementMinor: 500,
     batchNumber: 'B-1',
     saleUnits: [
-      { kind: 'PACK' as const, packLevelId: 'box', levelLabel: 'BOX', canonicalUnitsPerSaleUnit: 10 },
-      { kind: 'UNIT' as const, packLevelId: 'tab', levelLabel: 'TABLET', canonicalUnitsPerSaleUnit: 1 },
+      {
+        kind: 'PACK' as const,
+        packLevelId: 'box',
+        levelLabel: 'BOX',
+        canonicalUnitsPerSaleUnit: 10,
+      },
+      {
+        kind: 'UNIT' as const,
+        packLevelId: 'tab',
+        levelLabel: 'TABLET',
+        canonicalUnitsPerSaleUnit: 1,
+      },
     ],
   };
   const line = (saleUnit: 'PACK' | 'UNIT', packLevelId: string, units: number) => ({

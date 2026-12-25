@@ -1,3 +1,4 @@
+import { memberOptionsProcedure } from './member-options';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { Prisma, PrismaClient } from '@/generated/prisma/client';
@@ -65,6 +66,7 @@ const ATTENDEE_SELECT = {
 } satisfies Prisma.MeetingAttendeeSelect;
 
 export const meetingsRouter = router({
+  memberOptions: memberOptionsProcedure,
   getUpcoming: protectedProcedure.query(async ({ ctx }) => {
     const scope = upcomingListScope(ctx.session.user);
     const now = new Date();

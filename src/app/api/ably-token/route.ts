@@ -1,5 +1,6 @@
 import * as Ably from 'ably';
 import { channelRoom, userRoom, typingRoom, presenceRoom } from '@/lib/chat/contract';
+import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { responseForPasswordChange } from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -52,18 +53,22 @@ export const GET = async (request: Request) => {
   const rest = new Ably.Rest(ABLY_API_KEY);
   const organization = actor.organization;
 
-  const memberships = await withTenantDb(organization.id, (db) =>
-    db.channelMember.findMany({
+  // Re-evaluate the grant at every renewal. A personal room can carry
+  // notifications without giving access to the Chat roster or old channels.
+  const memberships = await withTenantDb(organization.id, async (db) => {
+    const grants = await resolveOrganizationEntitlements(organization.id, db);
+    if (!hasModule(grants, 'chat')) return null;
+    return db.channelMember.findMany({
       where: { userId },
       select: { channelId: true },
-    })
-  );
+    });
+  });
 
   const capability: Record<string, string[]> = {
     [userRoom(userId)]: ['subscribe'],
-    [presenceRoom(organization.id)]: ['subscribe', 'presence'],
   };
-  for (const { channelId } of memberships) {
+  if (memberships) capability[presenceRoom(organization.id)] = ['subscribe', 'presence'];
+  for (const { channelId } of memberships ?? []) {
     capability[channelRoom(channelId)] = ['subscribe'];
     capability[typingRoom(channelId)] = ['publish', 'subscribe'];
   }

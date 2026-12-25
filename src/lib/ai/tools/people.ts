@@ -137,6 +137,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       query: z.string().nullish().describe('Optional name/role search (fuzzy, typo-tolerant)'),
     }),
     execute: async ({ department, query }) => {
+      if (!(await h.can('team:view'))) return { error: 'Team access is restricted.' };
       const people = await h.db.user.findMany({
         where: { status: { not: 'INACTIVE' }, ...(department ? { department } : {}) },
         orderBy: { name: 'asc' },
@@ -168,6 +169,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       name: z.string().describe('The team member\'s name, e.g. "Aisha" or "Aisha Khan"'),
     }),
     execute: async ({ name }) => {
+      if (!(await h.can('team:view'))) return { error: 'Team access is restricted.' };
       const r = await h.resolvePerson(name, { includeInactive: true });
       if (r.kind === 'notfound') return { error: `No team member matches "${name}".` };
       if (r.kind === 'ambiguous')

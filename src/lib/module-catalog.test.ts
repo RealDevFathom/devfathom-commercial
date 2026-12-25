@@ -85,6 +85,10 @@ describe('module catalog routing', () => {
     ['restaurantGrowth.review', 'restaurant-core'],
     ['pharmacyPrescriptions.counterPatients', 'pharmacy-counter'],
     ['pharmacyPrescriptions.counterPatientPanel', 'pharmacy-counter'],
+    ['hotelReservations.create', 'hotel-reservations'],
+    ['hotelFolios.postExtra', 'hotel-folio'],
+    ['hotelHousekeeping.list', 'hotel-core'],
+    ['hotelRates.ratePlans.quote', 'hotel-core'],
     ['unknown.list', null],
   ])('maps tRPC procedure %s to %s', (procedure, expected) => {
     expect(moduleForProcedure(procedure)).toBe(expected);
@@ -309,14 +313,11 @@ describe('module vertical ownership', () => {
     expect(verticalForModuleKey(key)).toBe(expected);
   });
 
-  it.each([['agency-core'], ['projects'], ['finance']])(
-    'maps agency module %s to AGENCY',
-    (key) => {
-      expect(verticalForModuleKey(key)).toBe('AGENCY');
-    }
-  );
+  it.each([['agency-core']])('maps agency module %s to AGENCY', (key) => {
+    expect(verticalForModuleKey(key)).toBe('AGENCY');
+  });
 
-  it.each([['dashboard'], ['hr'], ['not-a-real-module']])(
+  it.each([['dashboard'], ['hr'], ['projects'], ['finance'], ['clients'], ['not-a-real-module']])(
     'does not assign shared or unknown module %s to a vertical',
     (key) => expect(verticalForModuleKey(key)).toBeNull()
   );

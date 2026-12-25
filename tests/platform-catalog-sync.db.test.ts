@@ -37,7 +37,10 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  ALL_VERTICALS,
   HOSPITALITY_MODULES,
+  UNIVERSITY_MODULES,
+  UNIVERSITY_PACKAGES,
   HOSPITALITY_PACKAGES,
   PHARMACY_MODULES,
   PHARMACY_PACKAGES,
@@ -193,16 +196,16 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
       const restaurantModules = RESTAURANT_MODULES.filter((module) =>
         ['restaurant-core', 'restaurant-pos'].includes(module.key)
       );
-      for (const module of restaurantModules) {
+      for (const spec of restaurantModules) {
         await db.platformModule.upsert({
-          where: { key: module.key },
+          where: { key: spec.key },
           update: {},
           create: {
-            key: module.key,
-            name: module.name,
-            category: module.category,
-            routePrefix: module.routePrefix,
-            band: module.mandatory ? 'VERTICAL_CORE' : 'VERTICAL_OPTIONAL',
+            key: spec.key,
+            name: spec.name,
+            category: spec.category,
+            routePrefix: spec.routePrefix,
+            band: spec.mandatory ? 'VERTICAL_CORE' : 'VERTICAL_OPTIONAL',
             vertical: 'RESTAURANT',
           },
         });
@@ -215,8 +218,8 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
           defaultSeats: 25,
         },
       });
-      for (const module of restaurantModules) {
-        const row = await db.platformModule.findUniqueOrThrow({ where: { key: module.key } });
+      for (const spec of restaurantModules) {
+        const row = await db.platformModule.findUniqueOrThrow({ where: { key: spec.key } });
         await db.platformPackageModule.create({
           data: { packageId: restaurantPackage.id, moduleId: row.id, enabled: true },
         });
@@ -269,6 +272,7 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
       ...RESTAURANT_PACKAGES,
       ...PHARMACY_PACKAGES,
       ...HOSPITALITY_PACKAGES,
+      ...UNIVERSITY_PACKAGES,
     ];
     const missingPackages = verticalPackages.filter(
       (definition) => !registeredPackages.has(definition.key)
@@ -341,6 +345,13 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
       expectVerticalPackage(definition, 'HOSPITALITY', 'hotel-core');
     }
 
+    for (const definition of UNIVERSITY_MODULES) {
+      expect(after.modules.map((row) => row.key)).toContain(definition.key);
+    }
+    for (const definition of UNIVERSITY_PACKAGES) {
+      expectVerticalPackage(definition, 'UNIVERSITY', 'university-core');
+    }
+
     // The pre-existing package is untouched: same links, same version.
     expect(after.packages.find((row) => row.key === SUITE_KEY)).toEqual(suiteBefore);
 
@@ -404,4 +415,78 @@ describeIfDatabase('platform catalog reconciliation, against PostgreSQL', () => 
     expect(result).toMatchObject({ modulesCreated: 0, packagesCreated: 0, linksCreated: 0 });
     expect(await registrySnapshot()).toEqual(before);
   }, 120_000);
+
+  // Exercise the real control/tenant RLS split, including the pre-migration
+  // Agency metadata created above, at either side of a contract expiry.
+  it.each(ALL_VERTICALS)(
+    'resolves a mixed contract independently in %s',
+    async (vertical) => {
+      const organizationId = 'shared_' + vertical.toLowerCase() + '_' + suffix;
+      const active = new Date('2026-03-01T00:00:00Z');
+      const endDate = new Date('2026-04-01T00:00:00Z');
+      const entries = MODULE_CATALOG.filter(
+        (m) => m.band === 'PLATFORM' || (m.mandatory && m.vertical)
+      );
+      await deps.withPlatformDb(async (db) => {
+        const modules = await db.platformModule.findMany({
+          where: { key: { in: entries.map((m) => m.key) } },
+          select: { id: true, key: true },
+        });
+        expect(modules).toHaveLength(entries.length);
+        await db.organization.create({
+          data: {
+            id: organizationId,
+            vertical,
+            legalName: organizationId,
+            displayName: organizationId,
+            slug: organizationId,
+          },
+        });
+        await db.platformContract.create({
+          data: {
+            organizationId,
+            number: organizationId,
+            title: 'Shared grant test',
+            value: 1,
+            status: 'ACTIVE',
+            startDate: new Date('2026-01-01T00:00:00Z'),
+            endDate,
+            modules: { create: modules.map((m) => ({ moduleId: m.id })) },
+          },
+        });
+        await db.organizationModule.create({
+          data: {
+            organizationId,
+            moduleId: modules.find((m) => m.key === 'projects')!.id,
+            status: 'DISABLED',
+            startsAt: active,
+          },
+        });
+      });
+      try {
+        const tenant = deps.createTenantDb(organizationId);
+        const during = await deps.resolveOrganizationEntitlements(organizationId, tenant, active);
+        const after = await deps.resolveOrganizationEntitlements(
+          organizationId,
+          tenant,
+          new Date(endDate.getTime() + 1)
+        );
+        for (const entry of entries) {
+          const compatible = entry.vertical === null || entry.vertical === vertical;
+          expect(during.enabledModules.includes(entry.key), entry.key).toBe(
+            compatible && entry.key !== 'projects'
+          );
+          expect(after.enabledModules.includes(entry.key), entry.key).toBe(
+            (vertical === 'PHARMACY' || vertical === 'UNIVERSITY') && entry.key === 'audit'
+          );
+        }
+      } finally {
+        await deps.withPlatformDb(async (db) => {
+          await db.platformContract.deleteMany({ where: { organizationId } });
+          await db.organization.delete({ where: { id: organizationId } });
+        });
+      }
+    },
+    60000
+  );
 });

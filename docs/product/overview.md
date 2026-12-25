@@ -91,7 +91,7 @@ Features are grouped into modules and packages, so a business turns on what it n
 
 Dedicated customer guides for these products are coming later.
 
-Hotel features are not part of the product.
+Hotels can manage reservations, check-in, guest bills and daily close. Package access varies. See [Hotel operations](../dev/hotel-operations.md) for the current integration limits.
 
 ## Learn more
 

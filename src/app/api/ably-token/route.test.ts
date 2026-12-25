@@ -5,12 +5,17 @@ const mocks = vi.hoisted(() => {
   process.env.ABLY_API_KEY = 'app.key:test-secret-not-real';
   return {
     resolveTenantActor: vi.fn(),
+    grants: vi.fn(),
     createTokenRequest: vi.fn(),
     withTenantDb: vi.fn(),
     findMany: vi.fn(),
   };
 });
 
+vi.mock('@/lib/entitlements', () => ({
+  resolveOrganizationEntitlements: mocks.grants,
+  hasModule: (grants: string[], key: string) => grants.includes(key),
+}));
 vi.mock('ably', () => ({
   Rest: class {
     auth = { createTokenRequest: mocks.createTokenRequest };
@@ -61,11 +66,19 @@ async function issueCapability(userId: string, organizationId: string): Promise<
 describe('GET /api/ably-token presence scoping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.grants.mockResolvedValue(['chat']);
     mocks.createTokenRequest.mockResolvedValue({ keyName: 'app.key', mac: 'x' });
     mocks.findMany.mockResolvedValue([{ channelId: 'chan-a' }]);
     mocks.withTenantDb.mockImplementation((_orgId: string, fn: (db: unknown) => unknown) =>
       fn({ channelMember: { findMany: mocks.findMany } })
     );
+  });
+
+  it('keeps personal notifications without exposing Chat subscriptions after revocation', async () => {
+    mocks.grants.mockResolvedValueOnce(['notifications']);
+    expect(await issueCapability('user-a', 'org-a')).toEqual({ 'user:user-a': ['subscribe'] });
+    expect(mocks.grants).toHaveBeenCalledWith('org-a', expect.anything());
+    expect(mocks.findMany).not.toHaveBeenCalled();
   });
 
   it('derives the presence room from the verified organization', () => {

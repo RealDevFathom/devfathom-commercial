@@ -3,7 +3,9 @@ import { sortCurrencies } from '@/lib/finance/currency';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
-import { router, protectedProcedure, adminProcedure } from '../trpc';
+import { hasModule } from '@/lib/entitlements';
+import { invoiceRecipientName } from '@/lib/finance/invoice-display';
+import { router, protectedProcedure, adminProcedure, assertModuleLicensed } from '../trpc';
 import { logActivity } from '../activity';
 import { notify } from '@/lib/notifications';
 import { optionalWebsiteUrl } from '@/lib/validators';
@@ -50,6 +52,8 @@ export const clientsRouter = router({
   //     enumerate the directory), enforced by the isAdmin gate on those routes.
   getAll: protectedProcedure.query(async ({ ctx }) => {
     const isAdmin = ctx.session.user.role === 'ADMIN';
+    const projects = hasModule(ctx.entitlements, 'projects');
+    const finance = isAdmin && hasModule(ctx.entitlements, 'finance');
 
     const clients = await ctx.db.client.findMany({
       include: {
@@ -57,8 +61,10 @@ export const clientsRouter = router({
         // DEV-839: a non-admin's project count covers only projects they belong to.
         _count: {
           select: {
-            projects: { where: visibleClientProjectsWhere(ctx.session.user.id, isAdmin) },
-            invoices: true,
+            projects: projects && {
+              where: visibleClientProjectsWhere(ctx.session.user.id, isAdmin),
+            },
+            invoices: finance,
             documents: true,
           },
         },
@@ -66,7 +72,7 @@ export const clientsRouter = router({
       orderBy: { name: 'asc' },
     });
 
-    const revenueByClient = isAdmin
+    const revenueByClient = finance
       ? await ctx.db.invoice.groupBy({
           by: ['clientId', 'currency'],
           where: { status: 'PAID' },
@@ -75,6 +81,7 @@ export const clientsRouter = router({
       : [];
     const revenueMap = new Map<string, Array<{ currency: string; amount: number }>>();
     for (const row of revenueByClient) {
+      if (row.clientId == null) continue;
       const totals = revenueMap.get(row.clientId) ?? [];
       totals.push({ currency: row.currency, amount: Number(row._sum.total ?? 0) });
       revenueMap.set(row.clientId, totals);
@@ -84,14 +91,17 @@ export const clientsRouter = router({
       ...c,
       _count: {
         ...c._count,
-        invoices: isAdmin ? c._count.invoices : 0,
+        projects: projects ? c._count.projects : 0,
+        invoices: finance ? c._count.invoices : 0,
       },
-      totalRevenue: isAdmin ? sortCurrencies(revenueMap.get(c.id) ?? []) : [],
+      totalRevenue: finance ? sortCurrencies(revenueMap.get(c.id) ?? []) : [],
     }));
   }),
 
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     const isAdmin = ctx.session.user.role === 'ADMIN';
+    const projects = hasModule(ctx.entitlements, 'projects');
+    const finance = isAdmin && hasModule(ctx.entitlements, 'finance');
 
     // IMP-CLI-08: don't FETCH finance-sensitive rows for non-admins (was loaded
     // then discarded). `take: 0` skips the row load while keeping the array shape
@@ -105,6 +115,7 @@ export const clientsRouter = router({
         // only the fields the client page renders are loaded — never budget,
         // description or other project detail.
         projects: {
+          take: projects ? undefined : 0,
           where: visibleClientProjectsWhere(ctx.session.user.id, isAdmin),
           select: {
             id: true,
@@ -116,9 +127,9 @@ export const clientsRouter = router({
           },
         },
         invoices: {
-          take: isAdmin ? undefined : 0,
+          take: finance ? undefined : 0,
           orderBy: { createdAt: 'desc' },
-          include: { project: { select: { id: true, name: true } } },
+          include: { project: projects && { select: { id: true, name: true } } },
         },
         documents: {
           include: { uploadedBy: { select: { id: true, name: true } } },
@@ -128,12 +139,21 @@ export const clientsRouter = router({
           take: isAdmin ? undefined : 0,
           orderBy: { createdAt: 'desc' },
           // IMP-CLI-05: surface the delivery project a contract funds, if linked.
-          include: { project: { select: { id: true, name: true } } },
+          include: { project: projects && { select: { id: true, name: true } } },
         },
       },
     });
 
-    return client;
+    if (!client) return null;
+    return {
+      ...client,
+      invoices: client.invoices.map((row) =>
+        projects ? row : { ...row, project: null, projectId: null }
+      ),
+      contracts: client.contracts.map((row) =>
+        projects ? row : { ...row, project: null, projectId: null }
+      ),
+    };
   }),
 
   // IMP-CLI-02: per-client activity timeline (client events + its invoices/
@@ -143,7 +163,7 @@ export const clientsRouter = router({
     .query(async ({ ctx, input }) => {
       const isAdmin = ctx.session.user.role === 'ADMIN';
       const [invoices, contracts] = await Promise.all([
-        isAdmin
+        isAdmin && hasModule(ctx.entitlements, 'finance')
           ? ctx.db.invoice.findMany({ where: { clientId: input.id }, select: { id: true } })
           : Promise.resolve([]),
         isAdmin
@@ -251,11 +271,14 @@ export const clientsRouter = router({
       const withinDays = input?.withinDays ?? 30;
       const now = new Date();
       const until = new Date(now.getTime() + withinDays * 24 * 60 * 60 * 1000);
-      return ctx.db.contract.findMany({
+      const rows = await ctx.db.contract.findMany({
         where: { status: { in: ['SENT', 'SIGNED'] }, endDate: { gte: now, lte: until } },
         orderBy: { endDate: 'asc' },
         include: { client: { select: { id: true, name: true } } },
       });
+      return hasModule(ctx.entitlements, 'projects')
+        ? rows
+        : rows.map((row) => ({ ...row, projectId: null }));
     }),
 
   create: adminProcedure
@@ -415,6 +438,7 @@ export const clientsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const orgId = workspaceId(ctx);
       await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
+      if (input.projectId) assertModuleLicensed(ctx, 'projects');
       await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
       // IMP-CLI-05: validate a supplied project link before persisting.
       if (input.projectId) await assertProjectExists(ctx.db, input.projectId);
@@ -433,7 +457,7 @@ export const clientsRouter = router({
         entityType: 'Contract',
         entityId: contract.id,
       });
-      return contract;
+      return hasModule(ctx.entitlements, 'projects') ? contract : { ...contract, projectId: null };
     }),
 
   updateContract: adminProcedure
@@ -461,6 +485,7 @@ export const clientsRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
+      if (data.projectId !== undefined) assertModuleLicensed(ctx, 'projects');
       await assertInOrganization(ctx.db.project, workspaceId(ctx), [data.projectId]);
       // IMP-CLI-05: validate a newly-set project link (null = clear, skip check).
       if (data.projectId) await assertProjectExists(ctx.db, data.projectId);
@@ -490,7 +515,7 @@ export const clientsRouter = router({
         entityType: 'Contract',
         entityId: contract.id,
       });
-      return contract;
+      return hasModule(ctx.entitlements, 'projects') ? contract : { ...contract, projectId: null };
     }),
 
   setContractStatus: adminProcedure
@@ -515,7 +540,7 @@ export const clientsRouter = router({
         entityType: 'Contract',
         entityId: contract.id,
       });
-      return contract;
+      return hasModule(ctx.entitlements, 'projects') ? contract : { ...contract, projectId: null };
     }),
 
   deleteContract: adminProcedure
@@ -531,7 +556,7 @@ export const clientsRouter = router({
         type: 'contract_deleted',
         message: `deleted contract "${contract.title}"`,
       });
-      return contract;
+      return hasModule(ctx.entitlements, 'projects') ? contract : { ...contract, projectId: null };
     }),
 
   // IMP-CLI-05: draft an invoice straight from a contract's value — carrying its
@@ -546,6 +571,7 @@ export const clientsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertModuleLicensed(ctx, 'finance');
       const contract = await ctx.db.contract.findUnique({ where: { id: input.contractId } });
       if (!contract) throw new TRPCError({ code: 'NOT_FOUND', message: 'Contract not found' });
 
@@ -565,7 +591,7 @@ export const clientsRouter = router({
           data: {
             invoiceNumber,
             clientId: contract.clientId,
-            projectId: contract.projectId,
+            projectId: hasModule(ctx.entitlements, 'projects') ? contract.projectId : null,
             items: [{ description: contract.title, quantity: 1, rate: amount, amount }],
             subtotal: amount,
             tax: 0,
@@ -581,7 +607,7 @@ export const clientsRouter = router({
 
       logActivity(ctx.db, ctx.session.user.id, {
         type: 'invoice_created',
-        message: `created invoice ${invoice.invoiceNumber} from contract "${contract.title}" for ${invoice.client.name}`,
+        message: `created invoice ${invoice.invoiceNumber} from contract "${contract.title}" for ${invoiceRecipientName(invoice)}`,
         entityType: 'Invoice',
         entityId: invoice.id,
       });
@@ -596,14 +622,15 @@ export const clientsRouter = router({
     });
     if (!client) throw new TRPCError({ code: 'NOT_FOUND', message: 'Client not found' });
 
-    // CLI-01: Invoice.clientId is a required relation with no onDelete (Prisma
-    // default = Restrict), unlike contacts/contracts/transactions (Cascade). A
+    // CLI-01: Invoice.clientId uses onDelete: Restrict, unlike contacts/contracts/transactions (Cascade). A
     // raw delete therefore throws P2003. Pre-check and return a friendly error
     // the UI can render, instead of a generic failure.
     if (client._count.invoices > 0) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
-        message: `Cannot delete ${client.name}: ${client._count.invoices} invoice(s) reference this client. Delete or reassign them first.`,
+        message: !hasModule(ctx.entitlements, 'finance')
+          ? 'This client is still referenced by another record.'
+          : `Cannot delete ${client.name}: ${client._count.invoices} invoice(s) reference this client. Delete or reassign them first.`,
       });
     }
 

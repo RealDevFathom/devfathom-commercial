@@ -19,17 +19,27 @@ export async function readManualPaymentSettings(db: ScopedDb, scope: LedgerScope
 }
 
 export async function saveManualPaymentSettings(
-  db: ScopedDb, scope: LedgerScope,
+  db: ScopedDb,
+  scope: LedgerScope,
   input: { revision: number; settings: ManualPaymentSettings }
 ) {
   const settings = manualPaymentSettingsSchema.parse(input.settings);
   const saved = await db.pharmacyBranch.updateMany({
-    where: { organizationId: scope.organizationId, id: scope.branchId,
-      active: true, manualPaymentRevision: input.revision },
-    data: { manualPaymentSettings: settings as Prisma.InputJsonValue,
-      manualPaymentRevision: { increment: 1 } },
+    where: {
+      organizationId: scope.organizationId,
+      id: scope.branchId,
+      active: true,
+      manualPaymentRevision: input.revision,
+    },
+    data: {
+      manualPaymentSettings: settings as Prisma.InputJsonValue,
+      manualPaymentRevision: { increment: 1 },
+    },
   });
-  if (saved.count !== 1) throw new TRPCError({ code: 'CONFLICT',
-    message: 'Merchant details changed. Reload before saving.' });
+  if (saved.count !== 1)
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Merchant details changed. Reload before saving.',
+    });
   return { settings, revision: input.revision + 1 };
 }

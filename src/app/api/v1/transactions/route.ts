@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { financeApiLinks, validateFinanceApiLinks } from '@/lib/finance/api-links';
 import { withApiAuth } from '@/lib/api-auth';
 import { readJson } from '@/lib/api-json';
 
@@ -35,10 +36,7 @@ export const GET = withApiAuth('finance:read', async (ctx, request) => {
     take: limit + 1,
     ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     orderBy: { date: 'desc' },
-    include: {
-      project: { select: { id: true, name: true } },
-      client: { select: { id: true, name: true } },
-    },
+    ...financeApiLinks(ctx),
   });
 
   const hasMore = rows.length > limit;
@@ -67,8 +65,8 @@ const createTransactionSchema = z.object({
       'MISCELLANEOUS',
     ])
     .optional(),
-  projectId: z.string().optional(),
-  clientId: z.string().optional(),
+  projectId: z.string().trim().min(1).optional(),
+  clientId: z.string().trim().min(1).optional(),
   date: z.string().datetime(),
 });
 
@@ -85,19 +83,8 @@ export const POST = withApiAuth('finance:write', async (ctx, request) => {
 
   const { date, projectId, clientId, category, ...rest } = parsed.data;
 
-  // REST-07: validate FKs exist before insert (else a bad id is a raw FK 500).
-  if (
-    projectId &&
-    !(await ctx.db.project.findUnique({ where: { id: projectId }, select: { id: true } }))
-  ) {
-    return NextResponse.json({ error: 'projectId does not exist.' }, { status: 400 });
-  }
-  if (
-    clientId &&
-    !(await ctx.db.client.findUnique({ where: { id: clientId }, select: { id: true } }))
-  ) {
-    return NextResponse.json({ error: 'clientId does not exist.' }, { status: 400 });
-  }
+  const refusal = await validateFinanceApiLinks(ctx, parsed.data);
+  if (refusal) return refusal;
 
   const transaction = await ctx.db.transaction.create({
     data: {

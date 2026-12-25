@@ -20,7 +20,11 @@
  */
 import type { Tool } from 'ai';
 import { ALL_VERTICALS, type OrganizationVertical } from '@/lib/vertical-catalog';
-import { isModuleGranted, moduleDefinitionForKey } from '@/lib/module-catalog';
+import {
+  isModuleCompatibleWithVertical,
+  isModuleGranted,
+  moduleDefinitionForKey,
+} from '@/lib/module-catalog';
 import { Prisma } from '@/generated/prisma/client';
 import { createTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import * as authz from '@/lib/authz';
@@ -62,8 +66,9 @@ export function assistantVertical(value: unknown): OrganizationVertical | undefi
 
 export function assistantModuleGranted(ctx: AssistantContext, key: string): boolean {
   const definition = moduleDefinitionForKey(key);
-  if (!definition || !isModuleGranted(key, ctx.enabledModules ?? [])) return false;
-  return definition.vertical === null || definition.vertical === assistantVertical(ctx.vertical);
+  const vertical = assistantVertical(ctx.vertical);
+  if (!definition || !isModuleGranted(key, ctx.enabledModules ?? [], vertical)) return false;
+  return isModuleCompatibleWithVertical(definition, vertical);
 }
 
 /** A bag of tools, keyed by tool name. */
@@ -232,8 +237,13 @@ export function createAssistantHelpers(
     query: string,
     opts: { includeInactive?: boolean } = {}
   ): Promise<Resolution<PersonLite>> => {
+    // Match the workspace member picker even when a shared module runs without HR.
+    const directory = await can('team:view');
     const users = await db.user.findMany({
-      where: opts.includeInactive ? {} : { status: { not: 'INACTIVE' } },
+      where: {
+        ...(!directory && { id: ctx.userId }),
+        ...(!opts.includeInactive && { status: { not: 'INACTIVE' } }),
+      },
       select: { id: true, name: true, title: true, department: true, role: true, status: true },
     });
     const scored = users

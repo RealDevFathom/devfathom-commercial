@@ -1,5 +1,4 @@
 import { Prisma } from '@/generated/prisma/client';
-import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /** Shared by journal posting, bookkeeping, and accounting-period close/reopen. */
 export function pharmacyLedgerLockKey(scope: { organizationId: string; branchId: string }) {
@@ -21,7 +20,7 @@ export function pharmacyLedgerLockKey(scope: { organizationId: string; branchId:
  * while a close that would refuse it is committing.
  */
 export async function lockPharmacyLedgerScope(
-  db: ScopedDb,
+  db: Prisma.TransactionClient,
   scope: { organizationId: string; branchId: string },
   mode: 'exclusive' | 'shared' = 'exclusive'
 ) {

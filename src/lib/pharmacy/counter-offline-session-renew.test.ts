@@ -15,11 +15,19 @@ import {
   createMemoryDriver,
   PharmacyCounterRuntime,
 } from './counter-offline-runtime';
-import { discardCounterDrafts, openCounterRuntime, type CounterOfflineDeps } from './counter-offline-session';
+import {
+  discardCounterDrafts,
+  openCounterRuntime,
+  type CounterOfflineDeps,
+} from './counter-offline-session';
 import { CounterRequestError } from './counter-offline-transport';
 import { webCryptoSnapshotVerifier, browserSnapshotPayloadHash } from './counter-snapshot-verifier';
 
-const ENROLMENT = { ...FIXTURE_SCOPE, name: 'Front counter', enrolledAt: '2026-11-19T08:00:00.000Z' };
+const ENROLMENT = {
+  ...FIXTURE_SCOPE,
+  name: 'Front counter',
+  enrolledAt: '2026-11-19T08:00:00.000Z',
+};
 
 function session(renewDue: boolean, token = 'token-1') {
   return {
@@ -30,7 +38,10 @@ function session(renewDue: boolean, token = 'token-1') {
   };
 }
 
-function deps(overrides: Partial<CounterOfflineDeps['transport']>, rekey = vi.fn(async () => undefined)) {
+function deps(
+  overrides: Partial<CounterOfflineDeps['transport']>,
+  rekey = vi.fn(async () => undefined)
+) {
   const value: CounterOfflineDeps = {
     driver: createMemoryDriver(),
     verifier: webCryptoSnapshotVerifier(),
@@ -150,7 +161,12 @@ describe('DEV-957 phase 2: renewing the counter credential while online', () => 
 
   it('stops the counter on a confirmed revocation and counts the unsent sales it kept', async () => {
     const driver = createMemoryDriver();
-    const seeded = new PharmacyCounterRuntime(FIXTURE_SCOPE, driver, webCryptoSnapshotVerifier(), '');
+    const seeded = new PharmacyCounterRuntime(
+      FIXTURE_SCOPE,
+      driver,
+      webCryptoSnapshotVerifier(),
+      ''
+    );
     await seeded.hydrate();
     await seeded.adoptLeases([{ leaseId: 'l', blockStart: 1, blockEnd: 9, nextNumber: 1 }]);
     const { deps: value } = deps({
@@ -181,7 +197,12 @@ describe('DEV-957 phase 2: renewing the counter credential while online', () => 
 
   it('sign-out forgets unfinished bills but keeps queued work', async () => {
     const driver = createMemoryDriver();
-    const runtime = new PharmacyCounterRuntime(FIXTURE_SCOPE, driver, webCryptoSnapshotVerifier(), '');
+    const runtime = new PharmacyCounterRuntime(
+      FIXTURE_SCOPE,
+      driver,
+      webCryptoSnapshotVerifier(),
+      ''
+    );
     await runtime.hydrate();
     await runtime.adoptLeases([{ leaseId: 'l', blockStart: 1, blockEnd: 9, nextNumber: 1 }]);
     await runtime.saveDraft({
@@ -202,7 +223,12 @@ describe('DEV-957 phase 2: renewing the counter credential while online', () => 
       ],
     });
     await discardCounterDrafts(ENROLMENT, driver);
-    const reopened = new PharmacyCounterRuntime(FIXTURE_SCOPE, driver, webCryptoSnapshotVerifier(), '');
+    const reopened = new PharmacyCounterRuntime(
+      FIXTURE_SCOPE,
+      driver,
+      webCryptoSnapshotVerifier(),
+      ''
+    );
     await reopened.hydrate();
     expect(reopened.drafts()).toEqual([]);
     expect(reopened.snapshot().queue?.leases).toHaveLength(1);

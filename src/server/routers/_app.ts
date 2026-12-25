@@ -1,7 +1,23 @@
+import {
+  hotelCentralRouter,
+  hotelAgentsRouter,
+  hotelChannelsRouter,
+  hotelApiRouter,
+} from './hotel-distribution';
+import { hotelMaintenanceRouter } from './hotel-maintenance';
+import { hotelReportsRouter } from './hotel-night-audit';
+import { hotelNightAuditRouter } from './hotel-night-audit';
+import { hotelPaymentsRouter } from './hotel-payments';
+import { hotelHousekeepingRouter } from './hotel-housekeeping';
+import { hotelFoliosRouter } from './hotel-folios';
+import { hotelReservationsRouter } from './hotel-reservations';
+import { hotelFrontDeskRouter } from './hotel-front-desk';
+import { hotelEventsRouter } from './hotel-events';
 import { pharmacyCamerasRouter } from './pharmacy-cameras';
 import { pharmacyMarketingRouter } from './pharmacy-marketing';
 import { router } from '../trpc';
 import { hotelPropertyRouter } from './hotel-property';
+import { hotelJourneysRouter, hotelMarketingRouter } from './hotel-journeys';
 import { hotelRatesRouter } from './hotel-rates';
 import { restaurantPromotionsRouter } from './restaurant-promotions';
 import { platformHealthRouter } from './platform-health';
@@ -10,6 +26,7 @@ import { pharmacyOfflineRouter } from './pharmacy-offline';
 import { dashboardRouter } from './dashboard';
 import { projectsRouter } from './projects';
 import { financeRouter } from './finance';
+import { operationalFinanceRouter } from './operational-finance';
 import { clientsRouter } from './clients';
 import { chatRouter } from './chat';
 import { teamRouter } from './team';
@@ -94,7 +111,22 @@ export const appRouter = router({
   walletCards: walletCardsRouter,
   aiSettings: aiSettingsRouter,
   hotelProperty: hotelPropertyRouter,
+  hotelCentral: hotelCentralRouter,
+  hotelAgents: hotelAgentsRouter,
+  hotelChannels: hotelChannelsRouter,
+  hotelApi: hotelApiRouter,
+  hotelJourneys: hotelJourneysRouter,
+  hotelMarketing: hotelMarketingRouter,
   hotelRates: hotelRatesRouter,
+  hotelMaintenance: hotelMaintenanceRouter,
+  hotelReports: hotelReportsRouter,
+  hotelNightAudit: hotelNightAuditRouter,
+  hotelPayments: hotelPaymentsRouter,
+  hotelHousekeeping: hotelHousekeepingRouter,
+  hotelFolios: hotelFoliosRouter,
+  hotelReservations: hotelReservationsRouter,
+  hotelFrontDesk: hotelFrontDeskRouter,
+  hotelEvents: hotelEventsRouter,
   restaurantPromotions: restaurantPromotionsRouter,
   platformHealth: platformHealthRouter,
   platformAIUsage: platformAIUsageRouter,
@@ -102,6 +134,7 @@ export const appRouter = router({
   dashboard: dashboardRouter,
   projects: projectsRouter,
   finance: financeRouter,
+  operationalFinance: operationalFinanceRouter,
   clients: clientsRouter,
   chat: chatRouter,
   team: teamRouter,

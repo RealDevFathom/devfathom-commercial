@@ -43,6 +43,32 @@ function invoice(overrides: Record<string, unknown> = {}) {
 }
 
 describe('InvoicePrintView', () => {
+  it('prints the selected CRM contact under the original billing name', () => {
+    mocks.useQuery.mockReturnValue({
+      isLoading: false,
+      data: invoice({
+        billingName: 'Original recipient',
+        client: {
+          name: 'Renamed client',
+          contacts: [{ name: 'Accounts', email: 'billing@example.test' }],
+        },
+      }),
+    });
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+    expect(screen.getByText('Original recipient')).toBeVisible();
+    expect(screen.getByText(/Accounts · billing@example.test/)).toBeVisible();
+  });
+
+  it('prints the standalone billing recipient independently of CRM', () => {
+    mocks.useQuery.mockReturnValue({
+      isLoading: false,
+      data: invoice({ client: null, billingName: 'Ali Khan', billingEmail: 'ali@example.com' }),
+    });
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+    expect(screen.getByText('Ali Khan')).toBeVisible();
+    expect(screen.getByText('ali@example.com')).toBeVisible();
+  });
+
   it('prints the server-computed amount paid and balance after a partial payment', () => {
     mocks.useQuery.mockReturnValue({
       isLoading: false,

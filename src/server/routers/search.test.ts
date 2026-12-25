@@ -14,6 +14,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import type { EntitlementView } from '@/lib/module-catalog';
 import { router, type TRPCContext } from '../trpc';
 import { searchRouter } from './search';
@@ -135,36 +136,22 @@ describe('search.global category authorization', () => {
     expect(queries.clients).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { modules: ['projects', 'clients', 'hr'], notes: false },
-    { modules: ['projects', 'clients', 'notes', 'hr'], notes: true },
-  ])(
-    'keeps shared pharmacy groups with mis-provisioned agency modules: $modules',
-    async ({ modules, notes }) => {
-      const { caller, queries } = fixture(modules, 'PHARMACY');
-      const result = await caller.global({ query: 'match' });
+  it.each(ALL_VERTICALS)('searches every licensed category in %s', async (vertical) => {
+    const { caller, queries } = fixture(['projects', 'clients', 'hr', 'notes'], vertical);
+    const result = await caller.global({ query: 'match' });
+    for (const query of Object.values(queries)) expect(query).toHaveBeenCalledOnce();
+    expect(result).toEqual(records);
+    expect(queries.projects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ members: { some: { userId: 'user-1' } } }),
+      })
+    );
+  });
 
-      expect(queries.projects).not.toHaveBeenCalled();
-      expect(queries.tasks).not.toHaveBeenCalled();
-      expect(queries.clients).not.toHaveBeenCalled();
-      expect(queries.team).toHaveBeenCalledOnce();
-      expect(queries.notes).toHaveBeenCalledTimes(notes ? 1 : 0);
-      expect(result).toEqual({
-        ...emptyResults,
-        team: records.team,
-        notes: notes ? records.notes : [],
-      });
-    }
-  );
-
-  it.each([
-    { modules: [], vertical: 'AGENCY' as const },
-    { modules: ['projects', 'clients'], vertical: 'PHARMACY' as const },
-  ])(
-    'returns no groups and makes no record queries with no permitted categories: $vertical',
-    async ({ modules, vertical }) => {
-      const { caller, queries } = fixture(modules, vertical);
-
+  it.each(ALL_VERTICALS)(
+    'returns no groups or queries without a permitted category in %s',
+    async (vertical) => {
+      const { caller, queries } = fixture(['finance'], vertical);
       await expect(caller.global({ query: 'match' })).resolves.toEqual(emptyResults);
       for (const query of Object.values(queries)) expect(query).not.toHaveBeenCalled();
     }

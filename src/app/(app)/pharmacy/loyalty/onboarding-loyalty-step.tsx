@@ -21,9 +21,9 @@ export function OnboardingLoyaltyStep({ presets }: { presets: readonly EarnRateC
     <SectionCard eyebrow="Optional" title="Loyalty programme" titleLevel={2}>
       <div className="space-y-4">
         <p className="text-sm text-text-muted">
-          Do you want customers to earn loyalty points on their purchases? No rate is set for you
-          — until you choose one, no points are earned. You can skip this and decide later; it
-          does not hold up your setup.
+          Do you want customers to earn loyalty points on their purchases? No rate is set for you —
+          until you choose one, no points are earned. You can skip this and decide later; it does
+          not hold up your setup.
         </p>
         <fieldset className="grid gap-2">
           <legend className="mb-2 text-sm font-semibold text-text-strong">

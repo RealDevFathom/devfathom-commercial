@@ -1,3 +1,5 @@
+import { isModuleCompatibleWithVertical, isVerticalBaselineModule } from '@/lib/module-catalog';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { Plus } from 'lucide-react';
 import Link from 'next/link';
 import {
@@ -34,7 +36,7 @@ export default async function CommercialPage() {
         db.organization.findMany({
           where: { status: { notIn: ['PURGED'] } },
           orderBy: { displayName: 'asc' },
-          select: { id: true, displayName: true, currency: true },
+          select: { id: true, displayName: true, currency: true, vertical: true },
         }),
         db.platformOpportunity.findMany({
           where: { stage: { not: 'LOST' } },
@@ -44,7 +46,7 @@ export default async function CommercialPage() {
         db.platformModule.findMany({
           where: { active: true },
           orderBy: { sortOrder: 'asc' },
-          select: { id: true, name: true },
+          select: { id: true, name: true, key: true, band: true, vertical: true },
         }),
         db.platformContract.findMany({
           orderBy: { endDate: 'asc' },
@@ -532,10 +534,27 @@ export default async function CommercialPage() {
                     { name: 'autoRenew', label: 'Auto renew', type: 'checkbox' },
                     {
                       name: 'moduleIds',
-                      label: 'Module IDs',
-                      type: 'json',
-                      defaultValue: data.modules.map((item) => item.id),
-                      help: 'Remove IDs that are not included in this contract.',
+                      label: 'Additional modules',
+                      type: 'checkboxes',
+                      filterBy: 'organizationId',
+                      filterValues: Object.fromEntries(
+                        data.organizations.map((org) => [org.id, org.vertical])
+                      ),
+                      options: ALL_VERTICALS.flatMap((vertical) =>
+                        data.modules
+                          .filter(
+                            (module) =>
+                              module.band !== 'BASELINE' &&
+                              !isVerticalBaselineModule(vertical, module.key) &&
+                              isModuleCompatibleWithVertical(module, vertical)
+                          )
+                          .map((module) => ({
+                            label: module.name,
+                            value: module.id,
+                            filterValue: vertical,
+                          }))
+                      ),
+                      help: 'Choose the modules this contract adds to the existing package.',
                     },
                     { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}

@@ -28,7 +28,7 @@ These drafts are for internal review. Each guide needs a recorded CTO decision o
 - [Agency guide](product/agency-guide.md) and [agency glossary](product/agency-glossary.md) for owners and staff.
 - [AWS staging](ops/aws-staging.md), [environment variables](ops/environment-variables.md), [staging triage](ops/runbook.md) and [security overview](ops/security-overview.md) for read-only review. The infrastructure hold remains in effect.
 
-The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
+See [Hotel operations](dev/hotel-operations.md) and the [Harbour Light demo](demo-hotel.md) for internal hospitality review. Confirm release status before making customer commitments.
 
 ## Older documents
 

@@ -27,8 +27,8 @@ vi.mock('@/lib/trpc', () => {
   return {
     trpc: {
       useUtils: () => ({}),
-      team: { getAll: { useQuery: () => ({ data: [author, member] }) } },
       notes: {
+        memberOptions: { useQuery: () => ({ data: [author, member] }) },
         list,
         notesMentioningMe: list,
         create: action,

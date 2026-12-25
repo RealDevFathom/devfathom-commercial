@@ -6,6 +6,8 @@ import { expect, it, vi } from 'vitest';
 import { trpc } from '@/lib/trpc';
 import { FinanceContent } from './finance-content';
 
+vi.mock('./operational-finance', () => ({ OperationalFinance: () => null }));
+
 vi.mock('./invoices-tab', () => ({ InvoicesTab: () => null }));
 vi.mock('@/components/finance/invoice-manage-panel', () => ({ InvoiceManagePanel: () => null }));
 

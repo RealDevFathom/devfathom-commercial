@@ -10,6 +10,9 @@ const nextConfig: NextConfig = {
       ignore: [
         // Join URLs contain private links, including in local development.
         /^\/my-pharmacy\/join\//,
+        // Shop queries can include the name of a medicine.
+        /^\/shop\//,
+        /^\/pharmacy\/settings\/online-store\/preview/,
         /^\/wallet\/join\//,
         /^\/supplier\/po\//,
         /^\/receipt(?:\/|\?|$)/,

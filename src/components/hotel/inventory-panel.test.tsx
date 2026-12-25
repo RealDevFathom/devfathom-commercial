@@ -282,7 +282,7 @@ describe('HotelInventoryPanel', () => {
     fireEvent.change(screen.getByLabelText('Beds per room'), { target: { value: '6' } });
     fireEvent.submit(typeForm());
     expect(h.mutate.createType).toHaveBeenLastCalledWith(
-      expect.objectContaining({ inventoryKind: 'BED', bedsPerRoom: 6 })
+      expect.objectContaining({ inventoryKind: 'BED', bedsPerRoom: 6, baseAdults: 1, maxAdults: 1 })
     );
   });
 
@@ -380,7 +380,7 @@ describe('HotelInventoryPanel', () => {
     expect(h.fetchRooms).toHaveBeenCalledWith({ branchId: 'branch' }, { staleTime: 0 });
   });
 
-  it('offers only the moves the matrix allows from the current status and sends the status it was looking at', () => {
+  it('offers only the moves the matrix allows from the current status and sends the status it was looking at', async () => {
     mount();
     fireEvent.click(screen.getByRole('button', { name: 'Status of room 101' }));
     const editor = screen.getByRole('form', { name: 'Change status of room 101' });
@@ -402,9 +402,9 @@ describe('HotelInventoryPanel', () => {
       },
       expect.any(Object)
     );
-    act(() =>
-      lastCallbacks('roomStatus').onSuccess!({ id: 'room_101', status: 'VACANT_CLEAN' }, {})
-    );
+    await act(async () => {
+      lastCallbacks('roomStatus').onSuccess!({ id: 'room_101', status: 'VACANT_CLEAN' }, {});
+    });
     expect(screen.getByText('Status is now vacant, clean.')).toHaveAttribute('role', 'status');
     expect(
       screen.queryByRole('form', { name: 'Change status of room 101' })
@@ -475,20 +475,27 @@ describe('HotelInventoryPanel', () => {
 
   it('returns focus to the row action after a saved status change closes the editor', async () => {
     mount();
+    let finishRefresh!: () => void;
+    h.fetchRooms.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = () => resolve(view().rooms);
+      })
+    );
     const trigger = screen.getByRole('button', { name: 'Status of room 101' });
     fireEvent.click(trigger);
     const editor = screen.getByRole('form', { name: 'Change status of room 101' });
     fireEvent.change(within(editor).getByLabelText('Reason'), { target: { value: 'Cleaned' } });
     fireEvent.submit(editor);
-    act(() =>
-      lastCallbacks('roomStatus').onSuccess!({ id: 'room_101', status: 'VACANT_CLEAN' }, {})
-    );
+    await act(async () => {
+      lastCallbacks('roomStatus').onSuccess!({ id: 'room_101', status: 'VACANT_CLEAN' }, {});
+    });
     expect(
       screen.queryByRole('form', { name: 'Change status of room 101' })
     ).not.toBeInTheDocument();
     // The refresh re-enables the action before the effect restores focus.
     // Wait for both outcomes so the DOM update alone cannot finish the wait.
     expect(trigger).toBeDisabled();
+    await act(async () => finishRefresh());
     await waitFor(() => {
       expect(trigger).toBeEnabled();
       expect(trigger).toHaveFocus();

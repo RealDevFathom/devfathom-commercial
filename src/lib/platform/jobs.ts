@@ -1,6 +1,9 @@
 import 'server-only';
 
 import { discoverOidc } from '@/lib/oidc-discovery';
+import { universityExport } from '@/lib/university/readiness';
+import { deliverUniversityNotices } from '@/lib/university/notices-worker';
+import { cleanUniversityPortalCredentials } from '@/lib/university/credential-cleanup';
 import { deleteSpentSsoStates, SSO_CLEANUP_BATCH_SIZE } from '@/lib/sso-state';
 
 import { resolveTxt } from 'node:dns/promises';
@@ -462,6 +465,7 @@ async function exportData(
           id: true,
           slug: true,
           legalName: true,
+          vertical: true,
           displayName: true,
           timezone: true,
           locale: true,
@@ -495,6 +499,13 @@ async function exportData(
   const generatedAt = new Date();
   const exportDocument = {
     schemaVersion: 1,
+    ...(organization.vertical === 'UNIVERSITY'
+      ? {
+          university: await withOrganizationDefaults(db, organizationId, (tenant) =>
+            universityExport(tenant, organizationId)
+          ),
+        }
+      : {}),
     generatedAt: generatedAt.toISOString(),
     requestedFields: Array.isArray(payload.resources) ? payload.resources : 'standard',
     organization,
@@ -508,11 +519,15 @@ async function exportData(
   };
   const { put } = await import('@vercel/blob');
   const pathname = `private-exports/${organizationId}/${generatedAt.toISOString()}-${job.id}.json`;
-  const blob = await put(pathname, JSON.stringify(exportDocument), {
-    access: 'private',
-    addRandomSuffix: false,
-    contentType: 'application/json',
-  });
+  const blob = await put(
+    pathname,
+    JSON.stringify(exportDocument, (_, v) => (typeof v === 'bigint' ? v.toString() : v)),
+    {
+      access: 'private',
+      addRandomSuffix: false,
+      contentType: 'application/json',
+    }
+  );
   return {
     pathname: blob.pathname,
     url: blob.url,
@@ -674,9 +689,11 @@ async function purgeData(db: PrismaClient, job: PlatformJob): Promise<JobResult>
   }
   const organization = await db.organization.findUnique({
     where: { id: organizationId },
-    select: { status: true, purgeScheduledAt: true },
+    select: { status: true, vertical: true, purgeScheduledAt: true },
   });
   if (!organization) throw new Error('Organization no longer exists.');
+  if (organization.vertical === 'UNIVERSITY')
+    throw new PermanentJobError('University record deletion is disabled.');
   if (organization.status !== 'PURGING') {
     throw new Error('Organization must be in PURGING state.');
   }
@@ -940,6 +957,8 @@ export async function processPlatformJobs(maxJobs = 10): Promise<ProcessJobsResu
   for (let batch = 0; batch < 16; batch++) {
     if ((await withPlatformDb(deleteSpentSsoStates)) < SSO_CLEANUP_BATCH_SIZE) break;
   }
+  await cleanUniversityPortalCredentials();
+  await deliverUniversityNotices();
   await withPlatformDb((db) => deleteExpiredWhatsAppConsentArchives(db));
   await withPlatformDb((db) => purgeExpiredOwnerDataExports(db));
   await enqueueCameraEvidenceJobs(new Date());

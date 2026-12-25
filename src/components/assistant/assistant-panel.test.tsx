@@ -1,3 +1,4 @@
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from 'next-auth';
@@ -157,6 +158,7 @@ afterEach(() => {
 describe('Ask Fathom context and suggestions', () => {
   it.each([
     ['AGENCY', ['projects', 'notes'], 'Your agency workspace', 'Show my open tasks'],
+    ['HOSPITALITY', ['notes'], 'Your hospitality workspace', 'Find notes I can access'],
     [
       'RESTAURANT',
       ['restaurant-core', 'notes'],
@@ -278,7 +280,22 @@ describe('Ask Fathom context and suggestions', () => {
     view.rerender(panel(entitlement('PHARMACY', [])));
     expect(screen.queryByRole('navigation', { name: 'Counter shortcuts' })).not.toBeInTheDocument();
   });
-  it.each(['AGENCY', 'RESTAURANT', 'PHARMACY'] as const)(
+  it.each(ALL_VERTICALS)(
+    'offers shared projects and meetings in %s only when licensed',
+    (vertical) => {
+      const view = render(panel(entitlement(vertical, ['projects', 'meetings'])));
+      expect(screen.getByRole('button', { name: 'Show my open tasks' })).toBeEnabled();
+      expect(
+        screen.getByRole('button', { name: 'What meetings are on my schedule?' })
+      ).toBeEnabled();
+      view.rerender(panel(entitlement(vertical, [])));
+      expect(screen.queryByRole('button', { name: 'Show my open tasks' })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'What meetings are on my schedule?' })
+      ).not.toBeInTheDocument();
+    }
+  );
+  it.each(ALL_VERTICALS)(
     'keys the permission lookup to the current member and tenant in %s',
     (vertical) => {
       render(panel(entitlement(vertical, [])));

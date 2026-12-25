@@ -19,12 +19,17 @@ const publicPaths = [
   '/kds',
   '/meet/',
   '/api/auth',
+  '/api/hotel/availability',
   '/brand',
   '/wallet',
   // DEV-15: customer PWA; its own portal session, never a staff session.
   '/my-pharmacy',
+  '/apply',
+  '/student',
   // DEV-16: tokenized hosted receipts; the token, not a session, grants access.
   '/receipt',
+  // Published hotels use host-bound, rate-limited public booking endpoints.
+  '/book',
 ];
 
 /**
@@ -77,6 +82,8 @@ export async function proxy(request: Request) {
   if (isPrivateUploadPath(pathname)) return new NextResponse(null, { status: 404 });
   const { requestHeaders, hostWithPort, csp } = proxyRequestHeaders(request);
   const host = hostWithPort.replace(/:\d+$/, '').replace(/\.$/, '');
+  // Anonymous access is limited to this single read-only shop resource.
+  const shopPage = /^\/shop\/[^/]+\/?$/.test(pathname);
   const supplierOrderPage = /^\/supplier\/po\/[^/]+\/?$/.test(pathname);
   const next = () => {
     const response = NextResponse.next({ request: { headers: requestHeaders } });
@@ -89,7 +96,16 @@ export async function proxy(request: Request) {
     if (pathname === '/demo' || pathname.startsWith('/demo/')) {
       response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     }
-    if (supplierOrderPage || pathname === '/receipt' || pathname.startsWith('/receipt/')) {
+    if (shopPage) {
+      response.headers.set('Cache-Control', 'private, no-store');
+      response.headers.set('Referrer-Policy', 'no-referrer');
+    }
+    if (
+      supplierOrderPage ||
+      pathname.startsWith('/book/') ||
+      pathname === '/receipt' ||
+      pathname.startsWith('/receipt/')
+    ) {
       // A bearer link is private: never indexed, cached, or leaked as a referrer.
       response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
       response.headers.set('Referrer-Policy', 'no-referrer');
@@ -149,7 +165,7 @@ export async function proxy(request: Request) {
     return NextResponse.json({ error: 'Not found.' }, { status: 404 });
   }
 
-  if (supplierOrderPage) {
+  if (supplierOrderPage || shopPage) {
     if (isPlatformHost) return new NextResponse(null, { status: 404 });
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return new NextResponse(null, { status: 405, headers: { Allow: 'GET, HEAD' } });

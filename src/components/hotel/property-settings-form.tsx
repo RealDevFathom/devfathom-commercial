@@ -24,6 +24,10 @@ import type { inferRouterOutputs } from '@trpc/server';
 import { useSession } from 'next-auth/react';
 
 import { Button, buttonVariants } from '@/components/ui/button';
+import { PropertyStaffPanel } from './property-staff-panel';
+import { publishedHotelTaxProfileSchema } from '@/lib/hotel/tax-profile';
+import { hotelBusinessDatePolicy } from '@/lib/hotel/property';
+import { SelectField } from '@/components/ui/select-field';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -232,6 +236,8 @@ function SelectedPropertySettings({
   const busy = update.isPending || setMode.isPending || refreshing;
   if (unavailable) return <ReloadPropertySettings />;
   const property = view.property;
+  const tax = publishedHotelTaxProfileSchema.safeParse(factsSnapshot.taxConfiguration).data;
+  const currentPolicy = hotelBusinessDatePolicy.safeParse(factsSnapshot.businessDatePolicy).data;
   if (!property || !factsSnapshot) {
     return <ReloadPropertySettings />;
   }
@@ -248,6 +254,53 @@ function SelectedPropertySettings({
     const text = (name: string) => String(form.get(name) ?? '').trim();
     const star = text('starCategory');
     const taxProfileId = text('taxProfileId');
+    const rate = text('taxRate');
+    const eventRate = text('eventTaxRate');
+    const priceMode = text('priceMode');
+    const province = text('province');
+    const levyText = text('levies');
+    const configure = Boolean(tax || eventRate || rate || priceMode || province || levyText);
+    const levies = levyText
+      ? levyText
+          .split('\n')
+          .filter((line) => line.trim())
+          .map((line) => {
+            const parts = /^(.*)\s+([0-9]+(?:\.[0-9]{1,2})?)$/.exec(line.trim());
+            return { code: parts?.[1] ?? '', amountMinor: Math.round(Number(parts?.[2]) * 100) };
+          })
+      : [];
+    const profile = publishedHotelTaxProfileSchema.safeParse({
+      ...tax,
+      productClass: 'HOTEL',
+      priceMode,
+      province,
+      levies,
+      eventServicesTaxBps: eventRate
+        ? /^\d+(?:\.\d{1,2})?$/.test(eventRate)
+          ? Math.round(Number(eventRate) * 100)
+          : Number.NaN
+        : null,
+      roomServicesTaxBps: /^\d+(?:\.\d{1,2})?$/.test(rate) ? Math.round(Number(rate) * 100) : null,
+    });
+    if (configure && (!profile.success || !taxProfileId)) {
+      const issues: Record<string, string> = {};
+      if (!taxProfileId) issues.taxProfileId = 'Enter a name for the tax profile.';
+      for (const issue of profile.error?.issues ?? []) {
+        if (issue.path[0] === 'roomServicesTaxBps')
+          issues.taxRate = 'Enter a rate from 0 to 100 with up to two decimal places.';
+        else if (issue.path[0] === 'eventServicesTaxBps')
+          issues.eventTaxRate = 'Enter a rate from 0 to 100 with up to two decimal places.';
+        else if (issue.path[0] === 'levies')
+          issues.levies =
+            'Use one unique code and a nonnegative PKR amount per line, such as CITY 150.00.';
+        else if (issue.path[0] === 'priceMode')
+          issues.priceMode = 'Choose how tax applies to prices.';
+        else issues.province = 'Choose the property’s province or territory.';
+      }
+      setSaved(null);
+      setErrors(issues);
+      return;
+    }
     update.mutate({
       branchId,
       expectedUpdatedAt: factsSnapshot.updatedAt,
@@ -261,6 +314,10 @@ function SelectedPropertySettings({
       auditTime: text('auditTime'),
       currency: text('currency'),
       taxProfileId: taxProfileId || null,
+      ...(configure && profile.success ? { taxConfiguration: profile.data } : {}),
+      ...(form.has('rollover') && !currentPolicy
+        ? { businessDatePolicy: { rollover: 'audit' as const } }
+        : {}),
       languages: text('languages')
         .split(',')
         .map((value) => value.trim())
@@ -312,6 +369,18 @@ function SelectedPropertySettings({
               <StatusPill status={item.state === 'DONE' ? 'Done' : 'Needs you'} />
               <span className="text-sm font-semibold text-text-strong">{item.label}</span>
               <span className="w-full text-xs text-text-muted">{item.why}</span>
+              {item.blocksActivation && item.href && item.href !== '/hotel/settings/property' && (
+                <a
+                  className="inline-flex min-h-11 items-center text-sm underline focus-visible:ring-2 focus-visible:ring-ring"
+                  href={
+                    item.href.startsWith('/hotel/')
+                      ? `${item.href}?branchId=${encodeURIComponent(branchId)}`
+                      : item.href
+                  }
+                >
+                  {item.linkLabel}
+                </a>
+              )}
             </li>
           ))}
         </ul>
@@ -358,7 +427,10 @@ function SelectedPropertySettings({
 
       <SectionCard title="Property facts" titleLevel={2}>
         <form key={factsVersion} onSubmit={onSubmit} aria-label="Property facts">
-          <fieldset className="grid gap-4 sm:grid-cols-2" disabled={busy}>
+          <fieldset
+            className="grid gap-4 sm:grid-cols-2 [&_input:not([type=checkbox])]:min-h-11"
+            disabled={busy}
+          >
             <legend className="sr-only">Property facts</legend>
             <Field htmlFor="name" label="Property name" error={errors.name}>
               <Input
@@ -473,19 +545,31 @@ function SelectedPropertySettings({
                 required
               />
             </Field>
-            <Field
-              htmlFor="taxProfileId"
-              label="Tax profile"
-              error={errors.taxProfileId}
-              hint="Every folio charge is taxed from this profile. No property goes live without one."
-            >
-              <Input
-                id="taxProfileId"
-                name="taxProfileId"
-                {...fieldProps('taxProfileId', true)}
-                defaultValue={factsSnapshot.taxProfileId ?? ''}
-              />
-            </Field>
+            <div className="self-center">
+              {currentPolicy ? (
+                <p className="text-sm text-text-body">
+                  The business date advances at night audit.
+                  {property.businessDate
+                    ? ` Open date: ${new Date(property.businessDate).toISOString().slice(0, 10)}.`
+                    : ''}
+                </p>
+              ) : (
+                <label className="flex min-h-11 items-center gap-3 text-sm">
+                  <input
+                    name="rollover"
+                    type="checkbox"
+                    aria-invalid={!!errors.businessDatePolicy}
+                    aria-describedby={errors.businessDatePolicy ? 'rollover-error' : undefined}
+                  />
+                  Advance the business date when night audit closes.
+                </label>
+              )}
+              {errors.businessDatePolicy && (
+                <p id="rollover-error" role="alert" className="text-sm text-destructive">
+                  {errors.businessDatePolicy}
+                </p>
+              )}
+            </div>
             <Field
               htmlFor="languages"
               label="Languages"
@@ -514,6 +598,110 @@ function SelectedPropertySettings({
                 required
               />
             </Field>
+            <div className="space-y-2 border-t border-border-subtle pt-4 sm:col-span-2">
+              <h3 className="font-semibold">Tax settings</h3>
+              <p className="text-sm text-text-muted">
+                Use your approved rates. Save the province, rate, price treatment and levies
+                together before activation.
+              </p>
+            </div>
+            <Field
+              htmlFor="taxProfileId"
+              label="Tax profile"
+              error={errors.taxProfileId}
+              hint="Name or reference of your tax profile."
+            >
+              <Input
+                id="taxProfileId"
+                name="taxProfileId"
+                {...fieldProps('taxProfileId', true)}
+                defaultValue={factsSnapshot.taxProfileId ?? ''}
+                maxLength={191}
+              />
+            </Field>
+            <Field htmlFor="province" label="Province or territory" error={errors.province}>
+              <SelectField
+                id="province"
+                name="province"
+                {...fieldProps('province')}
+                defaultValue={tax?.province ?? ''}
+              >
+                <option value="">Choose a province or territory</option>
+                <option value="PUNJAB">Punjab</option>
+                <option value="SINDH">Sindh</option>
+                <option value="KP">Khyber Pakhtunkhwa</option>
+                <option value="BALOCHISTAN">Balochistan</option>
+                <option value="ICT">Islamabad Capital Territory</option>
+                <option value="GB">Gilgit-Baltistan</option>
+                <option value="AJK">Azad Jammu and Kashmir</option>
+              </SelectField>
+            </Field>
+            <Field
+              htmlFor="taxRate"
+              label="Services tax (%)"
+              error={errors.taxRate}
+              hint="Enter zero only if a zero rate applies."
+            >
+              <Input
+                id="taxRate"
+                name="taxRate"
+                inputMode="decimal"
+                {...fieldProps('taxRate', true)}
+                defaultValue={tax ? tax.roomServicesTaxBps / 100 : ''}
+              />
+            </Field>
+            <Field
+              htmlFor="eventTaxRate"
+              label="Event services tax (%)"
+              hint="Required for banquet bookings. Leave blank if this property does not host events."
+              error={errors.eventTaxRate}
+            >
+              <Input
+                id="eventTaxRate"
+                name="eventTaxRate"
+                inputMode="decimal"
+                {...fieldProps('eventTaxRate', true)}
+                defaultValue={tax?.eventServicesTaxBps == null ? '' : tax.eventServicesTaxBps / 100}
+              />
+            </Field>
+            <Field htmlFor="priceMode" label="Price treatment" error={errors.priceMode}>
+              <SelectField
+                id="priceMode"
+                name="priceMode"
+                {...fieldProps('priceMode')}
+                defaultValue={tax?.priceMode ?? ''}
+              >
+                <option value="">Choose how tax applies</option>
+                <option value="EXCLUSIVE">Add tax to prices</option>
+                <option value="INCLUSIVE">Prices include tax</option>
+              </SelectField>
+            </Field>
+            <div className="sm:col-span-2">
+              <Field
+                htmlFor="levies"
+                label="Additional room levies (PKR)"
+                hint="One code and amount per night on each line, such as CITY 150.00. Leave blank for no levies."
+                error={errors.levies}
+              >
+                <textarea
+                  id="levies"
+                  name="levies"
+                  className="mt-2 w-full rounded-control border border-input bg-surface-card p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  rows={2}
+                  {...fieldProps('levies', true)}
+                  defaultValue={
+                    tax?.levies
+                      .map((entry) => `${entry.code} ${(entry.amountMinor / 100).toFixed(2)}`)
+                      .join('\n') ?? ''
+                  }
+                />
+              </Field>
+              {errors.taxConfiguration && (
+                <p className="mt-2 text-sm text-destructive" role="alert">
+                  {errors.taxConfiguration}
+                </p>
+              )}
+            </div>
             <div className="sm:col-span-2">
               {errors.form ? (
                 <p className="mb-2 text-sm text-destructive" role="alert">
@@ -524,13 +712,14 @@ function SelectedPropertySettings({
                   {saved}
                 </p>
               ) : null}
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" size="touch" disabled={busy}>
                 {update.isPending ? 'Saving…' : 'Save property'}
               </Button>
             </div>
           </fieldset>
         </form>
       </SectionCard>
+      {view.canManageAssignments && <PropertyStaffPanel {...selection} />}
     </div>
   );
 }

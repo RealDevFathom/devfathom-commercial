@@ -4,6 +4,8 @@ import { Loader2, Printer, ArrowLeft, FileText } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { format } from 'date-fns';
+import { invoiceRecipientName } from '@/lib/finance/invoice-display';
+import { invoicePrimaryContact } from '@/lib/finance/links';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { moneyLabel } from '@/lib/finance/currency';
@@ -58,7 +60,7 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
   const total = Number(invoice.total);
   const amountPaid = Number(invoice.amountPaid);
   const balance = Number(invoice.balance);
-  const primaryContact = invoice.client.contacts?.[0];
+  const primaryContact = invoicePrimaryContact(invoice.client);
   const issuer = invoice.issuer;
 
   return (
@@ -165,7 +167,12 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Bill to
               </p>
-              <p className="mt-1.5 text-sm font-semibold text-slate-900">{invoice.client.name}</p>
+              <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                {invoiceRecipientName(invoice)}
+              </p>
+              {invoice.billingEmail && (
+                <p className="text-xs wrap-anywhere">{invoice.billingEmail}</p>
+              )}
               {primaryContact && (
                 <p className="text-xs text-slate-500">
                   {primaryContact.name}

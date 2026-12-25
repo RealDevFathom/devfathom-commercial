@@ -251,8 +251,19 @@ describe('team.getById: a colleague’s projects and tasks', () => {
     mocks.findUnique.mockResolvedValue({ id: 'user_other', name: 'Front desk' });
   });
 
+  it('omits work and leave history when reading a profile without Projects or HR', async () => {
+    await caller([]).getById({ id: 'user_self' });
+    expect(workQuery().projects.take).toBe(0);
+    expect(workQuery().tasks.take).toBe(0);
+    expect(mocks.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ leaveRequests: false }),
+      })
+    );
+  });
+
   it('reads a member only the projects they share and the tasks they may see', async () => {
-    await expect(caller(['hr']).getById({ id: 'user_other' })).resolves.toMatchObject({
+    await expect(caller(['hr', 'projects']).getById({ id: 'user_other' })).resolves.toMatchObject({
       workScope: MEMBER_SCOPE,
     });
     const { projects, tasks } = workQuery();
@@ -262,7 +273,9 @@ describe('team.getById: a colleague’s projects and tasks', () => {
   });
 
   it('reads HR the whole project list, as for the contact details, but only tasks HR may see', async () => {
-    await expect(caller(['hr'], 'HR').getById({ id: 'user_other' })).resolves.toMatchObject({
+    await expect(
+      caller(['hr', 'projects'], 'HR').getById({ id: 'user_other' })
+    ).resolves.toMatchObject({
       workScope: { projects: 'ALL', tasks: 'VISIBLE' },
     });
     const { projects, tasks } = workQuery();
@@ -275,7 +288,7 @@ describe('team.getById: a colleague’s projects and tasks', () => {
     ['the person themself', 'user_self', 'EMPLOYEE'],
   ])('reads %s every project and task', async (_label, id, role) => {
     mocks.findUnique.mockResolvedValue({ id, name: 'Front desk' });
-    await expect(caller(['hr'], role).getById({ id })).resolves.toMatchObject({
+    await expect(caller(['hr', 'projects'], role).getById({ id })).resolves.toMatchObject({
       workScope: WHOLE_SCOPE,
     });
     const { projects, tasks } = workQuery();

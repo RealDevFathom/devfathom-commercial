@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { EntitlementsProvider } from '@/components/entitlements-provider';
 import { FinanceContent } from './finance-content';
+
+vi.mock('./operational-finance', () => ({ OperationalFinance: () => null }));
 vi.mock('@/lib/trpc', () => {
   const query = { useQuery: () => ({ data: [] }) };
   return {
@@ -65,6 +67,8 @@ it('opens the new transaction form on the business date at 00:30 in Karachi', ()
       </EntitlementsProvider>
     );
     fireEvent.click(screen.getByRole('button', { name: 'Add Transaction' }));
+    expect(screen.queryByRole('combobox', { name: 'Project' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Client' })).not.toBeInTheDocument();
     expect(container.querySelector('input[type=date]')).toHaveValue('2026-11-02');
   } finally {
     vi.useRealTimers();
@@ -72,7 +76,20 @@ it('opens the new transaction form on the business date at 00:30 in Karachi', ()
 });
 
 it('renders both charges and names the unsupported charge in the posting result', async () => {
-  render(<FinanceContent />);
+  render(
+    <EntitlementsProvider
+      value={{
+        organizationId: 'org',
+        seatLimit: 1,
+        activeSeats: 1,
+        modules: [],
+        enabledModules: ['finance'],
+        limits: {},
+      }}
+    >
+      <FinanceContent />
+    </EntitlementsProvider>
+  );
   fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
   expect(await screen.findByText('Monthly hosting')).toBeVisible();
   expect(screen.getByText('Interval not supported')).toBeVisible();

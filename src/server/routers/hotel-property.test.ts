@@ -54,15 +54,22 @@ const property = {
   checkOutTime: '12:00',
   auditTime: '03:00',
   taxProfileId: 'tax_1',
-  businessDatePolicy: { rollover: 'audit' },
+  taxConfiguration: {
+    productClass: 'HOTEL' as const,
+    province: 'PUNJAB' as const,
+    priceMode: 'EXCLUSIVE' as const,
+    roomServicesTaxBps: 1250,
+    levies: [],
+  },
+  businessDatePolicy: { rollover: 'audit' as const },
 };
 const db = {
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
   hotelProperty: { findFirst: vi.fn(), updateMany: vi.fn() },
   hotelPropertyAssignment: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
-  user: { findFirst: vi.fn() },
-  organizationRole: { findFirst: vi.fn(), count: vi.fn() },
+  user: { findFirst: vi.fn(), findMany: vi.fn() },
+  organizationRole: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   hotelExtra: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
   hotelRoomType: { count: vi.fn() },
   hotelFunctionSpace: { count: vi.fn() },
@@ -210,6 +217,38 @@ describe('hotel property handlers with mocked transport authorization', () => {
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(mocks.audit).not.toHaveBeenCalled();
   });
+  it('lists eligible peers and only the chosen property’s current assignments', async () => {
+    db.user.findMany.mockResolvedValue([
+      { id: 'staff_1', name: 'Front desk', email: 'desk@example.test' },
+      { id: 'staff_2', name: 'Owner', email: 'owner@example.test' },
+    ]);
+    db.organizationRole.findMany.mockResolvedValue([{ id: 'role_1', name: 'Owner' }]);
+    db.hotelPropertyAssignment.findMany.mockResolvedValue([
+      { userId: 'staff_2', organizationRoleId: 'role_1' },
+    ]);
+    const roster = await caller().access.roster({ branchId: 'property_1' });
+    expect(db.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org_1',
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          id: { not: 'actor_1' },
+        },
+      })
+    );
+    expect(db.hotelPropertyAssignment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', branchId: 'property_1', active: true },
+      })
+    );
+    expect(roster.members.map((member) => member.roleId)).toEqual([null, 'role_1']);
+    mocks.scope.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(caller().access.roster({ branchId: 'other' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(db.user.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('never lets an administrator grant or revoke their own property assignment', async () => {
     await expect(
       caller().access.assign({
@@ -510,6 +549,23 @@ describe('Hotel mutation concurrency contracts', () => {
         ]),
       },
     });
+  });
+  it('saves a complete hotel tax profile without changing the open business date', async () => {
+    await caller().update(propertyInput);
+    const data = db.hotelProperty.updateMany.mock.calls[0][0].data;
+    expect(data.taxConfiguration).toMatchObject(property.taxConfiguration);
+    expect(data.businessDatePolicy).toEqual({ rollover: 'audit' });
+    expect(data).not.toHaveProperty('businessDate');
+    await expect(caller().update({ ...propertyInput, taxProfileId: null })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      caller().update({
+        ...propertyInput,
+        taxConfiguration: { ...property.taxConfiguration, roomServicesTaxBps: 10001 },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(db.hotelProperty.updateMany).toHaveBeenCalledTimes(1);
   });
   it('writes a trimmed valid zone through the locked revision update', async () => {
     await caller().update({ ...propertyInput, timezone: '  America/New_York  ' });

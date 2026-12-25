@@ -19,22 +19,17 @@ import { workspaceMonthRange } from '@/lib/timezone';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
-import { matchScore, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
-import { agencyNoteVisibility } from './notes';
+import {
+  assistantModuleGranted,
+  matchScore,
+  type AssistantHelpers,
+  type ToolSet,
+} from '@/lib/ai/context';
+import { visibleActivityTypes } from '@/lib/activity-access';
+import { assistantNoteAccess } from './notes';
+import { auditActorBranches, auditAtBranches } from '@/server/audit-actor-branches';
 
 const DAY_MS = 86_400_000;
-
-// Activity types that expose financial data — hidden from non-admins, mirroring
-// dashboard.getRecentActivity.
-const FINANCE_ACTIVITY_TYPES = [
-  'invoice_created',
-  'invoice_sent',
-  'invoice_paid',
-  'transaction_created',
-  'contract_created',
-  'contract_updated',
-  'contract_deleted',
-];
 
 /** A coarse capacity read-out for one person, used by getTeamWorkload. */
 function workloadSignal(openTasks: number, overdueTasks: number): string {
@@ -138,15 +133,15 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
     }),
     execute: async ({ withinDays }) => {
       const since = new Date(h.now().getTime() - (withinDays ?? 14) * DAY_MS);
-      let where: Prisma.ActivityWhereInput = { createdAt: { gte: since } };
+      const granted = (key: string) => assistantModuleGranted(h.ctx, key);
+      const types = visibleActivityTypes(h.isAdmin, granted);
+      if (!types.length) return [];
+      const where: Prisma.ActivityWhereInput = { createdAt: { gte: since }, type: { in: types } };
       if (!h.isAdmin) {
-        const pids = await h.myProjectIds();
-        where = {
-          createdAt: { gte: since },
-          // Hide finance activity from non-admins, mirroring the dashboard router.
-          type: { notIn: FINANCE_ACTIVITY_TYPES },
-          OR: [{ userId: h.ctx.userId }, { entityType: 'Project', entityId: { in: pids } }],
-        };
+        where.OR = [{ userId: h.ctx.userId }];
+        if (granted('projects')) {
+          where.OR.push({ entityType: 'Project', entityId: { in: await h.myProjectIds() } });
+        }
       }
       const activity = await h.db.activity.findMany({
         where,
@@ -165,12 +160,13 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
       const noteIds = activity.flatMap((a) =>
         a.entityType === 'Note' && a.entityId ? [a.entityId] : []
       );
-      const readable = noteIds.length
-        ? await h.db.note.findMany({
-            where: { id: { in: noteIds }, ...agencyNoteVisibility(h.ctx.userId) },
-            select: { id: true },
-          })
-        : [];
+      const readable =
+        granted('notes') && noteIds.length
+          ? await h.db.note.findMany({
+              where: { id: { in: noteIds }, ...(await assistantNoteAccess(h)).where },
+              select: { id: true },
+            })
+          : [];
       const visible = new Set(readable.map((note) => note.id));
       return activity
         .filter((a) => a.entityType !== 'Note' || (a.entityId && visible.has(a.entityId)))
@@ -186,7 +182,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
   // ──────────────────────────── GLOBAL SEARCH ───────────────────────────────
   tools.globalSearch = tool({
     description:
-      'One search across EVERYTHING at once — people, projects, clients, tasks and notes — for a single query string. Use for "find anything about X", "look up Y", "search for Z" when you do not yet know which kind of thing it is. Results are grouped by type and scoped to what you are allowed to see (employees only see their own projects/tasks and notes shared with them; the people and client directories are visible to all).',
+      'One search across EVERYTHING at once — people, projects, clients, tasks and notes — for a single query string. Use for "find anything about X", "look up Y", "search for Z" when you do not yet know which kind of thing it is. Results are grouped by type and scoped to what you are allowed to see (employees only see their own projects/tasks and notes shared with them; directory access follows your workspace permissions).',
     inputSchema: z.object({
       query: z.string().describe('What to search for across the hub'),
     }),
@@ -199,6 +195,8 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
       const isAdmin = h.isAdmin;
       const insensitive = { contains: q, mode: 'insensitive' as const };
 
+      const access = await assistantNoteAccess(h);
+      const directory = await h.can('team:view');
       const [projects, tasks, clients, notes, team] = await Promise.all([
         // PROJECTS — admin sees all, employees only their projects.
         h.db.project.findMany({
@@ -243,10 +241,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         // NOTES — only those visible to the user.
         h.db.note.findMany({
           where: {
-            AND: [
-              { OR: [{ title: insensitive }, { contentText: insensitive }] },
-              agencyNoteVisibility(userId),
-            ],
+            AND: [{ OR: [{ title: insensitive }, { contentText: insensitive }] }, access.where],
           },
           select: {
             title: true,
@@ -256,16 +251,17 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           take: 6,
           orderBy: { updatedAt: 'desc' },
         }),
-        // TEAM — everyone can see the directory (active members).
-        h.db.user.findMany({
-          where: {
-            OR: [{ name: insensitive }, { email: insensitive }, { title: insensitive }],
-            status: 'ACTIVE',
-          },
-          select: { name: true, title: true, department: true },
-          take: 6,
-          orderBy: { name: 'asc' },
-        }),
+        directory
+          ? h.db.user.findMany({
+              where: {
+                OR: [{ name: insensitive }, { email: insensitive }, { title: insensitive }],
+                status: 'ACTIVE',
+              },
+              select: { name: true, title: true, department: true },
+              take: 6,
+              orderBy: { name: 'asc' },
+            })
+          : [],
       ]);
 
       return {
@@ -341,6 +337,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         };
       }
 
+      if (!(await h.can('team:view'))) return { error: 'Team access is restricted.' };
       // Admins / HR — full team view, built from a few batched queries (mirrors
       // team-stats.getAll) rather than one query per person.
       const [users, openRows, overdueRows, doneRows] = await Promise.all([
@@ -428,6 +425,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         .describe('The skill, tool, or expertise to look for, e.g. "React", "Figma", "Python"'),
     }),
     execute: async ({ skill }) => {
+      if (!(await h.can('team:view'))) return { error: 'Team access is restricted.' };
       const users = await h.db.user.findMany({
         where: { status: 'ACTIVE' },
         select: { id: true, name: true, title: true, department: true, skills: true },
@@ -604,6 +602,10 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         }
 
         const where: Prisma.AuditLogWhereInput = {};
+        if (h.ctx.vertical === 'PHARMACY') {
+          const scope = await auditActorBranches(h.db, h.ctx.organizationId, h.ctx.userId);
+          if (!scope.all) where.AND = [auditAtBranches(scope.branchIds)];
+        }
         if (category) where.category = category;
         if (operation) where.operation = operation;
         if (outcome) where.outcome = outcome;

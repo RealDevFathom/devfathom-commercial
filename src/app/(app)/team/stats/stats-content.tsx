@@ -27,6 +27,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -71,7 +72,18 @@ const STAT_TONES: Record<string, string> = {
   muted: 'text-muted-foreground',
 };
 
+function useMetricSources() {
+  const { enabledModules } = useEntitlements();
+  const projects = enabledModules.includes('projects');
+  const meetings = enabledModules.includes('meetings');
+  const notes = enabledModules.includes('notes');
+  const collaboration =
+    notes && projects ? 'notes + comments' : notes ? 'notes' : projects ? 'comments' : undefined;
+  return { projects, meetings, collaboration, hasMetrics: projects || meetings || notes };
+}
+
 export function TeamStatsContent() {
+  const { projects, meetings, collaboration, hasMetrics } = useMetricSources();
   const stats = trpc.teamStats.getAll.useQuery(undefined, {
     staleTime: 60_000, // 1 minute — batch is ~500ms so don't re-fetch on every navigation
   });
@@ -106,40 +118,51 @@ export function TeamStatsContent() {
       <PageHeader
         eyebrow="FIRM"
         heading="Team Insights"
-        description="How the team is performing this week. Workload, velocity, and pulse in one place."
+        description={
+          projects
+            ? 'How the team is performing this week. Workload, velocity, and pulse in one place.'
+            : 'Team members and recent activity.'
+        }
       />
 
       {/* Top KPI strip — team-level totals */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard
-          icon={CheckCircle2}
-          label="Completed this week"
-          value={totals.teamCompletedThisWeek}
-          delta={weekDeltaPct}
-          tone="emerald"
-        />
-        <KpiCard
-          icon={Activity}
-          label="Open tasks"
-          value={totals.teamOpenTasks}
-          tone="blue"
-          subtitle={`${totals.teamMembers - totals.membersWithNoTasks}/${totals.teamMembers} with active work`}
-        />
-        <KpiCard
-          icon={Clock}
-          label="Overdue"
-          value={totals.teamOverdue}
-          tone={totals.teamOverdue > 0 ? 'amber' : 'muted'}
-        />
+        {projects && (
+          <>
+            {' '}
+            <KpiCard
+              icon={CheckCircle2}
+              label="Completed this week"
+              value={totals.teamCompletedThisWeek}
+              delta={weekDeltaPct}
+              tone="emerald"
+            />
+            <KpiCard
+              icon={Activity}
+              label="Open tasks"
+              value={totals.teamOpenTasks}
+              tone="blue"
+              subtitle={`${totals.teamMembers - totals.membersWithNoTasks}/${totals.teamMembers} with active work`}
+            />
+            <KpiCard
+              icon={Clock}
+              label="Overdue"
+              value={totals.teamOverdue}
+              tone={totals.teamOverdue > 0 ? 'amber' : 'muted'}
+            />
+          </>
+        )}
         <KpiCard
           icon={UsersIcon}
           label="Team size"
           value={totals.teamMembers}
           tone="violet"
           subtitle={
-            totals.membersWithNoTasks > 0
-              ? `${totals.membersWithNoTasks} idle`
-              : 'everyone has work'
+            !projects
+              ? undefined
+              : totals.membersWithNoTasks > 0
+                ? `${totals.membersWithNoTasks} idle`
+                : 'everyone has work'
           }
         />
       </div>
@@ -178,83 +201,97 @@ export function TeamStatsContent() {
       )}
 
       {/* Team velocity chart — 30 day completion trend */}
-      <Card className="border-border/60">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
-              <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
-            </div>
-            Team velocity · last 30 days
-          </CardTitle>
-          <p className="text-xs text-muted-foreground pl-8">
-            Tasks moved to Done per day across the whole team
-          </p>
-        </CardHeader>
-        <CardContent className="pl-4 pr-6 pb-6">
-          <VelocityChart velocity={velocity} />
-        </CardContent>
-      </Card>
-
-      {/* Workload distribution + Leaderboards side-by-side */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
-        <Card className="lg:col-span-3 border-border/60">
+      {projects && (
+        <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                <Target className="h-3.5 w-3.5 text-blue-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
+                <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
               </div>
-              Workload distribution
+              Team velocity · last 30 days
             </CardTitle>
             <p className="text-xs text-muted-foreground pl-8">
-              Open tasks per member · imbalances are easy to spot here
+              Tasks moved to Done per day across the whole team
             </p>
           </CardHeader>
           <CardContent className="pl-4 pr-6 pb-6">
-            <WorkloadChart members={members} />
+            <VelocityChart velocity={velocity} />
           </CardContent>
         </Card>
+      )}
 
-        {/* Leaderboards */}
-        <div className="lg:col-span-2 space-y-4">
-          <LeaderboardCard
-            title="Top completer"
-            subtitle="this week"
-            icon={Trophy}
-            iconColor="text-amber-500 bg-amber-500/10"
-            members={leaderboards.topCompleter}
-            valueKey="completedThisWeek"
-            valueLabel="done"
-          />
-          <LeaderboardCard
-            title="Best punctuality"
-            subtitle="meetings on time"
-            icon={Timer}
-            iconColor="text-blue-500 bg-blue-500/10"
-            members={leaderboards.bestPunctuality}
-            valueKey="onTimePercent"
-            valueLabel="%"
-          />
-          <LeaderboardCard
-            title="Fastest cycle"
-            subtitle="avg time to Done"
-            icon={Zap}
-            iconColor="text-violet-500 bg-violet-500/10"
-            members={leaderboards.fastestCycle}
-            valueKey="avgCycleTimeDays"
-            valueLabel="d"
-            lowerIsBetter
-          />
-          <LeaderboardCard
-            title="Most collaborative"
-            subtitle="notes + comments"
-            icon={MessageSquare}
-            iconColor="text-emerald-500 bg-emerald-500/10"
-            members={leaderboards.mostCollaborative}
-            valueKey="collab"
-            valueLabel=""
-          />
+      {/* Workload distribution + Leaderboards side-by-side */}
+      {hasMetrics && (
+        <div className={cn('grid grid-cols-1 gap-5', projects && 'lg:grid-cols-5')}>
+          {projects && (
+            <Card className="lg:col-span-3 border-border/60">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
+                  <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
+                    <Target className="h-3.5 w-3.5 text-blue-500" />
+                  </div>
+                  Workload distribution
+                </CardTitle>
+                <p className="text-xs text-muted-foreground pl-8">
+                  Open tasks per member · imbalances are easy to spot here
+                </p>
+              </CardHeader>
+              <CardContent className="pl-4 pr-6 pb-6">
+                <WorkloadChart members={members} />
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Leaderboards */}
+          <div className={cn('space-y-4', projects && 'lg:col-span-2')}>
+            {projects && (
+              <LeaderboardCard
+                title="Top completer"
+                subtitle="this week"
+                icon={Trophy}
+                iconColor="text-amber-500 bg-amber-500/10"
+                members={leaderboards.topCompleter}
+                valueKey="completedThisWeek"
+                valueLabel="done"
+              />
+            )}
+            {meetings && (
+              <LeaderboardCard
+                title="Best punctuality"
+                subtitle="meetings on time"
+                icon={Timer}
+                iconColor="text-blue-500 bg-blue-500/10"
+                members={leaderboards.bestPunctuality}
+                valueKey="onTimePercent"
+                valueLabel="%"
+              />
+            )}
+            {projects && (
+              <LeaderboardCard
+                title="Fastest cycle"
+                subtitle="avg time to Done"
+                icon={Zap}
+                iconColor="text-violet-500 bg-violet-500/10"
+                members={leaderboards.fastestCycle}
+                valueKey="avgCycleTimeDays"
+                valueLabel="d"
+                lowerIsBetter
+              />
+            )}
+            {collaboration && (
+              <LeaderboardCard
+                title="Most collaborative"
+                subtitle={collaboration}
+                icon={MessageSquare}
+                iconColor="text-emerald-500 bg-emerald-500/10"
+                members={leaderboards.mostCollaborative}
+                valueKey="collab"
+                valueLabel=""
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Per-member cards */}
       <div>
@@ -630,6 +667,7 @@ function MemberStatsCard({
     tasksDoneSparkline: number[];
   };
 }) {
+  const { projects, meetings, collaboration, hasMetrics } = useMetricSources();
   const delta = stats.completedThisWeek - stats.completedLastWeek;
   const maxSpark = Math.max(1, ...stats.tasksDoneSparkline);
 
@@ -675,81 +713,95 @@ function MemberStatsCard({
               </p>
               <p className="text-[11px] text-muted-foreground truncate">{stats.title || ' '}</p>
             </div>
-            <div
-              className={cn(
-                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium',
-                health.bg,
-                health.text
-              )}
-            >
-              {health.label === 'on fire' && <Flame className="h-2.5 w-2.5" />}
-              {health.label === 'active' && <Sparkles className="h-2.5 w-2.5" />}
-              <div className={cn('h-1 w-1 rounded-full', health.dot)} />
-              {health.label}
-            </div>
+            {projects && (
+              <div
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium',
+                  health.bg,
+                  health.text
+                )}
+              >
+                {health.label === 'on fire' && <Flame className="h-2.5 w-2.5" />}
+                {health.label === 'active' && <Sparkles className="h-2.5 w-2.5" />}
+                <div className={cn('h-1 w-1 rounded-full', health.dot)} />
+                {health.label}
+              </div>
+            )}
           </div>
 
           {/* 4-quadrant stats grid */}
-          <div className="grid grid-cols-2 gap-3">
-            <Stat
-              label="Open"
-              value={stats.openTasks}
-              tone={stats.openTasks === 0 ? 'muted' : 'blue'}
-            />
-            <Stat
-              label="Done this week"
-              value={stats.completedThisWeek}
-              delta={delta}
-              tone={stats.completedThisWeek > 0 ? 'emerald' : 'muted'}
-            />
-            <Stat
-              label="Overdue"
-              value={stats.overdueTasks}
-              tone={stats.overdueTasks > 0 ? 'amber' : 'muted'}
-            />
-            <Stat
-              label="Cycle time"
-              value={stats.avgCycleTimeDays !== null ? `${stats.avgCycleTimeDays}d` : '—'}
-              tone="violet"
-            />
-          </div>
-
-          {/* Sparkline */}
-          <div className="mt-4 flex items-end gap-0.5 h-8">
-            {stats.tasksDoneSparkline.map((count, i) => (
-              <div
-                key={i}
-                className={cn(
-                  'flex-1 rounded-sm transition-all',
-                  count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
-                )}
-                style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
-                title={`${count} task${count === 1 ? '' : 's'} done`}
-              />
-            ))}
-          </div>
-          <p className="mt-1 text-[9px] text-muted-foreground/60 uppercase tracking-wider">
-            7-day activity
-          </p>
+          {projects && (
+            <>
+              {' '}
+              <div className="grid grid-cols-2 gap-3">
+                <Stat
+                  label="Open"
+                  value={stats.openTasks}
+                  tone={stats.openTasks === 0 ? 'muted' : 'blue'}
+                />
+                <Stat
+                  label="Done this week"
+                  value={stats.completedThisWeek}
+                  delta={delta}
+                  tone={stats.completedThisWeek > 0 ? 'emerald' : 'muted'}
+                />
+                <Stat
+                  label="Overdue"
+                  value={stats.overdueTasks}
+                  tone={stats.overdueTasks > 0 ? 'amber' : 'muted'}
+                />
+                <Stat
+                  label="Cycle time"
+                  value={stats.avgCycleTimeDays !== null ? `${stats.avgCycleTimeDays}d` : '—'}
+                  tone="violet"
+                />
+              </div>
+              {/* Sparkline */}
+              <div className="mt-4 flex items-end gap-0.5 h-8">
+                {stats.tasksDoneSparkline.map((count, i) => (
+                  <div
+                    key={i}
+                    className={cn(
+                      'flex-1 rounded-sm transition-all',
+                      count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
+                    )}
+                    style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
+                    title={`${count} task${count === 1 ? '' : 's'} done`}
+                  />
+                ))}
+              </div>
+              <p className="mt-1 text-[9px] text-muted-foreground/60 uppercase tracking-wider">
+                7-day activity
+              </p>
+            </>
+          )}
 
           {/* Meta row: meetings + collaboration + last active.
               Sits at a fixed offset; with the header/stats/sparkline all
               constant-height, this row aligns across every card. */}
-          <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-1.5" title="Meetings attended">
-              <Timer className="h-3 w-3" />
-              <span className="tabular-nums">
-                {stats.meetingsAttended}/{stats.meetingsInvited}
-              </span>
-              {stats.onTimePercent !== null && (
-                <span className="text-emerald-500">· {stats.onTimePercent}% on time</span>
+          {hasMetrics && (
+            <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between text-[11px] text-muted-foreground">
+              {meetings && (
+                <div className="flex items-center gap-1.5" title="Meetings attended">
+                  <Timer className="h-3 w-3" />
+                  <span className="tabular-nums">
+                    {stats.meetingsAttended}/{stats.meetingsInvited}
+                  </span>
+                  {stats.onTimePercent !== null && (
+                    <span className="text-emerald-500">· {stats.onTimePercent}% on time</span>
+                  )}
+                </div>
+              )}
+              {collaboration && (
+                <div className="flex items-center gap-1.5" title={collaboration}>
+                  <MessageSquare className="h-3 w-3" />
+                  <span className="tabular-nums">
+                    {stats.notesAuthored + stats.commentsThisWeek}
+                  </span>
+                </div>
               )}
             </div>
-            <div className="flex items-center gap-1.5" title="Notes authored">
-              <MessageSquare className="h-3 w-3" />
-              <span className="tabular-nums">{stats.notesAuthored + stats.commentsThisWeek}</span>
-            </div>
-          </div>
+          )}
           {stats.lastActiveAt && (
             <p className="mt-1 text-[10px] text-muted-foreground/70">
               Last active {formatDistanceToNow(new Date(stats.lastActiveAt), { addSuffix: true })}
