@@ -35,7 +35,14 @@ const changes = z
     confirmPublish: z.boolean(),
   })
   .strict();
-export type ShopChange = z.infer<typeof changes>;
+// Taking the store offline must work even when the draft is invalid or a
+// previously published branch has since been deactivated.
+const offline = changes.pick({ shopKey: true, revision: true }).extend({
+  enabled: z.literal(false),
+  takeOffline: z.literal(true),
+});
+const updates = z.union([offline, changes]);
+export type ShopChange = z.infer<typeof updates>;
 
 export function shopLicensed(ctx: Pick<TRPCContext, 'entitlements'>) {
   return (
@@ -161,12 +168,13 @@ export async function saveShop(ctx: TRPCContext, input: ShopChange): Promise<Sho
     saved: false,
     message: 'These settings have changed. Reload the page before saving again.',
   } as const;
-  const parsed = changes.safeParse(input);
+  const parsed = updates.safeParse(input);
   if (!parsed.success || ctx.organization?.isDemo) return invalid;
-  const { shopKey, revision, shopName, enabled, confirmPublish, ...lists } = parsed.data;
-  const branchIds = [...new Set(lists.branchIds)];
-  const hiddenMedicineIds = [...new Set(lists.hiddenMedicineIds)];
-  const hiddenFamilies = [...new Set(lists.hiddenFamilies)];
+  const { shopKey, revision, enabled } = parsed.data;
+  const draft = 'takeOffline' in parsed.data ? null : parsed.data;
+  const branchIds = [...new Set(draft?.branchIds)];
+  const hiddenMedicineIds = [...new Set(draft?.hiddenMedicineIds)];
+  const hiddenFamilies = [...new Set(draft?.hiddenFamilies)];
   if (enabled && !branchIds.length)
     return { saved: false, message: 'Choose at least one active branch before publishing.' };
   if (enabled && ctx.organization?.status === 'ONBOARDING')
@@ -177,8 +185,8 @@ export async function saveShop(ctx: TRPCContext, input: ShopChange): Promise<Sho
         where: { organizationId, shopKey },
         select: { revision: true, enabled: true },
       });
-      if (!shop || shop.revision !== revision) return stale;
-      if (enabled && !shop.enabled && !confirmPublish)
+      if (!shop || shop.revision !== revision || (!draft && !shop.enabled)) return stale;
+      if (enabled && !shop.enabled && !draft?.confirmPublish)
         return {
           saved: false,
           message: 'Confirm that the selected branches may show prices and stock publicly.',
@@ -198,13 +206,15 @@ export async function saveShop(ctx: TRPCContext, input: ShopChange): Promise<Sho
         return invalid;
       // Compare-and-swap also binds an old tab to its original shop on a workspace switch.
       const result = await db.pharmacyShop.updateMany({
-        where: { organizationId, shopKey, revision },
+        where: { organizationId, shopKey, revision, ...(!draft && { enabled: true }) },
         data: {
           enabled,
-          shopName: shopName || null,
-          branchIds,
-          hiddenMedicineIds,
-          hiddenFamilies,
+          ...(draft && {
+            shopName: draft.shopName || null,
+            branchIds,
+            hiddenMedicineIds,
+            hiddenFamilies,
+          }),
           revision: { increment: 1 },
         },
       });
@@ -224,9 +234,11 @@ export async function saveShop(ctx: TRPCContext, input: ShopChange): Promise<Sho
             wasEnabled: shop.enabled,
             enabled,
             revision: revision + 1,
-            branchIds,
-            hiddenFamilies,
-            hiddenProductCount: hiddenMedicineIds.length,
+            ...(draft && {
+              branchIds,
+              hiddenFamilies,
+              hiddenProductCount: hiddenMedicineIds.length,
+            }),
           },
         },
       });

@@ -14,6 +14,7 @@ const publish: ShopChange = {
   enabled: true,
   confirmPublish: true,
 };
+const offline: ShopChange = { shopKey, revision: 0, enabled: false, takeOffline: true };
 const owner = {
   status: 'ACTIVE',
   role: 'ADMIN',
@@ -68,7 +69,9 @@ describe('online store owner access', () => {
     expect(await ownerSettings(ctx)).toBeNull();
     expect(await findShopMedicines(ctx, shopKey, 'sample')).toBeNull();
     expect(await saveShop(ctx, publish)).toMatchObject({ saved: false });
+    expect(await saveShop(ctx, offline)).toMatchObject({ saved: false });
     expect(db.pharmacyShop.findUnique).not.toHaveBeenCalled();
+    expect(db.pharmacyShop.updateMany).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -88,7 +91,9 @@ describe('online store owner access', () => {
     db.user.findFirst.mockResolvedValue({ ...owner, role: 'EMPLOYEE' });
     expect(await ownerSettings(ctx)).toBeNull();
     expect(await saveShop(ctx, publish)).toMatchObject({ saved: false });
+    expect(await saveShop(ctx, offline)).toMatchObject({ saved: false });
     expect(db.pharmacyShop.findUnique).not.toHaveBeenCalled();
+    expect(db.pharmacyShop.updateMany).not.toHaveBeenCalled();
   });
 
   it('defaults only a new private shop to its single active branch', async () => {
@@ -181,6 +186,40 @@ describe('online store publication', () => {
     const { ctx, db } = fixture();
     db.pharmacyShop.updateMany.mockResolvedValue({ count: 0 });
     expect(await saveShop(ctx, publish)).toMatchObject({ saved: false });
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('takes a shop offline without writing or validating any catalogue fields', async () => {
+    const { ctx, db } = fixture();
+    db.pharmacyShop.findUnique.mockResolvedValue(publish);
+    db.pharmacyBranch.findMany.mockResolvedValue([]);
+    db.pharmacyBranch.count.mockResolvedValue(0);
+    db.medicine.count.mockResolvedValue(0);
+    expect(await saveShop(ctx, offline)).toEqual({ saved: true, revision: 1 });
+    expect(db.pharmacyBranch.count).not.toHaveBeenCalled();
+    expect(db.medicine.count).not.toHaveBeenCalled();
+    expect(db.pharmacyShop.updateMany).toHaveBeenCalledWith({
+      where: { organizationId, shopKey, revision: 0, enabled: true },
+      data: { enabled: false, revision: { increment: 1 } },
+    });
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        organizationId,
+        actorId: 'actor',
+        targetId: shopKey,
+        metadata: { wasEnabled: true, enabled: false, revision: 1 },
+      }),
+    });
+  });
+
+  it('refuses offline requests for private shops, stale revisions or concurrent changes', async () => {
+    const { ctx, db } = fixture();
+    expect(await saveShop(ctx, offline)).toMatchObject({ saved: false });
+    db.pharmacyShop.findUnique.mockResolvedValue(publish);
+    expect(await saveShop(ctx, { ...offline, revision: 1 })).toMatchObject({ saved: false });
+    expect(db.pharmacyShop.updateMany).not.toHaveBeenCalled();
+    db.pharmacyShop.updateMany.mockResolvedValue({ count: 0 });
+    expect(await saveShop(ctx, offline)).toMatchObject({ saved: false });
     expect(db.auditLog.create).not.toHaveBeenCalled();
   });
 

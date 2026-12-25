@@ -135,5 +135,9 @@ export async function publicCatalogue(request: Request, key: string, params: Sho
   if (!enabled) return null;
   const entitlements = await resolveOrganizationEntitlements(org.id, tenant);
   if (entitlements.organizationId !== org.id || !shopLicensed({ entitlements })) return null;
-  return withTenantDb(org.id, (db) => catalogue(db, org, params, { preview: false, key }));
+  // Keep exclusions, branch visibility, prices and stock quotes on the same
+  // snapshot even if the owner edits the shop between catalogue queries.
+  return withTenantDb(org.id, (db) => catalogue(db, org, params, { preview: false, key }), {
+    isolationLevel: 'RepeatableRead',
+  });
 }

@@ -150,7 +150,7 @@ describe('public catalogue', () => {
     }
   );
 
-  it('quotes only the selected online branch, even with a foreign query tenant', async () => {
+  it('reads visibility and quotes for the selected branch in one tenant snapshot, ignoring a foreign query tenant', async () => {
     const result = await publicCatalogue(request(), key, {
       organizationId: 'another',
       branch: 'second',
@@ -162,7 +162,11 @@ describe('public catalogue', () => {
     expect(mocks.createTenant).toHaveBeenCalledWith(org.id);
     expect(mocks.entitlements).toHaveBeenCalledWith(org.id, tenant);
     expect(mocks.entitlements).toHaveBeenCalledBefore(mocks.withTenant);
-    expect(mocks.withTenant).toHaveBeenCalledWith(org.id, expect.any(Function));
+    expect(mocks.withTenant).toHaveBeenCalledTimes(1);
+    expect(mocks.withTenant).toHaveBeenCalledWith(org.id, expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
+    expect(tx.pharmacyShop.findUnique).toHaveBeenCalledWith({ where: { organizationId: org.id } });
     expect(tx.pharmacyBranch.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { organizationId: org.id, active: true, id: { in: shop.branchIds } },

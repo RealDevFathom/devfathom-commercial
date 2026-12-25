@@ -284,24 +284,33 @@ export function StoreSettings({
     setBusy(true);
     setNotice(null);
     try {
-      const { revision, shopKey, branchIds, shopName, hiddenFamilies, hidden } = draft;
-      const res = await saveAction({
-        revision,
-        shopKey,
-        branchIds,
-        shopName,
-        hiddenFamilies,
-        hiddenMedicineIds: hidden.map((h) => h.id),
-        enabled,
-        confirmPublish: confirm,
-      });
+      const { revision, shopKey } = saved;
+      const takeOffline = saved.enabled && !enabled;
+      const res = await saveAction(
+        takeOffline
+          ? { revision, shopKey, enabled: false, takeOffline: true }
+          : {
+              revision,
+              shopKey,
+              branchIds: draft.branchIds,
+              shopName: draft.shopName,
+              hiddenFamilies: draft.hiddenFamilies,
+              hiddenMedicineIds: draft.hidden.map((h) => h.id),
+              enabled,
+              confirmPublish: confirm,
+            }
+      );
       if (!res.saved) {
         setNotice({ ok: false, message: res.message });
         return;
       }
-      const next = { ...draft, shopName: shopName.trim(), revision: res.revision, enabled };
+      const next = takeOffline
+        ? { ...saved, revision: res.revision, enabled }
+        : { ...draft, shopName: draft.shopName.trim(), revision: res.revision, enabled };
       setSaved(next);
-      setDraft(next);
+      setDraft(
+        takeOffline && draft !== saved ? { ...draft, revision: res.revision, enabled } : next
+      );
       setConfirm(false);
       setNotice({
         ok: true,
@@ -430,7 +439,7 @@ export function StoreSettings({
           {confirm && (
             <p className="mt-3 font-semibold" role="alert">
               {saved.enabled
-                ? 'Take the store offline and save these changes? All public listings will close.'
+                ? 'Take the store offline? All public listings will close. Draft changes will stay unsaved.'
                 : 'Publish the selected branches’ prices and stock to anyone with the link?'}
             </p>
           )}

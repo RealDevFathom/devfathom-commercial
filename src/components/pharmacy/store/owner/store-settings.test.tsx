@@ -31,7 +31,13 @@ function setup(overrides: Partial<Props> = {}) {
 const button = (name: string) => screen.getByRole('button', { name });
 
 it('requires confirmation, cancels it on edits, and uses the returned revision when taking the store offline', async () => {
-  const { saveAction } = setup();
+  const { saveAction } = setup({
+    saveAction: vi
+      .fn<Props['saveAction']>()
+      .mockResolvedValueOnce({ saved: true, revision: 5 })
+      .mockResolvedValueOnce({ saved: true, revision: 6 })
+      .mockResolvedValueOnce({ saved: true, revision: 7 }),
+  });
   fireEvent.click(button('Publish store'));
   expect(saveAction).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('Store name'), { target: { value: 'New store' } });
@@ -47,11 +53,29 @@ it('requires confirmation, cancels it on edits, and uses the returned revision w
       shopName: 'New store',
     })
   );
+  fireEvent.change(screen.getByLabelText('Store name'), { target: { value: 'Unsaved draft' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Market' }));
   fireEvent.click(button('Take offline'));
   fireEvent.click(button('Confirm offline'));
   await screen.findByText('Store taken offline.');
+  expect(saveAction).toHaveBeenLastCalledWith({
+    shopKey: '00000000-0000-4000-8000-000000000001',
+    enabled: false,
+    takeOffline: true,
+    revision: 5,
+  });
+  expect(screen.getByDisplayValue('Unsaved draft')).toBeDefined();
+  expect(screen.getByText(/Unsaved changes/)).toBeDefined();
+  expect(screen.getByRole('link', { name: 'Preview saved store' })).toBeDefined();
+  fireEvent.click(button('Save privately'));
+  await screen.findByText('Private settings saved.');
   expect(saveAction).toHaveBeenLastCalledWith(
-    expect.objectContaining({ enabled: false, revision: 5 })
+    expect.objectContaining({
+      branchIds: [],
+      shopName: 'Unsaved draft',
+      enabled: false,
+      revision: 6,
+    })
   );
 });
 
