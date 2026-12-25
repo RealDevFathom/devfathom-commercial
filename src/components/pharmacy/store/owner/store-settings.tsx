@@ -23,6 +23,8 @@ type Props = {
   address: string | null;
   demo: boolean;
   onboarding: boolean;
+  phoneReady: boolean;
+  uploadsReady: boolean;
   families: { value: string; label: string }[];
   saveAction: (change: ShopChange) => Promise<ShopSaveResult>;
   searchAction: (shopKey: string, term: string, page: number) => Promise<Medicines | null>;
@@ -45,7 +47,7 @@ function StoreAddress({ address, enabled }: { address: string | null; enabled: b
     >
       <p className="text-text-muted">
         {enabled
-          ? 'Anyone with the link can browse the selected branches.'
+          ? 'Anyone with the link can browse the selected branches. Customers sign in by phone to order.'
           : 'Your pharmacy already has a store. Only the owner can preview it until you publish.'}
       </p>
       {address ? (
@@ -265,6 +267,8 @@ export function StoreSettings({
   pharmacyName,
   demo,
   onboarding,
+  phoneReady,
+  uploadsReady,
   families,
   saveAction,
   searchAction,
@@ -315,7 +319,7 @@ export function StoreSettings({
       setNotice({
         ok: true,
         message: enabled
-          ? 'Store published. Checkout remains closed.'
+          ? 'Store published. Customers can now place orders.'
           : saved.enabled
             ? 'Store taken offline.'
             : 'Private settings saved.',
@@ -420,11 +424,24 @@ export function StoreSettings({
             />
           </div>
         </div>
-        <SectionCard title="Store visibility" actions={<StatusPill status="Checkout closed" />}>
+        <SectionCard title="Store visibility">
           <p className="text-text-muted">
-            Customers can browse and estimate a basket. Orders, payments and stock reservations are
-            unavailable here.
+            Customers verify their phone on WhatsApp and pay cash on collection or delivery. A
+            pharmacist must approve prescriptions for marked items. Stock is reserved when staff
+            accept an order.
           </p>
+          {!demo && !phoneReady && (
+            <p className="mt-2 text-warning">
+              Customers can browse, but checkout needs WhatsApp sign-in. Ask your platform
+              administrator to connect this pharmacy’s approved sign-in template.
+            </p>
+          )}
+          {!demo && !uploadsReady && (
+            <p className="mt-2 text-warning">
+              Prescription orders need private file storage. Ask your platform administrator to
+              connect it before accepting prescription orders.
+            </p>
+          )}
           {noBranches && (
             <p className="mt-2 text-warning">Select a branch to preview or publish.</p>
           )}
@@ -440,7 +457,7 @@ export function StoreSettings({
             <p className="mt-3 font-semibold" role="alert">
               {saved.enabled
                 ? 'Take the store offline? All public listings will close. Draft changes will stay unsaved.'
-                : 'Publish the selected branches’ prices and stock to anyone with the link?'}
+                : 'Show prices and stock to anyone with the link and open the selected branches for orders?'}
             </p>
           )}
           <div className="mt-4 flex flex-wrap gap-3">

@@ -296,6 +296,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'This bill carries a prescription for a different patient. Link that patient instead.',
   SALE_NOT_OPEN:
     'That bill is no longer open for payment: it was paid, voided or put on hold. Resume it if it is on hold, or start the next bill.',
+  SHOP_CASH_REQUIRED:
+    'Use the agreed shop total and take cash at collection or through the delivery remittance.',
   INVALID_AMOUNT: 'Enter a payment amount greater than zero.',
   OVER_TENDER: 'That payment is more than the amount still due on this bill.',
   REFUND_EXCEEDS_TENDER: 'That refund is larger than the amount taken on this bill.',

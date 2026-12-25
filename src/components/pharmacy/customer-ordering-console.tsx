@@ -13,6 +13,12 @@ import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { useOwnApprovalInput } from './own-approval-copy';
+import {
+  ShopDispenseForm,
+  ShopRequests,
+  OrderReturnWitness,
+  readOrderWitness,
+} from './store/acceptance/shop-queue';
 import { DeliveryEvidenceForm } from './delivery-evidence-form';
 import { trpc } from '@/lib/trpc';
 import { formatOrderDateTime, formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
@@ -27,6 +33,7 @@ type CollectionClosure = {
   managerPin?: string;
   deviceId?: string;
   verifiedLotIds?: string[];
+  controlledWitness?: { staffProfileId: string; pin: string };
 };
 type CartLine = CatalogItem & { quantity: number };
 type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string; quoteIssue?: boolean };
@@ -71,6 +78,9 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     ORDER_NOT_FOUND: 'That order could not be found. Refresh and try again.',
     RESERVATION_UNAVAILABLE: 'The stock held for this order is no longer available.',
     INVALID_DELIVERY_DISTANCE: 'That address is outside the delivery distance for this branch.',
+    WITNESS_REQUIRED: 'An independent pharmacist must witness this controlled supply.',
+    SHOP_CASH_REQUIRED:
+      'Take the agreed cash total at collection or record the delivery remittance.',
     REQUEST_KEY_CONFLICT:
       'This basket changed after an earlier attempt was already placed. Check My orders before placing it again.',
   };
@@ -87,7 +97,7 @@ function UncollectedForm({
   pending,
   onClose,
 }: {
-  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale'>>;
+  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale' | 'shopOrder'>>;
   pending: boolean;
   onClose: (closure: CollectionClosure) => void;
 }) {
@@ -104,6 +114,7 @@ function UncollectedForm({
         if (pending || !reason.trim()) return;
         onClose({
           reason: reason.trim(),
+          ...readOrderWitness(event.currentTarget),
           ...(deviceId.trim() ? { deviceId: deviceId.trim() } : {}),
           ...(managerPin ? { managerPin } : {}),
           ...(lots.trim() ? { verifiedLotIds: lots.trim().split(/[\s,]+/) } : {}),
@@ -138,6 +149,9 @@ function UncollectedForm({
               onChange={(event) => setManagerPin(event.target.value)}
             />
           </Label>
+          {order.counterSale?.lines?.some((line) => line.medicine.controlled) && (
+            <OrderReturnWitness branchId={order.branchId} orderId={order.id} />
+          )}
           {order.counterSale?.status === 'COMPLETED' ? (
             <Label className="grid gap-1 sm:col-span-2">
               Lot IDs verified on the uncollected packs (separate with spaces)
@@ -169,7 +183,7 @@ export function OrderCard({
   runners,
   currency,
 }: {
-  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale'>>;
+  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale' | 'shopOrder'>>;
   staff: boolean;
   runnerUserId: string;
   onRunnerChange: (value: string) => void;
@@ -195,10 +209,11 @@ export function OrderCard({
               : 'checkout'
             : null;
   return (
-    <article className="rounded-md border border-border-subtle bg-surface-sunken p-4">
+    <article className="rounded-md border border-border-subtle bg-surface-sunken p-4 wrap-anywhere">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="font-mono text-xs tracking-wide text-text-muted uppercase">
+            {order.shopOrder ? `Shop ${order.shopOrder.id.slice(-8)} · ` : null}
             {order.id.slice(-8)} · {order.branch.name}
           </p>
           <h3 className="mt-1 font-display text-base font-semibold text-text-strong">
@@ -209,6 +224,15 @@ export function OrderCard({
               ? 'Collect at branch'
               : `${order.addressLine}, ${order.city}`}
           </p>
+          {staff && order.deliveryInstructions && (
+            <p className="text-sm text-text-body wrap-anywhere">{order.deliveryInstructions}</p>
+          )}
+          {order.shopOrder && (
+            <p className="text-sm text-text-muted">
+              {order.fulfillment === 'COLLECT' ? 'Cash on collection' : 'Cash on delivery'} ·{' '}
+              {order.counterSale?.status === 'COMPLETED' ? 'Settled' : 'Awaiting settlement'}
+            </p>
+          )}
         </div>
         <div className="text-right">
           <StatusPill status={order.status} />
@@ -254,7 +278,12 @@ export function OrderCard({
       {staff &&
       order.fulfillment === 'DELIVER' &&
       ['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status) ? (
-        <DeliveryEvidenceForm branchId={order.branchId} orderId={order.id} currency={currency} />
+        <DeliveryEvidenceForm
+          controlled={order.counterSale?.lines?.some((line) => line.medicine.controlled)}
+          branchId={order.branchId}
+          orderId={order.id}
+          currency={currency}
+        />
       ) : null}
       {order.runner ? (
         <p className="mt-3 text-xs text-text-muted">Runner: {order.runner.name}</p>
@@ -287,23 +316,33 @@ export function OrderCard({
               </StudioSelect>
             </div>
           ) : null}
-          <Button
-            size="lg"
-            disabled={pending !== null || (next === 'dispatch' && !runnerUserId)}
-            onClick={() => onAction(next, order)}
-          >
-            {next === 'accept'
-              ? 'Accept proposal'
-              : next === 'pack'
-                ? 'Start packing'
-                : next === 'ready'
-                  ? 'Mark ready'
-                  : next === 'dispatch'
-                    ? 'Send with runner'
-                    : next === 'checkout'
-                      ? 'Start counter sale'
-                      : 'Complete order'}
-          </Button>
+          {order.shopOrder?.prescriptionNeeded && (next === 'checkout' || next === 'dispatch') ? (
+            <ShopDispenseForm
+              branchId={order.branchId}
+              requestId={order.shopOrder.id}
+              orderId={order.id}
+              delivery={next === 'dispatch'}
+              runnerUserId={runnerUserId}
+            />
+          ) : (
+            <Button
+              size="lg"
+              disabled={pending !== null || (next === 'dispatch' && !runnerUserId)}
+              onClick={() => onAction(next, order)}
+            >
+              {next === 'accept'
+                ? 'Accept proposal'
+                : next === 'pack'
+                  ? 'Start packing'
+                  : next === 'ready'
+                    ? 'Mark ready'
+                    : next === 'dispatch'
+                      ? 'Send with runner'
+                      : next === 'checkout'
+                        ? 'Start counter sale'
+                        : 'Complete order'}
+            </Button>
+          )}
           {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) &&
           !order.counterSaleId ? (
             <>
@@ -818,6 +857,9 @@ export function PharmacyCustomerOrderingConsole() {
           )}
         </SectionCard>
 
+        {staff && branchesReady && branchId ? (
+          <ShopRequests key={branchId} branchId={branchId} currency={currency} />
+        ) : null}
         <SectionCard
           eyebrow="Orders"
           title={staff || staffLoadFailed ? 'Branch fulfilment queue' : 'Your orders'}

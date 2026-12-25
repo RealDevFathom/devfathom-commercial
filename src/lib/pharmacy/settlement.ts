@@ -70,6 +70,7 @@ export class PharmacySettlementError extends Error {
       | 'SALE_NOT_OPEN'
       | 'INVALID_AMOUNT'
       | 'OVER_TENDER'
+      | 'SHOP_CASH_REQUIRED'
       | 'DRAWER_NOT_OPEN'
       | 'DRAWER_FROM_EARLIER_DAY'
       | 'DRAWER_NOT_YOURS'
@@ -649,6 +650,8 @@ export type PharmacySettlementOptions = {
    * collection), so this payment must settle that same total and never reprice it.
    */
   prepaidPricingFrozen?: boolean;
+  /** An independently received remittance validated by the rider cash ledger. */
+  deliveryOrderId?: string;
 };
 
 /** The cashier who runs a drawer. Drawers opened before DEV-821 are run by their opener. */
@@ -785,7 +788,17 @@ export async function applyPharmacyTender(
   );
   let sale = await db.pharmacySale.findFirst({
     where: { id: input.saleId, organizationId: scope.organizationId, branchId: scope.branchId },
-    include: completionSaleInclude,
+    include: {
+      ...completionSaleInclude,
+      customerOrder: {
+        select: {
+          id: true,
+          customerId: true,
+          fulfillment: true,
+          shopOrder: { select: { totalMinor: true } },
+        },
+      },
+    },
   });
   if (!sale || sale.status !== 'OPEN') throw new PharmacySettlementError('SALE_NOT_OPEN');
   // DEV-86: a regulated line added inside pharmacist-presence hours cannot be paid for,
@@ -810,7 +823,20 @@ export async function applyPharmacyTender(
   // #659: before any lease, provider charge, tender or posting. A batch recalled,
   // quarantined or expired since add-to-cart refuses the payment.
   await assertSaleBatchesSellable(db, scope, sale.id);
-  if (!options.prepaidPricingFrozen) sale = await pricePrepaidSale(db, sale, true);
+  // The customer already agreed to this exact cash total. A delivery can be paid only
+  // from the rider's independently verified remittance, never directly at Counter.
+  const linked = sale.customerOrder;
+  if (
+    linked?.shopOrder &&
+    (input.type !== 'CASH' ||
+      linked.customerId !== sale.customerId ||
+      linked.shopOrder.totalMinor !== saleTotalMinor(sale.lines) ||
+      (linked.fulfillment === 'COLLECT' && input.amountMinor !== linked.shopOrder.totalMinor) ||
+      (linked.fulfillment === 'DELIVER' && options.deliveryOrderId !== linked.id))
+  )
+    throw new PharmacySettlementError('SHOP_CASH_REQUIRED');
+  if (!linked?.shopOrder && !options.prepaidPricingFrozen)
+    sale = await pricePrepaidSale(db, sale, true);
   const totalMinor = saleTotalMinor(sale.lines);
   const tenderedMinor = sale.tenders.reduce((sum, tender) => sum + tender.amountMinor, 0);
   if (input.amountMinor > totalMinor - tenderedMinor)
@@ -1259,9 +1285,25 @@ export async function refundPharmacyTender(
       organizationId: scope.organizationId,
       branchId: scope.branchId,
     },
-    include: { refunds: true, sale: { select: { customerId: true, status: true } } },
+    include: {
+      refunds: true,
+      sale: {
+        select: {
+          customerId: true,
+          status: true,
+          customerOrder: { select: { id: true, shopOrder: { select: { id: true } } } },
+        },
+      },
+    },
   });
   if (!tender) throw new PharmacySettlementError('REFUND_EXCEEDS_TENDER');
+  // Only a failed delivery return reconciles a partial remittance on a still-open shop bill.
+  if (
+    tender.sale?.status === 'OPEN' &&
+    tender.sale.customerOrder?.shopOrder &&
+    tender.sale.customerOrder.id !== options.deliveryOrderId
+  )
+    throw new PharmacySettlementError('SHOP_CASH_REQUIRED');
   // DEV-764: voiding a sale releases its points tenders in full (points back, settlement
   // reversed). Nothing is left on a released tender to refund.
   if (tender.type === 'LOYALTY' && tender.sale.status === 'VOID')

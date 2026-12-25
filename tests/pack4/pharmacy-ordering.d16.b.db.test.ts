@@ -149,6 +149,32 @@ const procedures = {
     run: (api, branchId) =>
       api.setSubscriptionStatus({ ...subscription, branchId, action: 'cancel' }),
   },
+  shopQueue: { kind: 'query', gate: 'orders', run: (api, branchId) => api.shopQueue({ branchId }) },
+  shopPrescription: {
+    kind: 'query',
+    gate: 'dispense+orders',
+    run: (api, branchId) => api.shopPrescription({ ...request, branchId }),
+  },
+  shopDecide: {
+    kind: 'mutation',
+    gate: 'orders',
+    run: (api, branchId) => api.shopDecide({ ...request, branchId, decision: 'REJECT' }),
+  },
+  shopDispenseOptions: {
+    kind: 'query',
+    gate: 'dispense+orders',
+    run: (api, branchId) => api.shopDispenseOptions({ ...order, branchId }),
+  },
+  shopDispense: {
+    kind: 'mutation',
+    gate: 'dispense+orders',
+    run: (api, branchId) =>
+      api.shopDispense({
+        ...order,
+        branchId,
+        references: [{ orderLineId: id('order-line'), prescriptionLineId: prescriptionLine }],
+      }),
+  },
   staffQueue: {
     kind: 'query',
     gate: 'orders',
@@ -306,9 +332,9 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
           if (before) expect(await snapshot(db, actors.north)).toEqual(before);
         }));
     }
-    if (entry.kind === 'mutation') {
-      if (name === 'portalLink') {
-        it('portalLink: a support caller is refused before customer lookup', () =>
+    if (entry.kind === 'mutation' || name.startsWith('shop')) {
+      if (name === 'portalLink' || name.startsWith('shop')) {
+        it(`${name}: a support caller is refused before customer lookup`, () =>
           fixtures(async (db) => {
             const before = await snapshot(db, actors.north);
             const { SUPPORT_SESSION_REFUSED_MESSAGE } =

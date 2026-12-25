@@ -114,6 +114,7 @@ vi.mock('@/lib/trpc', () => {
         },
         catalog: { useQuery: (input: unknown) => ({ data: mocks.catalog(input) }) },
         mine: empty,
+        shopQueue: { useQuery: () => ({ data: { requests: [], canReview: false } }) },
         staffQueue: { useQuery: () => mocks.queue() ?? denied },
         customers: {
           useQuery: (input: unknown) => ({

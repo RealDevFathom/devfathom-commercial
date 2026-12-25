@@ -193,6 +193,9 @@ model BranchRegulatoryProfile {
 /// `organizationId` remains the tenant boundary under FORCE row-level security;
 /// the branch is a scope *inside* that boundary, never a substitute for it.
 model PharmacyBranch {
+  storeOtps              PharmacyStoreOtp[]
+  storeSessions          PharmacyStoreSession[]
+  shopOrders             PharmacyShopOrder[]
   walletLinks WalletEnrollmentLink[]
   walletAttempts WalletEnrollmentAttempt[]
   warehouseEnabled                Boolean                         @default(false)
@@ -1483,6 +1486,8 @@ model PharmacySale {
 /// CRM-L01 retail identity. Clinical identity remains in PharmacyPatient and is
 /// joined only server-side after a current LOYALTY consent check.
 model PharmacyCustomer {
+  storeSessions    PharmacyStoreSession[]
+  shopOrders       PharmacyShopOrder[]
   prepaidAccount PharmacyPrepaidAccount?
   portalLinks      PharmacyCustomerPortalLink[]
   portalSessions   PharmacyCustomerPortalSession[]
@@ -2757,6 +2762,7 @@ model PharmacyRefillSubscriptionCycle {
 /// or staff-runner delivery. Stock remains held by DEM-03 reservations until a
 /// staff member explicitly starts the existing counter-sale checkout.
 model PharmacyCustomerOrder {
+  shopOrder              PharmacyShopOrder?
   id                     String                           @id @default(cuid())
   organizationId         String                           @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId               String
@@ -4346,6 +4352,7 @@ enum MeetingSessionSource {
 // ============================================
 
 model User {
+  pharmacyShopDecisions PharmacyShopOrder[]
   universityOfficialSignatures UniversitySigner[] @relation("UniversityOfficialSigner")
   universitySignerAppointments UniversitySigner[] @relation("UniversitySignersAppointed")
   universityPreparedReleases UniversityRelease[] @relation("UniversityReleasesPrepared")
@@ -20795,4 +20802,78 @@ model UniversityRelease {
 
   @@id([organizationId, id])
   @@map("university_releases")
+}
+
+/// Shop credentials never grant access to the patient's private portal.
+model PharmacyStoreOtp {
+  id                String   @id @default(cuid())
+  organizationId    String
+  branchId          String
+  phoneHash         String
+  otpHash           String
+  otpExpiresAt      DateTime
+  otpFailedAttempts Int      @default(0)
+  createdAt         DateTime @default(now())
+
+  branch PharmacyBranch @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([organizationId, branchId, phoneHash], map: "store_otp_phone")
+  @@index([organizationId, branchId, otpExpiresAt], map: "store_otp_expiry")
+  @@map("pharmacy_store_otps")
+}
+
+model PharmacyStoreSession {
+  id             String    @id @default(cuid())
+  organizationId String
+  branchId       String
+  customerId     String
+  phoneHash      String
+  tokenHash      String    @unique
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  branch   PharmacyBranch   @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Cascade, onUpdate: NoAction)
+  customer PharmacyCustomer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, customerId])
+  @@index([organizationId, branchId, expiresAt], map: "store_session_expiry")
+  @@map("pharmacy_store_sessions")
+}
+
+/// A customer request carries a server-verified quote, never a stock hold.
+/// Staff acceptance creates the linked native order and reservations atomically.
+model PharmacyShopOrder {
+  id                   String                           @id @default(cuid())
+  organizationId       String
+  branchId             String
+  customerId           String
+  revision             Int
+  clientRequestKey     String
+  requestFingerprint   String
+  fulfillment          PharmacyCustomerOrderFulfillment
+  addressLine          String?
+  city                 String?
+  deliveryInstructions String?
+  lines                Json
+  totalMinor           Int
+  prescriptionNeeded   Boolean
+  prescriptionFileRef  String?
+  status               String                           @default("PENDING")
+  decidedByUserId      String?
+  decidedAt            DateTime?
+  orderId              String?
+  createdAt            DateTime                         @default(now())
+
+  branch    PharmacyBranch         @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  customer  PharmacyCustomer       @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  decidedBy User?                  @relation(fields: [organizationId, decidedByUserId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  order     PharmacyCustomerOrder? @relation(fields: [organizationId, branchId, orderId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([organizationId, customerId, clientRequestKey], map: "shop_order_request")
+  @@unique([organizationId, branchId, orderId], map: "shop_order_native")
+  @@index([organizationId, branchId, customerId, createdAt], map: "shop_order_tracking")
+  @@index([organizationId, branchId, status, createdAt], map: "shop_order_queue")
+  @@map("pharmacy_shop_orders")
 }

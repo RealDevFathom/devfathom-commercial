@@ -20,6 +20,8 @@ function setup(overrides: Partial<Props> = {}) {
     address: 'https://market.example.com/shop/00000000-0000-4000-8000-000000000001',
     demo: false,
     onboarding: false,
+    phoneReady: true,
+    uploadsReady: true,
     families: [{ value: 'DEVICE', label: 'Devices' }],
     saveAction: vi.fn<Props['saveAction']>().mockResolvedValue({ saved: true, revision: 5 }),
     searchAction: vi.fn<Props['searchAction']>().mockResolvedValue([]),
@@ -44,7 +46,7 @@ it('requires confirmation, cancels it on edits, and uses the returned revision w
   expect(screen.queryByText('Confirm publication')).toBeNull();
   fireEvent.click(button('Publish store'));
   fireEvent.click(button('Confirm publication'));
-  await screen.findByText('Store published. Checkout remains closed.');
+  await screen.findByText('Store published. Customers can now place orders.');
   expect(saveAction).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: true,
@@ -118,3 +120,9 @@ it.each([{ demo: true }, { onboarding: true }, { address: null }])(
     expect(saveAction).not.toHaveBeenCalled();
   }
 );
+
+it('distinguishes publishing the catalogue from connecting checkout services', () => {
+  setup({ phoneReady: false, uploadsReady: false });
+  expect(screen.getByText(/checkout needs WhatsApp sign-in/)).toBeVisible();
+  expect(screen.getByText(/Prescription orders need private file storage/)).toBeVisible();
+});

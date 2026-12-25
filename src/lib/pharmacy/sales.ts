@@ -351,7 +351,10 @@ export function priceMixedLotAllocation(
 async function saleInScope(db: ScopedDb, scope: LedgerScope, saleId: string) {
   const sale = await db.pharmacySale.findFirst({
     where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
-    include: { lines: { include: { medicine: true } } },
+    include: {
+      lines: { include: { medicine: true } },
+      customerOrder: { select: { shopOrder: { select: { id: true } } } },
+    },
   });
   if (!sale) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
   return sale;
@@ -856,6 +859,8 @@ async function addSaleLineWithAllocation(
   // again now the sale row is locked: a discount committed while this add waited for the lock
   // is seen here, never missed through the earlier read.
   const lockedSale = await saleInScope(db, scope, input.saleId);
+  // A linked shop bill must keep exactly the customer's accepted basket.
+  if (lockedSale.customerOrder?.shopOrder) throw new PharmacySaleError('LINE_ON_ORDER_BILL');
   const billDiscountClearedMinor = (lockedSale.lines ?? []).some((row) => row.billDiscountMinor > 0)
     ? await clearBillDiscountForNewLine(db, scope, lockedSale)
     : 0;
@@ -1009,7 +1014,21 @@ async function addSaleLineWithAllocation(
           batchNumber: lot.batch.batchNumber,
         }),
     });
-    pricedAllocations.push({ units: part.units, unitPriceMinor: price.unitPriceMinor });
+    // An accepted shop quote may carry an effective branch price below the lot MRP.
+    // Keep that unit price on the bill and its allocations, never above the counter ceiling.
+    const shopPrice = reservation?.shop?.unitPriceMinor;
+    if (
+      shopPrice !== undefined &&
+      (!Number.isSafeInteger(shopPrice) ||
+        shopPrice <= 0 ||
+        shopPrice > price.unitPriceMinor ||
+        lot.unitsPerPack !== input.canonicalUnitsPerSaleUnit)
+    )
+      throw new PharmacySaleError('LINE_PRICE_CHANGED');
+    pricedAllocations.push({
+      units: part.units,
+      unitPriceMinor: shopPrice ?? price.unitPriceMinor,
+    });
     ceiling = Math.max(ceiling, price.proRataCeilingMinor);
     costMinor += lot.unitCostMinor * part.units;
   }
@@ -1738,6 +1757,10 @@ export async function changeSaleStatus(
   eventPayload?: Prisma.InputJsonValue
 ) {
   const sale = await saleInScope(db, scope, saleId);
+  // Only the order workflow can return this stock, including a refused delivery
+  // still physically in the runner's custody.
+  if (authority?.kind === 'COUNTER' && sale.customerOrder?.shopOrder)
+    throw new PharmacySaleError('LINE_ON_ORDER_BILL');
   // DEV-821: fails closed. A void releases the bill's stock, so a missing or
   // insufficient authority is refused before the bill is claimed.
   if (action === 'void' && !mayVoidSale(authority, sale, scope))
@@ -2181,9 +2204,24 @@ export async function quoteSaleLineReturn(
 const returnGroup = Symbol('verified return group');
 type ReturnGroup = {
   [returnGroup]: true;
-  header: Prisma.PharmacySaleReturnGetPayload<object>;
+  header?: Prisma.PharmacySaleReturnGetPayload<object>;
+  returningOrder?: true;
   witness?: ControlledRestorationWitness;
 };
+
+// A failed order can span several lots. Verify the independent witness once
+// for this restoration, including with single-use authenticator codes.
+export async function prepareOrderReturn(
+  db: ScopedDb,
+  scope: LedgerScope,
+  controlled: boolean,
+  pin?: ControlledRestorationPin
+) {
+  const witness = controlled ? await controlledSaleRestorationWitness(db, scope, pin) : undefined;
+  if (controlled) await lockRegister(db, scope.organizationId, scope.branchId);
+  return (input: Parameters<typeof returnSaleLine>[2]) =>
+    returnSaleLine(db, scope, input, { [returnGroup]: true, witness, returningOrder: true });
+}
 
 export async function returnSaleLine(
   db: ScopedDb,
@@ -2210,7 +2248,11 @@ export async function returnSaleLine(
   const line = await db.pharmacySaleLine.findFirst({
     where: { id: input.saleLineId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
-      sale: true,
+      sale: {
+        include: {
+          customerOrder: { select: { status: true, shopOrder: { select: { id: true } } } },
+        },
+      },
       medicine: true,
       allocations: { orderBy: { id: 'asc' } },
       returnLines: true,
@@ -2218,6 +2260,11 @@ export async function returnSaleLine(
     },
   });
   if (!line || line.sale.status !== 'COMPLETED') throw new PharmacySaleError('NOT_FOUND');
+  // Before handover the order must own a physical return. A normal counter
+  // return here would let an outstanding order complete with its goods already back.
+  const linked = line.sale.customerOrder;
+  if (linked?.shopOrder && linked.status !== 'COMPLETED' && !group?.returningOrder)
+    throw new PharmacySaleError('LINE_ON_ORDER_BILL');
   // A controlled classification added after group preflight requires a fresh inspection.
   if (group && line.medicine.controlled && !group.witness)
     throw new PharmacySaleError('INVALID_STATE');

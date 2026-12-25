@@ -1,7 +1,7 @@
 // @vitest-environment node
 /** #2429. Run on migrated, disposable PostgreSQL as the restricted runtime role. */
 import { randomUUID } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
@@ -163,7 +163,7 @@ async function stock(
   return lot.id;
 }
 
-describe.skipIf(!testUrl)('#2429 read-only shop catalogue', () => {
+describe.skipIf(!testUrl)('#2429 shop catalogue and checkout', () => {
   beforeAll(async () => {
     const tenancy = await import('@/lib/tenancy/scoped-db');
     withTenantDb = tenancy.withTenantDb;
@@ -251,6 +251,7 @@ describe.skipIf(!testUrl)('#2429 read-only shop catalogue', () => {
       items: [
         {
           medicineId: visible.medicineId,
+          presentationId: visible.presentationId,
           packLevelId: visible.packLevelId,
           productName: 'Visible',
           brandName: 'Acme',
@@ -383,4 +384,109 @@ describe.skipIf(!testUrl)('#2429 read-only shop catalogue', () => {
     expect(filtered.items).toHaveLength(24);
     expect(filtered.hasMore).toBe(false);
   }, 60_000);
+  it('rechecks quotes and files, serializes checkout retries and leaves all stock free for review', async () => {
+    const { submitOrder, recentOrders } = await import('../checkout/orders');
+    const identity = await import('../identity');
+    const scope = await branch();
+    const { shopKey, revision, customerId, otc, regulated } = await withTenantDb(
+      org,
+      async (db) => {
+        const shop = await db.pharmacyShop.upsert({
+          where: { organizationId: org },
+          create: { organizationId: org, enabled: true, branchIds: [scope.branchId], revision: 1 },
+          update: { enabled: true, branchIds: [scope.branchId], revision: 1 },
+        });
+        const patient = await db.pharmacyPatient.create({
+          data: { organizationId: org, displayName: 'Shop buyer' },
+        });
+        const customer = await db.pharmacyCustomer.create({
+          data: { organizationId: org, patientId: patient.id, displayName: 'Shop buyer' },
+        });
+        const otc = await pack(db, org, 'Shop stock');
+        const regulated = await pack(db, org, 'Requires review', { controlled: true });
+        await stock(db, scope, otc, { quantityUnits: 20 });
+        await stock(db, scope, regulated);
+        return { ...shop, customerId: customer.id, otc, regulated };
+      }
+    );
+    const line = {
+      packLevelId: otc.packLevelId,
+      quantity: 1,
+      unitPriceMinor: 500,
+      unitsPerPack: 10,
+    };
+    const input = {
+      shopKey,
+      revision,
+      branchId: scope.branchId,
+      clientRequestKey: randomUUID(),
+      fulfillment: 'COLLECT' as const,
+      lines: [line],
+    };
+    const call = { organizationId: org, ip: '192.0.2.2', customerId, token: 'session', input };
+    // Identity itself is covered by the separate phone and branch isolation suite.
+    const authenticated = vi.spyOn(identity, 'readStoreSession').mockResolvedValue({ customerId });
+    try {
+      for (const bad of [
+        { unitPriceMinor: 1 },
+        { unitsPerPack: 1 },
+        { quantity: 3 },
+        { packLevelId: 'foreign' },
+      ]) {
+        await expect(
+          submitOrder({ ...call, input: { ...input, lines: [{ ...line, ...bad }] } })
+        ).rejects.toThrow(/QUOTE|ORDERABLE/);
+      }
+      const rx = { ...input, lines: [line, { ...line, packLevelId: regulated.packLevelId }] };
+      await expect(submitOrder({ ...call, input: rx })).rejects.toThrow(/prescription/);
+      await expect(
+        submitOrder({
+          ...call,
+          input: rx,
+          photo: { contentType: 'image/png', bytes: Buffer.from('fake') },
+        })
+      ).rejects.toThrow(/valid/);
+      authenticated.mockResolvedValueOnce(null);
+      expect(await submitOrder(call)).toBeNull();
+      const [a, b] = await Promise.all([submitOrder(call), submitOrder(call)]);
+      expect(a).toEqual(b);
+      expect(a).toMatchObject({ status: 'PENDING', totalMinor: 500, fulfillment: 'COLLECT' });
+      await expect(
+        submitOrder({ ...call, input: { ...input, lines: [{ ...line, quantity: 2 }] } })
+      ).rejects.toThrow('REQUEST_KEY_CONFLICT');
+      await withTenantDb(org, async (db) => {
+        expect(await db.pharmacyShopOrder.count({ where: { customerId } })).toBe(1);
+        expect(await db.pharmacyCustomerOrder.count({ where: { customerId } })).toBe(0);
+        expect(
+          await db.pharmacyRestockReservation.count({ where: { branchId: scope.branchId } })
+        ).toBe(0);
+        expect(
+          await db.auditLog.count({
+            where: { targetId: a!.id, action: 'pharmacyShop.submitOrder' },
+          })
+        ).toBe(1);
+        expect(await recentOrders(db, scope, customerId)).toEqual([a]);
+        expect(await recentOrders(db, scope, 'unrelated')).toEqual([]);
+        await db.pharmacyShop.update({
+          where: { organizationId: org },
+          data: { hiddenMedicineIds: [otc.medicineId], revision: { increment: 1 } },
+        });
+      });
+      expect(
+        await withTenantDb(rival, (db) => db.pharmacyShopOrder.count({ where: { id: a!.id } }))
+      ).toBe(0);
+      expect(await submitOrder(call)).toEqual(a);
+      await expect(
+        submitOrder({ ...call, input: { ...input, clientRequestKey: randomUUID() } })
+      ).rejects.toThrow('QUOTE_CHANGED');
+      await expect(
+        submitOrder({
+          ...call,
+          input: { ...input, revision: revision + 1, clientRequestKey: randomUUID() },
+        })
+      ).rejects.toThrow('ITEM_NOT_ORDERABLE');
+    } finally {
+      authenticated.mockRestore();
+    }
+  }, 60000);
 });

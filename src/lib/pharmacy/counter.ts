@@ -1234,6 +1234,7 @@ async function saleInScope(db: ScopedDb, scope: CounterScope, saleId: string) {
   const sale = await db.pharmacySale.findFirst({
     where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
+      customerOrder: { select: { shopOrder: { select: { id: true } } } },
       tenders: {
         include: { paymentPhoto: { select: { id: true } } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -1265,7 +1266,9 @@ export async function readCounterCart(
   scope: CounterScope,
   saleId: string
 ): Promise<CounterCart> {
-  const sale = await pricePrepaidSale(db, await saleInScope(db, scope, saleId));
+  const stored = await saleInScope(db, scope, saleId);
+  // Shop customers agreed to a cash total before the reservation was made.
+  const sale = stored.customerOrder?.shopOrder ? stored : await pricePrepaidSale(db, stored);
   // A quantity change replaces the line. Follow only the current allocations' SALE debits.
   const allocations = sale.lines.flatMap((line) => line.allocations);
   const locationIds = [...new Set(allocations.map((a) => a.stockLocationId))];
@@ -1410,9 +1413,10 @@ export async function readCounterCart(
   const discountMinor = lines.reduce((total, line) => total + line.discountMinor, 0);
   return {
     hasLinkedCustomer: Boolean(sale.customerId),
-    prepaidBalanceMinor: sale.customerId
-      ? ((await readPrepaidAccount(db, scope.organizationId, sale.customerId))?.balanceMinor ?? 0)
-      : 0,
+    prepaidBalanceMinor:
+      sale.customerId && !sale.customerOrder?.shopOrder
+        ? ((await readPrepaidAccount(db, scope.organizationId, sale.customerId))?.balanceMinor ?? 0)
+        : 0,
     saleId: sale.id,
     status: sale.status,
     receiptNumber: sale.receiptNumber,

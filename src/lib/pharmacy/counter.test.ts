@@ -3,6 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { readCounterCart, renderStrengthValue } from './counter';
 
 describe('readCounterCart split tender rows (#722)', () => {
+  it('does not apply prepaid pricing or advertise a wallet balance on a shop bill', async () => {
+    const db = {
+      pharmacySale: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'sale',
+          customerId: 'buyer',
+          customerOrder: { shopOrder: { id: 'request' } },
+          status: 'OPEN',
+          lines: [],
+          tenders: [],
+        }),
+      },
+    };
+    const cart = await readCounterCart(
+      db as never,
+      { organizationId: 'org', branchId: 'branch' } as never,
+      'sale'
+    );
+    expect(cart.prepaidBalanceMinor).toBe(0);
+    expect(cart.hasLinkedCustomer).toBe(true);
+  });
   it.each([null, 'private-customer'])(
     '#2397 reports whether a bill has a linked customer without exposing their ID (%s)',
     async (customerId) => {

@@ -2,7 +2,7 @@
 
 **Implementation and design for [#2429](https://github.com/RealDevFathom/devfathom-commercial/issues/2429) · [DEV-1061](https://linear.app/devfathom/issue/DEV-1061)**
 
-Each pharmacy has a stable address on its own tenant host at `/shop/[shop]`. The store starts **private**. This release adds a browsable catalogue and a basket estimate. Customers cannot submit orders, upload prescriptions through the store, reserve stock or pay yet. The order flow below describes future work.
+Each pharmacy has a stable address on its own tenant host at `/shop/[shop]`. The store starts **private**. Owners can publish the catalogue and customers can submit pickup and cash-on-delivery orders for staff acceptance.
 
 ## Owner guide
 
@@ -13,13 +13,40 @@ Each pharmacy has a stable address on its own tenant host at `/shop/[shop]`. The
 
 Customers can switch branches, filter categories, search by name, brand or presentation, inspect a pack and estimate a basket. Changing branches clears the basket. The estimate stays in the current page session and makes no stock claim. Prescription and controlled items carry a prescription notice. Public search indexing stays off for this release.
 
+## Checkout for customers
+
+Pick a branch, check the presentation and pack size, and add up to 20 distinct packs. Choose **Basket → Checkout**. Enter your phone number and use the six-digit WhatsApp code. A verified new number creates a retail customer without marketing consent or loyalty enrollment. If multiple patient records use the same number, ask the pharmacy to resolve the identity before ordering.
+
+Choose **Pickup** to pay cash at the branch or **Delivery** to pay the pharmacy's own rider. Delivery requires a street address and city. The shop adds no delivery fee. Send one clear prescription image covering all marked items. It must be a single-frame JPEG, PNG or WebP up to 5 MiB and 25 megapixels. A pharmacist must review it before accepting the order.
+
+Select **Place order** once. The pharmacy receives a request. Stock remains available to other buyers until acceptance. If the connection drops, use **My orders** at the same branch before placing another order. Retrying the same request returns the original receipt. A changed price, pack size, publication setting or available quantity can require a new basket. A declined request takes no stock and collects no cash.
+
+The **My orders** view lists the last 20 requests at this branch. It excludes private clinical history, photos, addresses, staff notes and financial accounts. Sign out on a shared device. The shop session expires after 24 hours and is separate from the private customer portal.
+
+## Staff procedures
+
+1. Open **Pharmacy → Orders** and choose the fulfilling branch. Review **Shop requests**. Compare the requested products, presentations, quantities and cash total. For prescription items, a qualified pharmacist must open the private image and confirm the review. Decline an unsuitable request before accepting it.
+2. **Accept and reserve** or **Approve and reserve** rechecks the published catalogue, clinical flags, price and eligible stock. A successful decision creates one linked customer order and its holds in the same transaction. If stock is short, decline the pending request and ask the customer to check availability again.
+3. Start packing. For pickup, mark ready, then start a counter sale. Use the order's agreed cash total. For delivery, assign a pharmacy runner and dispatch through the order. The runner records the cash collected. A different authorized staff member records its remittance. Resolve any cash discrepancy before completion.
+4. For regulated items, record the prescription against the correct patient before supply. Select its matching lines in the order. The image alone cannot authorize dispensing. The normal prescription validity, quantity, consent and witness controls still apply. Controlled items require register evidence. Follow the order return workflow for uncollected or refused medicines and reconcile any cash before recording a physical return.
+
+## Deployment requirements
+
+- Apply `20270112000100_pharmacy_shop_checkout` after the catalogue migrations and regenerate the Prisma client. This adds shop credentials, pending requests and a link to the existing order queue. The migration does not publish a shop.
+- Provide a stable `AUTH_SECRET`, private upload storage and the approved Meta WhatsApp sign-in template for the pharmacy. The existing provider reads `PHARMACY_WHATSAPP_PROVIDER`, `PHARMACY_WHATSAPP_ORGANIZATION_ID`, `PHARMACY_WHATSAPP_PHONE_NUMBER_ID`, `PHARMACY_WHATSAPP_ACCESS_TOKEN`, `PHARMACY_WHATSAPP_TEMPLATE_PORTAL_SIGN_IN_CODE` and `PHARMACY_WHATSAPP_LIVE_SEND`. Verify the organization binding and operator authorization before enabling live sends. Demo and mock senders cannot issue public checkout sessions.
+- Use HTTPS with a trusted tenant host and same-origin requests. Keep storage private and check actual message delivery and the pharmacy's operating procedures before live use. Direct domain mapping, configurable delivery fees and areas, external couriers and online payments are outside this cash checkout release.
+
 ## Product decisions
 
 On 27 November 2026 Saad decided that setup should assign a stable shop address to every pharmacy, including existing pharmacies through a backfill. Shops start **switched off**. The owner can activate the shop without a licence check or legal sign-off step in the product. These product decisions do not establish legal permission to operate in any jurisdiction.
 
 Every medicine the pharmacy sells, including controlled medicines, is eligible for the shop. For prescription-only or controlled lines the customer must upload a prescription **before placing the order**, and a pharmacist must accept it **before the pharmacy accepts the order**. Controlled dispensing still requires pharmacist approval and a controlled-register entry.
 
-## Existing services for later order integration
+## Original design notes
+
+The following sections preserve the initial design and ownership plan. The procedures above describe what ships in this release.
+
+### Existing services considered for integration
 
 | Surface                       | Reuse                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Work needed for the shop                                                                                                                                                                                                                                                                       |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

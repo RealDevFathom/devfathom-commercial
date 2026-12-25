@@ -9,7 +9,8 @@ import { refundPharmacyTenderRouted } from './refund-entry';
 import { applyPharmacyTender, saleTotalMinor } from './settlement';
 import { pricePrepaidSale } from './prepaid-discount';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
-import { changeSaleStatus, returnSaleLine } from './sales';
+import { lockRegister } from './controlled-register';
+import { changeSaleStatus, returnSaleLine, prepareOrderReturn } from './sales';
 import { quarantinePart } from './inventory-operations';
 import { releaseOrderReservations } from './customer-ordering';
 import { lockStockBalances } from './stock-lock-order';
@@ -33,6 +34,12 @@ async function drawerBusinessDate(
   return currentPharmacyBusinessDate(db, scope);
 }
 
+export const orderWitnessInput = z
+  .object({
+    staffProfileId: z.string().trim().min(1).max(128),
+    pin: z.string().regex(/^\d{4,8}$/),
+  })
+  .strict();
 export const deliveryCommandInput = z
   .object({
     branchId: z.string().min(1).max(128),
@@ -54,6 +61,7 @@ export const deliveryCommandInput = z
     quarantineLocationId: z.string().min(1).max(128).optional(),
     // DEV-647 / DEV-786: a physical return that refunds cash or returns a completed sale needs
     // the manager's or owner's own PIN.
+    controlledWitness: orderWitnessInput.optional(),
     managerPin: z
       .string()
       .regex(/^\d{4,8}$/)
@@ -193,6 +201,7 @@ export async function recordDeliveryCommand(
   const order = await db.pharmacyCustomerOrder.findFirst({
     where: { organizationId: scope.organizationId, branchId: scope.branchId, id: input.orderId },
     include: {
+      shopOrder: { select: { totalMinor: true } },
       deliveryEvidence: { orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }] },
       counterSale: {
         include: {
@@ -212,7 +221,14 @@ export async function recordDeliveryCommand(
   assertDeliveryFulfillment(order.fulfillment, input.action);
   const fingerprint = createHash('sha256')
     // The PIN is a credential, not part of the command: replays need not repeat it.
-    .update(JSON.stringify({ ...input, managerPin: undefined, actorId: scope.actorId }))
+    .update(
+      JSON.stringify({
+        ...input,
+        managerPin: undefined,
+        controlledWitness: undefined,
+        actorId: scope.actorId,
+      })
+    )
     .digest('hex');
   const prior = order.deliveryEvidence.find((row) => row.requestKey === input.requestKey);
   if (prior) {
@@ -224,7 +240,7 @@ export async function recordDeliveryCommand(
   // bill, so later prepaid activity cannot make the collected cash wrong.
   const collected = order.deliveryEvidence.some((row) => row.action === 'COLLECT');
   const counterSale =
-    order.counterSale && !collected
+    order.counterSale && !collected && !order.shopOrder
       ? await pricePrepaidSale(db, order.counterSale, input.action === 'COLLECT')
       : order.counterSale;
   const totals = validateDeliveryCommand(
@@ -249,7 +265,11 @@ export async function recordDeliveryCommand(
         idempotencyKey: `cod:${order.id}:${input.requestKey}`,
       },
       undefined,
-      { drawerOperator, prepaidPricingFrozen: collected }
+      {
+        drawerOperator,
+        prepaidPricingFrozen: collected,
+        ...(order.shopOrder ? { deliveryOrderId: order.id } : {}),
+      }
     );
   }
   if (input.action === 'PHYSICAL_RETURN') {
@@ -264,7 +284,13 @@ export async function recordDeliveryCommand(
           branchId: scope.branchId,
         },
         include: {
-          lines: { include: { allocations: true, returnLines: true } },
+          lines: {
+            include: {
+              allocations: true,
+              returnLines: true,
+              medicine: { select: { controlled: true } },
+            },
+          },
           tenders: { include: { refunds: true } },
         },
       });
@@ -305,7 +331,10 @@ export async function recordDeliveryCommand(
                 idempotencyKey: `delivery-cancel:${order.id}:${tender.id}`,
               },
               // Reached only after the manager/owner refund authorization above.
-              { drawerOperator: { kind: 'COUNTER', actorIsManager: true } },
+              {
+                drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+                ...(order.shopOrder ? { deliveryOrderId: order.id } : {}),
+              },
               // Only cash and prepaid tenders get here (any other tender is refused above), so
               // no provider is ever asked.
               null
@@ -326,9 +355,14 @@ export async function recordDeliveryCommand(
             throw new PharmacyDeliveryError('REFUND_AUTHORIZATION_REQUIRED');
           await options.authorizeRefund();
         }
+        const controlled = unreturned.some(({ line, units }) => units && line.medicine?.controlled);
+        const restore =
+          controlled || order.shopOrder
+            ? await prepareOrderReturn(db, scope, controlled, input.controlledWitness)
+            : (item: Parameters<typeof returnSaleLine>[2]) => returnSaleLine(db, scope, item);
         for (const { line, units } of unreturned) {
           if (units)
-            await returnSaleLine(db, scope, {
+            await restore({
               saleLineId: line.id,
               canonicalUnits: units,
               quarantineLocationId: input.quarantineLocationId,
@@ -352,6 +386,8 @@ export async function recordDeliveryCommand(
             if (!movement) throw new PharmacyDeliveryError('RESERVATION_UNAVAILABLE');
             movements.set(allocation.id, movement);
           }
+        if (sale.lines.some((line) => line.medicine?.controlled))
+          await lockRegister(db, scope.organizationId, scope.branchId);
         // DEV-825: the void puts the units back AVAILABLE and the quarantine moves
         // them on, so lock every balance both touch first, in the global key order.
         await lockStockBalances(
@@ -373,7 +409,8 @@ export async function recordDeliveryCommand(
           sale.id,
           'void',
           { kind: 'FAILED_DELIVERY_RETURN' },
-          'Failed delivery physically returned'
+          'Failed delivery physically returned',
+          ...(input.controlledWitness ? ([input.controlledWitness] as const) : [])
         );
         for (const line of sale.lines)
           for (const allocation of line.allocations) {

@@ -323,7 +323,7 @@ export function blockReasonFor(
  * expiry always allocate in the same order — an unordered tiebreak makes the
  * "recommended batch" recorded on an override non-reproducible.
  */
-function byFefo(a: AllocationCandidate, b: AllocationCandidate): number {
+export function byFefo(a: AllocationCandidate, b: AllocationCandidate): number {
   return (
     compareKnownExpiryFirst(a.expiresAt, b.expiresAt) ||
     (a.receivedAt?.getTime() ?? 0) - (b.receivedAt?.getTime() ?? 0) ||

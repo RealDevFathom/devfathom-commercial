@@ -24,6 +24,7 @@ vi.mock('@/lib/trpc', () => {
           },
         },
         mine: { useQuery: () => mocks.mine },
+        shopQueue: { useQuery: () => ({ data: { requests: [], canReview: false } }) },
         staffQueue: { useQuery: () => mocks.staffQueue },
         customers: { useQuery: () => ({ data: [] }) },
         runners: { useQuery: () => ({ data: [] }) },

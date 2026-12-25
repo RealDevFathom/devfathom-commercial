@@ -86,6 +86,9 @@ const NO_MEMBER_SESSION: Record<string, string> = {
   'api/live/route.ts': PUBLIC,
   'api/ready/route.ts': PUBLIC,
   'api/pharmacy/portal/[action]/route.ts': PUBLIC,
+  'api/pharmacy/shop/session/route.ts': 'Uses a phone code and a branch-bound customer session',
+  'api/pharmacy/shop/checkout/route.ts':
+    'Uses a verified shop customer session before reading uploads',
   'api/pharmacy/portal/prescription-upload/route.ts':
     'Uses the patient portal session, not a workspace member session',
   'api/restaurant/checkout/comp/route.ts': PUBLIC,

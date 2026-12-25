@@ -8,6 +8,7 @@ const scope = { organizationId: 'pharmacy', branchId: 'main' };
 const filters = { page: 1, hiddenMedicineIds: [], hiddenFamilies: [] };
 const product = {
   medicineId: 'medicine',
+  presentationId: 'presentation',
   packLevelId: 'box',
   productName: 'Sample',
   brandName: null,
@@ -70,6 +71,22 @@ describe('public shop pack listing', () => {
       items: [{ ...product, unitsPerPack: 10, unitPriceMinor: 1250, availablePacks: 2 }],
       hasMore: false,
     });
+  });
+
+  it('stops at the first lot whose printed price is below the basket quote', async () => {
+    const rows = [
+      lot,
+      { ...lot, inventoryLotId: 'second', receivedAt: new Date(1000), printedMrpMinor: 900 },
+      { ...lot, inventoryLotId: 'third', receivedAt: new Date(2000) },
+    ];
+    const high = await listShopPacks(reader([candidate], rows).db, scope, filters);
+    expect(high.items[0]).toMatchObject({ unitPriceMinor: 1250, availablePacks: 2 });
+    const low = await listShopPacks(
+      reader([{ ...candidate, sellingPriceMinor: 900 }], rows).db,
+      scope,
+      filters
+    );
+    expect(low.items[0]).toMatchObject({ unitPriceMinor: 900, availablePacks: 8 });
   });
 
   it.each([

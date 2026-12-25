@@ -21,12 +21,13 @@ export type ShopPack = {
   prescriptionNeeded: boolean;
 };
 
-type ListedPack = ShopPack & { medicineId: string };
+type ListedPack = ShopPack & { medicineId: string; presentationId: string };
 
 type ShopFilters = {
   search?: string;
   family?: string;
   pack?: string;
+  basket?: string[];
   page: number;
   hiddenMedicineIds: string[];
   hiddenFamilies: string[];
@@ -54,7 +55,7 @@ function effectiveSellingPrice(organizationId: string, branchId: string | null) 
   )`;
 }
 
-/** Browse only. Call after resolving an enabled shop and participating branch under tenant RLS. */
+/** Quote for display or checkout. Call after resolving an enabled shop and participating branch under tenant RLS. */
 export async function listShopPacks(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string },
@@ -65,7 +66,7 @@ export async function listShopPacks(
     return { items: [], hasMore: false };
 
   await activateBranchScope(db, scope);
-  const stock = await catalogStockSql(db, scope, input.pack);
+  const stock = await catalogStockSql(db, scope, input.basket ?? input.pack);
   const search = input.search?.trim();
   const constraints: Prisma.Sql[] = [];
   if (search)
@@ -91,7 +92,7 @@ export async function listShopPacks(
              SUM(s."availableUnits") OVER pack_size AS units
       FROM safe_stock s
       WHERE s."availableUnits" > 0
-        AND ((s."sealedPacks" > 0 AND s."availableUnits" >= s."unitsPerPack") OR NOT EXISTS (
+        AND ((s."sealedPacks" > 0 AND s."availableUnits" - s."looseUnits" >= s."unitsPerPack") OR NOT EXISTS (
           SELECT 1 FROM "pharmacy_medicines" m
           WHERE m."organizationId" = ${scope.organizationId} AND m."id" = s."medicineId"
             AND m."wholePackOnly"
@@ -101,7 +102,7 @@ export async function listShopPacks(
     )
     SELECT product.* FROM first_lots lot
     CROSS JOIN LATERAL (
-      SELECT lot."medicineId", lot."packLevelId", medicine."productName", medicine."brandName",
+      SELECT lot."medicineId", lot."packLevelId", presentation."id" AS "presentationId", medicine."productName", medicine."brandName",
              presentation."presentation", pack."level" AS "packLabel", medicine."wholePackOnly",
              medicine."productFamily"::text AS family,
              (medicine."rx" OR medicine."controlled" OR medicine."restricted") AS "prescriptionNeeded",
@@ -139,15 +140,14 @@ export async function listShopPacks(
   for (const row of page) {
     const quote = quotes.get(`${row.medicineId}:${row.packLevelId}`);
     if (!quote?.firstLot || quote.counts.packs < 1) continue;
-    const { unitsPerPack, printedMrpMinor } = quote.firstLot;
-    // A policy for today's pack size cannot price a different sealed size.
-    const unitPriceMinor = quote.frozenSizeOnly
-      ? printedMrpMinor
-      : Math.min(row.sellingPriceMinor ?? printedMrpMinor, printedMrpMinor);
-    if (!Number.isSafeInteger(unitPriceMinor) || unitPriceMinor < 1) continue;
+    const { unitsPerPack } = quote.firstLot;
+    const unitPriceMinor = quote.shopUnitPriceMinor;
+    if (unitPriceMinor === undefined || !Number.isSafeInteger(unitPriceMinor) || unitPriceMinor < 1)
+      continue;
     items.push({
       medicineId: row.medicineId,
       packLevelId: row.packLevelId,
+      presentationId: row.presentationId,
       productName: row.productName,
       brandName: row.brandName,
       presentation: row.presentation,
