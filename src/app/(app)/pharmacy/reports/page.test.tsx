@@ -279,7 +279,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
             source: 'pharmacy_sales',
             scope: 'selected branches',
             permission: 'reports:financial',
-            drillThrough: '/pharmacy/reports?section=sales',
+            drillThrough: '/pharmacy/reports/operations?section=sales',
           },
         ],
       }),
@@ -742,7 +742,12 @@ describe('pharmacy report catalog filters', () => {
   it('renders a sales detail section for ?section=sales and not otherwise', async () => {
     render(
       await PharmacyReportsPage({
-        searchParams: Promise.resolve({ section: 'sales', branch: 'b1' }),
+        searchParams: Promise.resolve({
+          section: 'sales',
+          branch: 'b1',
+          from: '2026-11-01',
+          to: '2026-11-08',
+        }),
       })
     );
     const detail = screen.getByRole('heading', {
@@ -751,7 +756,99 @@ describe('pharmacy report catalog filters', () => {
     expect(detail.closest('[id="sales"]')).not.toBeNull();
     expect(screen.getByRole('link', { name: 'Back to overview' })).toHaveAttribute(
       'href',
-      '/pharmacy/reports/operations?branch=b1'
+      '/pharmacy/reports/operations?branch=b1&from=2026-11-01&to=2026-11-08'
+    );
+  });
+
+  it('keeps the applied sales filters through drill-down, reload, export and return to overview', async () => {
+    const filters = {
+      branch: 'b1',
+      supplier: 'sup1',
+      ingredient: 'ing-9',
+      batch: 'batch-3',
+      from: '2026-11-01',
+      to: '2026-11-08',
+    };
+    const overview = render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ ...filters, anomaly: 'saved', page: '3' }),
+      })
+    );
+    const link = (name: string) =>
+      new URL((screen.getByRole('link', { name }) as HTMLAnchorElement).href);
+    const drill = link('Drill through');
+    expect(drill.pathname).toBe('/pharmacy/reports/operations');
+    const search = Object.fromEntries(drill.searchParams);
+    expect(search).toEqual({ section: 'sales', ...filters });
+    overview.unmount();
+
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(search) }));
+    expect(commandCentre).toHaveBeenLastCalledWith({
+      branchId: filters.branch,
+      supplierId: filters.supplier,
+      ingredientId: filters.ingredient,
+      batchId: filters.batch,
+      from: filters.from,
+      to: filters.to,
+    });
+    const detail = screen.getByRole('heading', {
+      name: 'Sales and margin for the selected period',
+    });
+    expect(detail.closest('#sales')).toHaveTextContent(/2026-11-01.*2026-11-08.*Main/);
+    expect(Object.fromEntries(link('Export CSV: selected period summary').searchParams)).toEqual({
+      report: 'period-summary',
+      ...filters,
+    });
+    expect(Object.fromEntries(link('Back to overview').searchParams)).toEqual(filters);
+  });
+
+  it('keeps the inclusive sales window even without a branch or stock filters', async () => {
+    reportBranches.mockResolvedValueOnce({
+      branches: [
+        { id: 'b1', name: 'Main' },
+        { id: 'b2', name: 'Second' },
+      ],
+    });
+    const period = { from: '2026-11-01', to: '2026-11-08' };
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(period) }));
+    const link = screen.getByRole('link', { name: 'Drill through' }) as HTMLAnchorElement;
+    expect(Object.fromEntries(new URL(link.href).searchParams)).toEqual({
+      section: 'sales',
+      ...period,
+    });
+  });
+
+  it('passes only the branch and dates to visual profit so it opens the requested chart', async () => {
+    extraCatalog.reports = [
+      { key: 'margin', label: 'Margin', metrics: ['marginMinor'], filters: ['branch', 'date'] },
+    ];
+    extraCatalog.metrics = [
+      {
+        key: 'marginMinor',
+        label: 'Gross margin',
+        definition: 'Revenue less cost.',
+        source: 'finance_journal_entries',
+        scope: 'selected branches',
+        permission: 'reports:financial',
+        drillThrough: '/pharmacy/reports?section=profit',
+      },
+    ];
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({
+          branch: 'b1',
+          from: '2026-11-01',
+          to: '2026-11-08',
+          supplier: 'sup1',
+          ingredient: 'ing-9',
+          batch: 'batch-3',
+        }),
+      })
+    );
+    const card = screen.getByRole('heading', { name: 'Gross margin', level: 4 }).parentElement!;
+    expect(within(card).getByRole('link', { name: 'Drill through' })).toHaveAttribute(
+      'href',
+      '/pharmacy/reports?section=profit&branch=b1&from=2026-11-01&to=2026-11-08'
     );
   });
 

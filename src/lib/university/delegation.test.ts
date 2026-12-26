@@ -78,7 +78,10 @@ describe('Time-limited delegated fees', () => {
     ).rejects.toThrow();
     await expect(
       as('s', (ctx) => consentFeeDelegation(ctx, { ...grant, endsOn: '2000-05-10' }))
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      field: 'endsOn',
+      message: 'Choose today or a later date (Pakistan time).',
+    });
     await expect(
       as('s', (ctx) =>
         consentFeeDelegation(ctx, {

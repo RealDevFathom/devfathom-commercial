@@ -31,6 +31,7 @@ import { DayEndHourPanel } from '@/components/pharmacy/counter/day-end-hour-pane
 import { DiscountMaximumPanel } from '@/components/pharmacy/counter/discount-maximum-panel';
 import { BillDiscountSettingPanel } from '@/components/pharmacy/counter/bill-discount-setting-panel';
 import { StatusPill } from '@/components/ui/status-pill';
+import { SupplierPaymentNotice } from '@/components/pharmacy/supplier-payment-notice';
 import {
   pharmacyActionErrorMessage,
   isPharmacyActionForbidden,
@@ -516,7 +517,23 @@ export default async function PharmacyFinancePage({
                         </label>
                       </>
                     )}
-                    <Button size="touch" type="submit" disabled={!workspace.mayManageAccounts}>
+                    {item.kind === 'SUPPLIER_PAYMENT' && workspace.mayManageAccounts && (
+                      <SupplierPaymentNotice
+                        id={`supplier-approval-${item.id}`}
+                        selfApproval={workspace.maySelfApproveSupplierPayment}
+                        source="draft"
+                      />
+                    )}
+                    <Button
+                      size="touch"
+                      type="submit"
+                      disabled={!workspace.mayManageAccounts}
+                      aria-describedby={
+                        item.kind === 'SUPPLIER_PAYMENT' && workspace.mayManageAccounts
+                          ? `supplier-approval-${item.id}`
+                          : undefined
+                      }
+                    >
                       Post payment
                     </Button>
                   </form>
@@ -672,6 +689,14 @@ export default async function PharmacyFinancePage({
             from={ledgerFrom}
             to={ledgerTo}
             page={query.journalPage}
+            preserved={{
+              ledgerAt: query.ledgerAt,
+              ledgerInstant: query.ledgerInstant,
+              ledgerBy: query.ledgerBy,
+              profitBy: query.profitBy,
+              marginFrom: query.marginFrom,
+              marginTo: query.marginTo,
+            }}
             timeZone={timeZone}
             dayEnd={branch.businessDayEndsAtHistory}
           />

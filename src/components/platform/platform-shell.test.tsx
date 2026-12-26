@@ -49,8 +49,7 @@ describe('PlatformShell compact navigation', () => {
     expect(link).toHaveAttribute('href', '/platform');
     // WCAG 2.5.3: the accessible name must contain the visible label text.
     expect(link.getAttribute('aria-label')).toContain('DevFathom Platform control');
-    expect(link).toHaveTextContent('DevFathom');
-    expect(link).toHaveTextContent('Platform control');
+    expect(link).toHaveTextContent('DevFathom Platform control');
   });
 
   it('moves keyboard focus inside the modal drawer on open', async () => {

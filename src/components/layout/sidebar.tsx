@@ -305,6 +305,7 @@ export const navigation: NavItem[] = [
   {
     label: 'Cameras',
     href: '/restaurant/integrations/cameras',
+    activePrefixes: ['/restaurant/settings/cameras'],
     icon: Camera,
     adminOnly: true,
     group: 'Restaurant',
@@ -355,6 +356,7 @@ export const navigation: NavItem[] = [
   {
     label: 'Reports',
     href: '/restaurant/reports',
+    activePrefixes: ['/restaurant/growth'],
     icon: BarChart3,
     group: 'Restaurant',
   },

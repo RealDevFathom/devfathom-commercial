@@ -202,7 +202,8 @@ async function ratesAt(
   db: ScopedDb,
   provider: TieredAIProviderName,
   model: string,
-  at: Date
+  at: Date,
+  inputTokens: number
 ): Promise<Rates> {
   const prices = await db.$queryRaw<
     Array<{ inputUsdPerMTok: Prisma.Decimal; outputUsdPerMTok: Prisma.Decimal }>
@@ -217,7 +218,7 @@ async function ratesAt(
       output: decimalText(prices[0].outputUsdPerMTok),
     };
   }
-  const list = listPriceFor(provider, model);
+  const list = listPriceFor(provider, model, inputTokens);
   return { input: list.input.toFixed(PRICE_DECIMALS), output: list.output.toFixed(PRICE_DECIMALS) };
 }
 
@@ -248,7 +249,7 @@ export async function recordProviderUsage(usage: ProviderUsageWrite): Promise<nu
   const inputTokens = tokenCount(usage.inputTokens);
   const outputTokens = tokenCount(usage.outputTokens);
   return withPlatformDb(async (db) => {
-    const rates = await ratesAt(db, usage.provider, usage.model, createdAt);
+    const rates = await ratesAt(db, usage.provider, usage.model, createdAt, inputTokens);
     const cost = exactUsageCostUsd(inputTokens, outputTokens, rates.input, rates.output);
     await db.$executeRaw(Prisma.sql`
       INSERT INTO "ai_provider_usage"
@@ -306,7 +307,13 @@ export async function reserveProviderSpend(
     await db.$executeRaw(
       Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ai_provider_spend:${request.provider}`}, 0))`
     );
-    const rates = await ratesAt(db, request.provider, request.model, request.createdAt);
+    const rates = await ratesAt(
+      db,
+      request.provider,
+      request.model,
+      request.createdAt,
+      inputTokens
+    );
     const estimate = exactUsageCostUsd(inputTokens, outputTokens, rates.input, rates.output);
     const spent = await sumProviderSpend(db, request.provider, request.from, request.to);
     const decision = await db.$queryRaw<Array<{ admit: boolean }>>(Prisma.sql`
@@ -339,7 +346,7 @@ export async function settleProviderSpend(id: string, usage: SpendSettlement): P
       WHERE "id" = ${id} AND NOT "settled" FOR UPDATE`);
     const row = rows[0];
     if (!row || !isRoutedProvider(row.provider)) return 0;
-    const rates = await ratesAt(db, row.provider, row.model, row.createdAt);
+    const rates = await ratesAt(db, row.provider, row.model, row.createdAt, inputTokens);
     const cost = exactUsageCostUsd(inputTokens, outputTokens, rates.input, rates.output);
     await db.$executeRaw(Prisma.sql`
       UPDATE "ai_provider_usage"

@@ -6,6 +6,7 @@ import {
   rollForwardDueDate,
 } from '@/lib/finance/recurring-expense';
 import {
+  formatWorkspaceDate,
   workspaceDateRange,
   workspaceMonthRange,
   workspaceToday,
@@ -13,7 +14,6 @@ import {
 } from '@/lib/timezone';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
-import { format } from 'date-fns';
 import { router, adminProcedure, assertModuleLicensed, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
 import { emitEvent } from '@/lib/webhooks';
@@ -46,7 +46,7 @@ import {
   invoiceClientWithPrimaryContact,
   invoicePrimaryContact,
 } from '@/lib/finance/links';
-import { getOutstandingInvoiceGroups } from '@/lib/finance/outstanding';
+import { flagOutstandingOverdue, getOutstandingInvoiceGroups } from '@/lib/finance/outstanding';
 
 export { getOutstandingInvoiceGroups };
 
@@ -91,7 +91,7 @@ export const createInvoiceInputSchema = invoiceBillingFields
     items: z
       .array(
         z.object({
-          description: z.string(),
+          description: z.string().trim().min(1, 'Enter a description for each line item.'),
           quantity: z.number().positive().max(1_000_000),
           rate: positiveMoney(),
           amount: nonNegativeMoney(),
@@ -152,7 +152,7 @@ export const financeRouter = router({
       return ctx.db.transaction.findMany({
         where,
         ...links(ctx),
-        orderBy: { date: 'desc' },
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
         take: input.limit,
         ...(input.cursor && { cursor: { id: input.cursor }, skip: 1 }),
       });
@@ -405,7 +405,7 @@ export const financeRouter = router({
         items: z
           .array(
             z.object({
-              description: z.string().min(1),
+              description: z.string().trim().min(1, 'Enter a description for each line item.'),
               quantity: z.number().positive().max(1_000_000),
               rate: positiveMoney(),
             })
@@ -550,7 +550,7 @@ export const financeRouter = router({
         invoiceNumber: invoice.invoiceNumber,
         clientName: invoiceRecipientName(invoice),
         amountLabel: moneyLabel(Number(invoice.total), invoice.currency),
-        dueDate: format(new Date(invoice.dueDate), 'MMM d, yyyy'),
+        dueDate: formatWorkspaceDate(invoice.dueDate, 'UTC'),
         url: `${appUrl()}/finance/invoices/${invoice.id}/print`,
       });
 
@@ -627,14 +627,22 @@ export const financeRouter = router({
         });
       }
 
-      const changed = await ctx.db.invoice.updateMany({
-        where: { id: input.id, status: prior },
-        data: invoiceStatusUpdate(prior, next, new Date()),
-      });
-      if (changed.count !== 1) {
+      const changed =
+        next === 'OVERDUE'
+          ? await flagOutstandingOverdue(ctx.db, { invoiceId: input.id })
+          : (
+              await ctx.db.invoice.updateMany({
+                where: { id: input.id, status: prior },
+                data: invoiceStatusUpdate(prior, next, new Date()),
+              })
+            ).count;
+      if (changed !== 1) {
         throw new TRPCError({
           code: 'CONFLICT',
-          message: 'Invoice status changed concurrently. Refresh and try again.',
+          message:
+            next === 'OVERDUE'
+              ? 'Only a sent invoice with an outstanding balance can be flagged overdue.'
+              : 'Invoice status changed concurrently. Refresh and try again.',
         });
       }
       const invoice = await ctx.db.invoice.findUniqueOrThrow({
@@ -898,11 +906,9 @@ export const financeRouter = router({
   // the action a nightly cron would call; exposed here for an operator button. Returns
   // how many invoices were flagged.
   markOverdueInvoices: adminProcedure.mutation(async ({ ctx }) => {
-    const result = await ctx.db.invoice.updateMany({
-      where: { status: 'SENT', dueDate: { lt: new Date() } },
-      data: invoiceStatusUpdate('SENT', 'OVERDUE', new Date()),
-    });
-    return { count: result.count };
+    // Date inputs are stored as UTC calendar labels. Today is still on time.
+    const before = new Date(workspaceToday(ctx.organization?.timezone));
+    return { count: await flagOutstandingOverdue(ctx.db, { before }) };
   }),
 
   getRecurringExpenses: adminProcedure.query(async ({ ctx }) => {

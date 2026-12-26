@@ -41,12 +41,12 @@ const reviewer = {
   organizationId: 'org-1',
 };
 
-function context(db: unknown): TRPCContext {
+function context(db: unknown, timezone = 'UTC'): TRPCContext {
   return {
     db,
     entitlements: { organizationId: 'org-1', enabledModules: [], modules: [] },
     session: { expires: 'later', user: reviewer },
-    organization: { id: 'org-1' },
+    organization: { id: 'org-1', timezone },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -57,6 +57,68 @@ describe('atomic HR decisions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.can.mockResolvedValue(true);
+  });
+
+  it('uses the workspace date for leave cutoff and balance year near midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2028-01-01T02:00:00Z'));
+      const leave = {
+        type: 'VACATION' as const,
+        startDate: new Date('2027-12-31'),
+        endDate: new Date('2028-01-01'),
+      };
+      const create = vi.fn().mockResolvedValue(leave);
+      const db = {
+        leaveBalance: { findMany: vi.fn().mockResolvedValue([]) },
+        leaveRequest: {
+          findMany: vi.fn().mockResolvedValue([]),
+          findFirst: vi.fn().mockResolvedValue(null),
+          create,
+        },
+      };
+      const west = teamRouter.createCaller(context(db, 'America/New_York'));
+      const east = teamRouter.createCaller(context(db, 'Pacific/Auckland'));
+      await expect(west.createLeaveRequest(leave)).resolves.toMatchObject(leave);
+      await expect(east.createLeaveRequest(leave)).rejects.toThrow(
+        'Leave cannot start in the past.'
+      );
+      expect(create).toHaveBeenCalledOnce();
+      expect((await west.getLeaveBalances()).year).toBe(2027);
+      expect((await east.getLeaveBalances()).year).toBe(2028);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts inclusive UTC dates, clipping approved leave to the requested balance year', async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      { type: 'VACATION', startDate: new Date('2026-12-30'), endDate: new Date('2027-01-02') },
+      { type: 'VACATION', startDate: new Date('2027-03-13'), endDate: new Date('2027-03-15') },
+      { type: 'VACATION', startDate: new Date('2027-12-31'), endDate: new Date('2028-01-01') },
+      { type: 'SICK', startDate: new Date('2027-01-01'), endDate: new Date('2027-01-01') },
+    ]);
+    const caller = teamRouter.createCaller(
+      context({
+        leaveBalance: {
+          findMany: vi.fn().mockResolvedValue([{ type: 'VACATION', entitledDays: 20 }]),
+        },
+        leaveRequest: { findMany },
+      })
+    );
+    const { types } = await caller.getLeaveBalances({ year: 2027 });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: reviewer.id,
+          status: 'APPROVED',
+          startDate: { lte: new Date('2027-12-31T23:59:59.999Z') },
+          endDate: { gte: new Date('2027-01-01T00:00:00.000Z') },
+        },
+      })
+    );
+    expect(types.find((t) => t.type === 'VACATION')).toMatchObject({ usedDays: 6, remaining: 14 });
+    expect(types.find((t) => t.type === 'SICK')).toMatchObject({ usedDays: 1 });
   });
 
   it('uses a pending compare-and-swap for leave and emits no effect when it loses', async () => {

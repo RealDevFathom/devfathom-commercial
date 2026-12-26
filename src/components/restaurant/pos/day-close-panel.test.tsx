@@ -15,6 +15,8 @@ describe('DayClosePanel', () => {
     const calls: Array<{ path: string; options?: TerminalRequestOptions }> = [];
     const request: TerminalRequest = async <T,>(path: string, options?: TerminalRequestOptions) => {
       calls.push({ path, options });
+      if (path.endsWith('/correct') && calls.filter((call) => call.path === path).length === 1)
+        throw new Error('Request timed out.');
       if (path.endsWith('/current')) return { businessDate: '2026-08-19' } as T;
       if (path.includes('/preview')) {
         return {
@@ -60,12 +62,26 @@ describe('DayClosePanel', () => {
     fireEvent.change(within(dialog).getByLabelText('Correction reason'), {
       target: { value: 'Count verified' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Manager PIN'), {
+    fireEvent.change(within(dialog).getByLabelText('Manager PIN or authenticator code'), {
       target: { value: '5678' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record correction' }));
 
-    await waitFor(() => expect(calls.some(({ path }) => path.endsWith('/correct'))).toBe(true));
+    await within(dialog).findByText('Request timed out.');
+    const code = within(dialog).getByLabelText('Manager PIN or authenticator code');
+    expect(code).toHaveValue('');
+    fireEvent.change(code, { target: { value: '012345' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record correction' }));
+    await waitFor(() =>
+      expect(calls.filter(({ path }) => path.endsWith('/correct'))).toHaveLength(2)
+    );
+    const [first, retry] = calls.filter(({ path }) => path.endsWith('/correct'));
+    expect(first.options?.intent).toContain('manager-1');
+    expect(first.options?.intent).not.toContain('5678');
+    expect(retry.options?.intent).toBe(first.options?.intent);
+    expect(retry.options?.body).toMatchObject({
+      approving: { staffProfileId: 'manager-1', type: 'PIN', secret: '012345' },
+    });
     expect(calls.find(({ path }) => path.endsWith('/correct'))?.options?.body).toEqual({
       businessDate: '2026-08-19',
       supersedesCloseId: 'close-1',
@@ -155,7 +171,9 @@ describe('DayClosePanel', () => {
       ).toBeVisible();
       const action = existingCloseId ? 'Record correction' : 'Close business day';
       expect(within(dialog).queryByRole('button', { name: action })).not.toBeInTheDocument();
-      expect(within(dialog).queryByLabelText('Manager PIN')).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByLabelText('Manager PIN or authenticator code')
+      ).not.toBeInTheDocument();
 
       unresolvedOrderCount = 0;
       fireEvent.click(within(dialog).getByRole('button', { name: 'Check readiness' }));

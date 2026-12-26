@@ -1,8 +1,26 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { FinanceContent } from './finance-content';
 
 vi.mock('./operational-finance', () => ({ OperationalFinance: () => null }));
+
+const queries = vi.hoisted(() => ({
+  pnl: vi.fn(),
+  chart: vi.fn(),
+  retry: vi.fn(),
+  failed: false,
+  cached: true,
+  free: false,
+  outstanding: 0,
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  queries.failed = false;
+  queries.cached = true;
+  queries.free = false;
+  queries.outstanding = 0;
+});
 
 const saveTransaction = vi.hoisted(() => vi.fn<(onSuccess: () => void) => void>());
 
@@ -28,7 +46,13 @@ vi.mock('@/lib/trpc', () => {
   return {
     trpc: {
       useUtils: () => ({
+        dashboard: {
+          getStats: { invalidate: vi.fn() },
+          getRevenueChart: { invalidate: queries.chart },
+        },
         finance: {
+          getPnlReport: { invalidate: queries.pnl },
+          getBudgetVsActuals: { invalidate: vi.fn() },
           getTransactions: { invalidate: vi.fn() },
           getFinancialSummary: { invalidate: vi.fn() },
         },
@@ -36,19 +60,34 @@ vi.mock('@/lib/trpc', () => {
       clients: { getAll: empty },
       projects: { getAll: empty },
       finance: {
-        getFinancialSummary: { useQuery: () => ({}) },
+        getFinancialSummary: {
+          useQuery: () => ({
+            data: {
+              monthlyIncome: [],
+              monthlyExpense: [],
+              monthlyProfit: [],
+              totalOutstanding: [],
+              outstandingCount: queries.outstanding,
+              unsupported: [],
+            },
+          }),
+        },
         getTransactions: {
           useQuery: () => ({
-            data: [
-              { ...expense, id: 'manual', description: 'Synthetic hosting' },
-              {
-                ...expense,
-                id: 'linked',
-                type: 'INCOME',
-                description: 'Synthetic payment revenue',
-                paymentId: 'payment',
-              },
-            ],
+            isError: queries.failed,
+            refetch: queries.retry,
+            data: !queries.cached
+              ? undefined
+              : [
+                  { ...expense, id: 'manual', description: 'Synthetic hosting' },
+                  {
+                    ...expense,
+                    id: 'linked',
+                    type: 'INCOME',
+                    description: 'Synthetic payment revenue',
+                    paymentId: 'payment',
+                  },
+                ],
           }),
         },
         getInvoices: {
@@ -59,11 +98,13 @@ vi.mock('@/lib/trpc', () => {
                 invoiceNumber: 'SYNTH-001',
                 status: 'SENT',
                 currency: 'USD',
-                total: 100,
-                amountPaid: 20,
-                balance: 80,
+                total: queries.free ? 0 : 100,
+                amountPaid: queries.free ? 0 : 20,
+                balance: queries.free ? 0 : 80,
                 client: { name: 'Synthetic client' },
-                payments: [{ id: 'payment', amount: 20, currency: 'USD', paidAt: date }],
+                payments: queries.free
+                  ? []
+                  : [{ id: 'payment', amount: 20, currency: 'USD', paidAt: date }],
               },
             ],
           }),
@@ -95,6 +136,38 @@ function openButton(name: string | RegExp) {
 function openTab(name: string) {
   fireEvent.click(screen.getByRole('tab', { name }));
 }
+
+it.each([
+  [0, '0 invoices'],
+  [1, '1 invoice'],
+  [2, '2 invoices'],
+] as const)('displays the correct label for %i outstanding invoices', (count, label) => {
+  queries.outstanding = count;
+  render(<FinanceContent />);
+  expect(screen.getByText(label)).toBeVisible();
+});
+
+it.each([false, true])('shows failed transactions and disables export (cached=%s)', (cached) => {
+  queries.failed = true;
+  queries.cached = cached;
+  render(<FinanceContent />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/load transactions/);
+  expect(screen.queryByText('No transactions found')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+  expect(Boolean(screen.queryByText('Synthetic hosting'))).toBe(cached);
+  openButton('Retry');
+  expect(queries.retry).toHaveBeenCalledOnce();
+});
+
+it('does not offer payments on a fully discounted sent invoice', () => {
+  queries.free = true;
+  render(<FinanceContent />);
+  openTab('Invoices');
+  openButton(/SYNTH-001/);
+  expect(screen.getByText('No payment due')).toBeVisible();
+  expect(screen.queryByText('Paid in full')).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText('0.00')).not.toBeInTheDocument();
+});
 
 it('names the manual transaction delete action without exposing it on invoice revenue', () => {
   render(<FinanceContent />);
@@ -174,6 +247,8 @@ it('does not steal focus when a pending transaction save succeeds', () => {
   act(() => saveTransaction.mock.calls[0]![0]());
   expect(screen.queryByText('New Transaction')).not.toBeInTheDocument();
   expect(otherControl).toHaveFocus();
+  expect(queries.pnl).toHaveBeenCalledOnce();
+  expect(queries.chart).toHaveBeenCalledOnce();
 });
 
 it('associates labels with the new recurring expense controls', () => {

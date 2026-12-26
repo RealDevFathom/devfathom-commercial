@@ -5,6 +5,8 @@ import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { router, type TRPCContext } from '../trpc';
 import { financeRouter } from './finance';
+import { clientsRouter } from './clients';
+import { clientInvoiceTotals } from '@/lib/finance/client-invoice-totals';
 
 vi.mock('../activity', () => ({ logActivity: vi.fn() }));
 vi.mock('../audit', () => ({
@@ -20,7 +22,7 @@ vi.mock('@/lib/email', () => ({
   sendEmail,
 }));
 
-const app = router({ finance: financeRouter });
+const app = router({ finance: financeRouter, clients: clientsRouter });
 const url = process.env.TEST_DATABASE_URL;
 describe.runIf(url && url === process.env.DATABASE_URL)(
   'Finance without Clients or Projects',
@@ -47,7 +49,7 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
             },
           });
         }
-        const caller = (enabledModules = ['finance'], role = 'ADMIN') =>
+        const workspace = (enabledModules: string[], role = 'ADMIN') =>
           app.createCaller({
             db,
             session: {
@@ -59,7 +61,8 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
             support: null,
             requestMeta: { ip: null, userAgent: null },
             audit: { detail: {} },
-          } as unknown as TRPCContext).finance;
+          } as unknown as TRPCContext);
+        const caller = (modules = ['finance'], role = 'ADMIN') => workspace(modules, role).finance;
         const api = caller();
         const draft = {
           billingName: 'Registrar',
@@ -98,7 +101,8 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
         expect(sendEmail).toHaveBeenCalledWith(
           expect.objectContaining({ to: { name: 'Registrar', email: 'recipient@example.test' } })
         );
-        const partial = { invoiceId: invoice.id, amount: 45, idempotencyKey: randomUUID() };
+        const paidAt = new Date();
+        const partial = { invoiceId: invoice.id, amount: 45, paidAt, idempotencyKey: randomUUID() };
         await api.addPayment(partial);
         await api.addPayment(partial);
         const detail = await api.getInvoiceById({ id: invoice.id });
@@ -112,10 +116,21 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
         expect((await api.getFinancialSummary()).totalOutstanding).toEqual([
           { currency: 'PKR', amount: 55 },
         ]);
-        await api.addPayment({ invoiceId: invoice.id, amount: 55, idempotencyKey: randomUUID() });
+        await api.addPayment({
+          invoiceId: invoice.id,
+          amount: 55,
+          paidAt,
+          idempotencyKey: randomUUID(),
+        });
         const invoices = await api.getInvoices();
         expect(invoices[0]).toMatchObject({ status: 'PAID', balance: 0, standalone: true });
-        expect(await api.getTransactions({})).toHaveLength(2);
+        // Two payments at the same instant must stay in a stable order across export pages.
+        const ledger = await api.getTransactions({});
+        expect(ledger).toHaveLength(2);
+        expect(ledger[0].id > ledger[1].id).toBe(true);
+        const [first] = await api.getTransactions({ limit: 1, type: 'INCOME' });
+        const [second] = await api.getTransactions({ limit: 1, type: 'INCOME', cursor: first.id });
+        expect([first.id, second.id]).toEqual(ledger.map((row) => row.id));
         expect((await api.getFinancialSummary()).monthlyIncome).toEqual([
           { currency: 'PKR', amount: 100 },
         ]);
@@ -130,7 +145,7 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
             { clientId: client.id, ...primary, isPrimary: true },
           ],
         });
-        const connected = caller(['finance', 'clients']);
+        const { finance: connected, clients } = workspace(['finance', 'clients']);
         const linked = await connected.createInvoice({
           ...draft,
           billingName: undefined,
@@ -157,6 +172,37 @@ describe.runIf(url && url === process.env.DATABASE_URL)(
             billingEmail: 'other@example.test',
           })
         ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        const receipt = await connected.addPayment({
+          invoiceId: linked.id,
+          amount: 45,
+          idempotencyKey: randomUUID(),
+        });
+        const summary = async () => {
+          const detail = await clients.getById({ id: client.id });
+          const [entry] = await clients.getAll();
+          const totals = clientInvoiceTotals(detail!.invoices);
+          expect(entry.totalRevenue).toEqual(totals.revenue);
+          return totals;
+        };
+        expect(await summary()).toEqual({
+          revenue: [{ currency: 'PKR', amount: 45 }],
+          outstanding: [{ currency: 'PKR', amount: 55 }],
+        });
+        const settlement = await connected.addPayment({
+          invoiceId: linked.id,
+          amount: 55,
+          idempotencyKey: randomUUID(),
+        });
+        expect(await summary()).toEqual({
+          revenue: [{ currency: 'PKR', amount: 100 }],
+          outstanding: [],
+        });
+        await connected.deletePayment({ id: settlement.payment.id });
+        await connected.deletePayment({ id: receipt.payment.id });
+        expect(await summary()).toEqual({
+          revenue: [],
+          outstanding: [{ currency: 'PKR', amount: 100 }],
+        });
         await db.invoice.delete({ where: { id: linked.id } });
         await db.client.delete({ where: { id: client.id } });
         await db.invoice.delete({ where: { id: invoice.id } });

@@ -123,10 +123,8 @@ export function candidateChain(settings: RoutingSettings, env: Env = process.env
 }
 
 /**
- * The chain for one call's workload: a workload pinned to providers (the weekly owner
- * summary: Anthropic only) ignores the order and fallback settings, and a workload
- * without failover tries only its first provider. A forced provider overrides both:
- * it is the only candidate for every workload. Disabled is always empty.
+ * A workload can narrow the configured providers and specify its own order.
+ * The platform fallback switch, exclusive force modes and Disabled still apply.
  */
 export function workloadChain(
   settings: RoutingSettings,
@@ -136,8 +134,10 @@ export function workloadChain(
   if (settings.mode === 'Disabled') return [];
   const forced = FORCED_PROVIDER[settings.mode];
   if (forced) return [forced];
-  const chain = workload.providers ? [...workload.providers] : candidateChain(settings, env);
-  return workload.failover ? chain : chain.slice(0, 1);
+  const chain = workload.providers
+    ? workload.providers.filter((provider) => settings.providerOrder.includes(provider))
+    : candidateChain(settings, env);
+  return workload.failover && settings.fallbackEnabled ? chain : chain.slice(0, 1);
 }
 
 /** Calendar-month bounds for Pakistan Standard Time (UTC+05:00; no DST). */
@@ -1483,7 +1483,7 @@ function reservationsOver(deps: RouterDependencies): RouterDependencies {
       const spentUsd =
         (await deps.spend(request.provider, request.from, request.to)) +
         pendingUsd(request.provider);
-      const price = listPriceFor(request.provider, request.model);
+      const price = listPriceFor(request.provider, request.model, request.estimatedInputTokens);
       const estimateUsd = computeAIUsageCost(
         request.estimatedInputTokens,
         request.estimatedOutputTokens,

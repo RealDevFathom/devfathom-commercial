@@ -2,6 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { NotesContent } from './notes-content';
 
+const noteList = vi.hoisted(() =>
+  vi.fn(() => ({ data: [] as unknown[], isError: false, refetch: vi.fn() }))
+);
 const { setShares, updatedAt } = vi.hoisted(() => ({ setShares: vi.fn(), updatedAt: new Date() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
@@ -22,7 +25,7 @@ vi.mock('@/lib/trpc', () => {
     linksTo: [],
     editable: true,
   };
-  const list = { useQuery: () => ({ data: [] }) };
+  const list = { useQuery: noteList };
   const action = { useMutation: () => ({}) };
   return {
     trpc: {
@@ -55,4 +58,13 @@ it('lets the author explicitly share a Team note with a branch member without ch
     publishPrivate: false,
     shares: [{ userId: 'branch', permission: 'VIEW' }],
   });
+});
+
+it('does not suggest an empty workspace when the notes list fails', () => {
+  const refetch = vi.fn();
+  noteList.mockReturnValueOnce({ data: [], isError: true, refetch });
+  render(<NotesContent />);
+  expect(screen.queryByText('No notes yet')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(refetch).toHaveBeenCalledOnce();
 });

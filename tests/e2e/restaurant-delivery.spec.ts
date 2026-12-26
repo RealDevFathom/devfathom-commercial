@@ -132,7 +132,10 @@ async function unlockPos(page: Page) {
 }
 
 async function openVisibleDelivery(page: Page) {
-  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DELIVERY');
+  // This register has no dine-in menu. It must open directly on Delivery.
+  await expect(
+    await selectFieldNative(page.getByRole('combobox', { name: 'Channel', exact: true }))
+  ).toHaveValue('DELIVERY');
   await page.getByLabel('Customer name').fill(fixture.customer.name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: new RegExp(fixture.customer.name) }).click();

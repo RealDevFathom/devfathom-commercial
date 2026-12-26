@@ -46,12 +46,19 @@ export type AddMenuItemInput = {
 
 type MenuGridProps = {
   menu: EffectiveMenu | null;
+  orderNumber?: number;
   pending: boolean;
   onAdd: (input: AddMenuItemInput) => void;
   cacheState?: 'live' | 'cached' | 'stale';
 };
 
-export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGridProps) {
+export function MenuGrid({
+  menu,
+  orderNumber,
+  pending,
+  onAdd,
+  cacheState = 'live',
+}: MenuGridProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const quantityInput = useRef<HTMLInputElement>(null);
   const [quantity, setQuantity] = useState('1');
@@ -177,18 +184,25 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
         ) : null
       }
       compact
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto"
     >
       {!menu ? (
-        <p className="text-sm text-text-muted">Unlock terminal to load current published menu.</p>
+        <p className="text-sm text-text-muted">
+          {pending
+            ? 'Loading menu…'
+            : orderNumber != null
+              ? 'Menu unavailable. Reopen the ticket to retry.'
+              : 'Menu unavailable. Choose another channel or ask a manager to publish a menu.'}
+        </p>
       ) : menu.sections.length === 0 ? (
         <p className="text-sm text-text-muted">Published menu has no sections.</p>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex min-h-96 flex-1 flex-col gap-2">
           <div className="shrink-0 space-y-1">
             <Label htmlFor="pos-menu-search">Menu search</Label>
             <Input
               id="pos-menu-search"
+              data-counter-scan
               autoFocus
               autoComplete="off"
               value={filter}
@@ -202,7 +216,7 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
               F2 search · Enter add · F9 pay
             </p>
           </div>
-          <div className="min-h-24 flex-1 space-y-2 overflow-y-auto">
+          <div className="min-h-20 flex-1 space-y-2 overflow-y-auto">
             {sections.length === 0 ? (
               <p className="text-sm text-text-muted">No dishes match “{filter.trim()}”.</p>
             ) : (
@@ -253,11 +267,15 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
             )}
           </div>
 
-          <form onSubmit={submit} className="shrink-0 space-y-2 border-t border-border-subtle pt-2">
+          <form
+            id="pos-item-entry"
+            onSubmit={submit}
+            className="min-h-32 space-y-2 overflow-y-auto border-t border-border-subtle pt-2"
+          >
             <p className="text-sm font-semibold text-text-strong">
               {selected ? (selected.displayName ?? selected.product.name) : 'Select an item'}
             </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
               <div className="col-span-2 space-y-1">
                 <Label htmlFor="pos-quantity">Quantity</Label>
                 <div className="flex items-center gap-1">
@@ -376,16 +394,21 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
                 {modifierError}
               </p>
             ) : null}
-            <Button
-              type="submit"
-              disabled={
-                !selected?.available || selected.price === null || pending || !menu.channelOpen
-              }
-              className="h-11 w-full shadow-none hover:translate-y-0 active:translate-y-0"
-            >
-              {pending ? 'Adding item…' : 'Add to order'}
-            </Button>
           </form>
+          <Button
+            type="submit"
+            form="pos-item-entry"
+            disabled={
+              !selected?.available || selected.price === null || pending || !menu.channelOpen
+            }
+            className="h-11 w-full shrink-0 shadow-none hover:translate-y-0 active:translate-y-0"
+          >
+            {pending
+              ? 'Adding item…'
+              : orderNumber != null
+                ? `Add to order #${orderNumber}`
+                : 'Add to order'}
+          </Button>
         </div>
       )}
     </SectionCard>

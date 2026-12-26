@@ -1034,7 +1034,7 @@ export const meetingsRouter = router({
         where: { meetingId: input.meetingId },
         include: { user: { select: { id: true, name: true, avatar: true } } },
       });
-      const heldOccurrences = new Set(logs.map((l) => l.occurrenceStart.getTime())).size || 1;
+      const heldOccurrences = new Set(logs.map((l) => l.occurrenceStart.getTime())).size;
       const byUser = new Map<
         string,
         {

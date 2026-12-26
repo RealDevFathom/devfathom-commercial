@@ -94,6 +94,12 @@ describe('DemoRestaurantEntryClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Enter restaurant demo' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid access code.');
+    const code = screen.getByLabelText('Access code');
+    expect(code).toHaveFocus();
+    expect(code).toHaveAccessibleDescription('Invalid access code.');
+    fireEvent.change(code, { target: { value: 'corrected' } });
+    expect(code).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
       code: '',
       seat: 1,

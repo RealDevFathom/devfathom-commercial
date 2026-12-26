@@ -40,6 +40,8 @@ export default async function ApprovalAuthenticatorSetupPage() {
   // The owner may instead switch approvals to permanent PINs (checked again on the server).
   const isOwner = Boolean(account && hasAllCapabilityAccess(account));
 
+  const workspace = approvalWorkspaceForVertical(actor.organization.vertical);
+
   return (
     <main
       id="main-content"
@@ -66,8 +68,9 @@ export default async function ApprovalAuthenticatorSetupPage() {
         app is set up.
       </p>
       <p className="mt-2 text-sm text-text-body">
-        No smartphone? Ask your owner, who can switch the{' '}
-        {approvalWorkspaceForVertical(actor.organization.vertical)} to PINs.
+        {isOwner
+          ? `No smartphone? You can switch the ${workspace} to permanent PINs below.`
+          : `No smartphone? Ask your owner, who can switch the ${workspace} to PINs.`}
       </p>
       <ApprovalAuthenticatorSetupForm
         passwordless={Boolean(account && !account.password)}

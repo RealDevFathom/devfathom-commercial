@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   findUnique: vi.fn(),
   findUniqueOrThrow: vi.fn(),
   updateMany: vi.fn(),
+  executeRaw: vi.fn(),
   logActivity: vi.fn(),
 }));
 
@@ -27,6 +28,7 @@ import { financeRouter } from './finance';
 function caller() {
   return financeRouter.createCaller({
     db: {
+      $executeRaw: mocks.executeRaw,
       invoice: {
         findUnique: mocks.findUnique,
         findUniqueOrThrow: mocks.findUniqueOrThrow,
@@ -50,6 +52,7 @@ describe('finance.updateInvoiceStatus', () => {
     vi.clearAllMocks();
     mocks.can.mockResolvedValue(true);
     mocks.updateMany.mockResolvedValue({ count: 1 });
+    mocks.executeRaw.mockResolvedValue(1);
     mocks.findUniqueOrThrow.mockResolvedValue({
       id: 'invoice-1',
       invoiceNumber: 'INV-1',
@@ -69,27 +72,29 @@ describe('finance.updateInvoiceStatus', () => {
     expect(mocks.logActivity).not.toHaveBeenCalled();
   });
 
-  it.each(['OVERDUE', 'CANCELLED'] as const)(
-    'preserves sentAt when changing SENT to %s using a status compare-and-set',
-    async (status) => {
-      mocks.findUnique.mockResolvedValue({ status: 'SENT' });
-
-      await caller().updateInvoiceStatus({ id: 'invoice-1', status });
-
-      expect(mocks.updateMany).toHaveBeenCalledWith({
-        where: { id: 'invoice-1', status: 'SENT' },
-        data: { status },
-      });
-    }
-  );
-
-  it('preserves sentAt when bulk marking past-due invoices overdue', async () => {
-    await caller().markOverdueInvoices();
-
+  it('preserves sentAt on cancellation using a status compare-and-set', async () => {
+    mocks.findUnique.mockResolvedValue({ status: 'SENT' });
+    await caller().updateInvoiceStatus({ id: 'invoice-1', status: 'CANCELLED' });
     expect(mocks.updateMany).toHaveBeenCalledWith({
-      where: { status: 'SENT', dueDate: { lt: expect.any(Date) } },
-      data: { status: 'OVERDUE' },
+      where: { id: 'invoice-1', status: 'SENT' },
+      data: { status: 'CANCELLED' },
     });
+  });
+
+  it('checks the remaining balance for manual and scheduled flags without changing sentAt', async () => {
+    mocks.findUnique.mockResolvedValue({ status: 'SENT' });
+    await caller().updateInvoiceStatus({ id: 'invoice-1', status: 'OVERDUE' });
+    await expect(caller().markOverdueInvoices()).resolves.toEqual({ count: 1 });
+    const [[manual], [bulk]] = mocks.executeRaw.mock.calls;
+    for (const write of [manual, bulk]) {
+      expect(write.sql).toContain("WHERE i.status = 'SENT'");
+      expect(write.sql).toContain('i.total > COALESCE');
+      expect(write.sql).toContain('SUM(p.amount)');
+      expect(write.sql).not.toContain('sentAt');
+    }
+    expect(manual.values).toEqual(['invoice-1']);
+    expect(bulk.sql).toContain('i."dueDate" <');
+    expect(bulk.values).toEqual([expect.any(Date)]);
   });
 
   it('reports a conflict and emits no activity if another caller wins', async () => {

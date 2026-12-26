@@ -1,3 +1,5 @@
+import { formatDateRange, leaveDayCount } from '@/lib/team/leave-dates';
+import { workspaceToday } from '@/lib/timezone';
 import { z } from 'zod';
 import { hasModule } from '@/lib/entitlements';
 import { hash, compare } from 'bcryptjs';
@@ -181,15 +183,6 @@ function withAdminRosterLock<T>(
 
 // IMP-HR-01: the leave types we track balances for (mirrors the LeaveType enum).
 const LEAVE_TYPES = ['VACATION', 'SICK', 'REMOTE'] as const;
-
-// IMP-HR-01: inclusive whole-day span of a leave request (Jun 3 → Jun 5 = 3 days).
-// Normalize to local midnight so partial-day timestamps don't skew the count.
-function leaveDayCount(start: Date, end: Date): number {
-  const MS_PER_DAY = 24 * 60 * 60 * 1000;
-  const s = new Date(start.getFullYear(), start.getMonth(), start.getDate()).getTime();
-  const e = new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime();
-  return Math.max(1, Math.floor((e - s) / MS_PER_DAY) + 1);
-}
 
 /**
  * The tasks a viewer may see: assigned to them, or on a project they belong to.
@@ -618,8 +611,7 @@ export const teamRouter = router({
     .mutation(async ({ ctx, input }) => {
       // HR-02: reject past-dated starts and overlapping requests, which corrupt
       // the "out today" / team-stats math.
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const today = new Date(workspaceToday(ctx.organization?.timezone));
       if (input.startDate < today) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -705,8 +697,7 @@ export const teamRouter = router({
           message: 'End date must be on or after the start date.',
         });
       }
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const today = new Date(workspaceToday(ctx.organization?.timezone));
       if (start < today) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Leave cannot start in the past.' });
       }
@@ -788,14 +779,7 @@ export const teamRouter = router({
 
       // Let the requester know the decision.
       const displayStatus = input.status === 'REJECTED' ? 'DECLINED' : 'APPROVED';
-      const range = `${leave.startDate.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      })} – ${leave.endDate.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      })}`;
+      const range = formatDateRange(leave);
       notify(ctx.db, [leave.userId], {
         type: 'leave_status',
         title: `Time off ${displayStatus.toLowerCase()}`,
@@ -854,12 +838,14 @@ export const teamRouter = router({
     )
     .query(async ({ ctx, input }) => {
       const isPrivileged = ['ADMIN', 'HR'].includes(ctx.session.user.role);
-      const year = input?.year ?? new Date().getFullYear();
+      const year =
+        input?.year ?? new Date(workspaceToday(ctx.organization?.timezone)).getUTCFullYear();
       // Normal employees can only ever see their own balances.
       const userId = isPrivileged && input?.userId ? input.userId : ctx.session.user.id;
 
-      const yearStart = new Date(year, 0, 1);
-      const yearEnd = new Date(year, 11, 31, 23, 59, 59, 999);
+      // A request spanning New Year contributes only the portion within this balance year.
+      const yearStart = new Date(Date.UTC(year, 0, 1));
+      const yearEnd = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
 
       const [balances, approved] = await Promise.all([
         ctx.db.leaveBalance.findMany({ where: { userId, year } }),
@@ -867,7 +853,8 @@ export const teamRouter = router({
           where: {
             userId,
             status: 'APPROVED',
-            startDate: { gte: yearStart, lte: yearEnd },
+            startDate: { lte: yearEnd },
+            endDate: { gte: yearStart },
           },
           select: { type: true, startDate: true, endDate: true },
         }),
@@ -877,7 +864,12 @@ export const teamRouter = router({
       for (const b of balances) entitledByType[b.type] = b.entitledDays;
       const usedByType: Record<string, number> = {};
       for (const r of approved) {
-        usedByType[r.type] = (usedByType[r.type] ?? 0) + leaveDayCount(r.startDate, r.endDate);
+        usedByType[r.type] =
+          (usedByType[r.type] ?? 0) +
+          leaveDayCount(
+            r.startDate < yearStart ? yearStart : r.startDate,
+            r.endDate > yearEnd ? yearEnd : r.endDate
+          );
       }
 
       const types = LEAVE_TYPES.map((type) => {
@@ -1609,7 +1601,8 @@ export const teamRouter = router({
   getHrOverview: hrProcedure.query(async ({ ctx }) => {
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    // Compare stored UTC dates with the workspace's calendar day, not server-local midnight.
+    const leaveToday = Date.parse(workspaceToday(ctx.organization?.timezone, now));
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const thirtyDaysAhead = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
@@ -1617,8 +1610,8 @@ export const teamRouter = router({
       ctx.db.leaveRequest.findMany({
         where: {
           status: 'APPROVED',
-          startDate: { lte: todayEnd },
-          endDate: { gte: todayStart },
+          startDate: { lte: new Date(leaveToday + 86_400_000 - 1) },
+          endDate: { gte: new Date(leaveToday) },
         },
         include: { user: { select: { id: true, name: true, avatar: true, title: true } } },
         orderBy: { endDate: 'asc' },

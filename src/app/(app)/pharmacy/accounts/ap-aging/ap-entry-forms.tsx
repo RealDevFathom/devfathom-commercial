@@ -14,6 +14,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { SupplierPaymentNotice } from '@/components/pharmacy/supplier-payment-notice';
 import {
   approveCreditSetOffFromForm,
   payApInvoiceFromForm,
@@ -299,7 +300,17 @@ export function PayApInvoiceForm({
         The server refuses a payment above what the invoice still owed at the time paid, before the
         invoice date, or in a closed period.
       </p>
-      <Button type="submit" className="min-h-11" disabled={pending}>
+      <SupplierPaymentNotice
+        id="ap-pay-approval"
+        selfApproval={maySelfApproveSupplierPayment}
+        source="invoice"
+      />
+      <Button
+        type="submit"
+        className="min-h-11"
+        disabled={pending}
+        aria-describedby="ap-pay-approval"
+      >
         {pending ? 'Recording…' : 'Record payment'}
       </Button>
       <Status id="ap-pay-status" state={state} />

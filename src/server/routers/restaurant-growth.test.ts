@@ -77,6 +77,8 @@ describe('composed Restaurant growth entry points', () => {
   it('creates fresh context for server actions and reaches the scoped service', async () => {
     await expect(listGrowth({ branchId: 'branch-a' })).resolves.toEqual({
       status: 'AVAILABLE',
+      locale: 'en',
+      timeZone: undefined,
       items: [],
       truncated: false,
     });
@@ -107,6 +109,37 @@ describe('composed Restaurant growth entry points', () => {
     ).resolves.toEqual({ status: 'DENIED' });
     expect(query).not.toHaveBeenCalled();
   });
+  it.each(['2026-09-30', '2026-11-15'])(
+    'returns a correctable response for an invalid period ending %s',
+    async (to) => {
+      await expect(
+        generateGrowth({
+          branchId: 'branch-a',
+          from: '2026-10-01',
+          to,
+          requestId: '11111111-1111-4111-8111-111111111111',
+        })
+      ).resolves.toEqual({ error: 'INVALID' });
+      expect(query).not.toHaveBeenCalled();
+    }
+  );
+  it('reports conflicting requests separately from unknown write failures', async () => {
+    const input = {
+      branchId: 'branch-a',
+      from: '2026-10-01',
+      to: '2026-10-02',
+      requestId: '11111111-1111-4111-8111-111111111111',
+    };
+    query.mockImplementation(async (sql: string) =>
+      sql.includes('SELECT snapshot,status')
+        ? [{ snapshot: { fingerprint: 'other' }, status: 'UNAVAILABLE' }]
+        : []
+    );
+    await expect(generateGrowth(input)).resolves.toEqual({ error: 'CONFLICT' });
+    query.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(generateGrowth(input)).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
+
   it('rejects generation before evidence reads when configuration permission is absent', async () => {
     mocks.can.mockImplementation(async (_subject, action) => action !== 'restaurant:configure');
     await expect(
@@ -116,7 +149,7 @@ describe('composed Restaurant growth entry points', () => {
         to: '2026-10-02',
         requestId: '11111111-1111-4111-8111-111111111111',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).resolves.toEqual({ error: 'DENIED' });
     expect(query).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { csvCell } from '@/lib/csv';
+import { purchasePaymentStatus } from './presentation';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   officeRoleAllowed,
@@ -322,7 +323,7 @@ async function grantReconciliation(ctx: UniversityContext, input: Record<string,
       WHERE organization_id=${ctx.organizationId} AND grant_id=${grantId} ORDER BY created_at,id`;
   let available = BigInt(grant.budget);
   const lines = [
-    'Award,Request,Category,State,Supplier,Amount paisa,Goods receipt,Invoice,Settlement,Available paisa',
+    'Award,Request,Category,Goods status,Payment status,Supplier,Amount paisa,Goods receipt,Invoice,Settlement,Available paisa',
   ];
   for (const r of rows) {
     if (['APPROVED', 'RECEIVED'].includes(r.status)) available -= BigInt(r.amount);
@@ -332,6 +333,7 @@ async function grantReconciliation(ctx: UniversityContext, input: Record<string,
         r.reference,
         r.category,
         r.status,
+        purchasePaymentStatus(r.status, r.invoice, r.settlement),
         r.supplier,
         r.amount,
         r.receipt,
@@ -344,7 +346,7 @@ async function grantReconciliation(ctx: UniversityContext, input: Record<string,
     );
   }
   lines.push(
-    [grant.code, '', '', 'TOTAL', '', grant.budget, '', '', '', available.toString()]
+    [grant.code, '', '', 'TOTAL', '', '', grant.budget, '', '', '', available.toString()]
       .map(csvCell)
       .join(',')
   );

@@ -145,9 +145,9 @@ describe('QA pack 04: set-up page words', () => {
     try {
       render(await ApprovalAuthenticatorSetupPage());
       expect(
-        screen.getByText('No smartphone? Ask your owner, who can switch the restaurant to PINs.')
+        screen.getByText('No smartphone? You can switch the restaurant to permanent PINs below.')
       ).toBeTruthy();
-      expect(screen.queryByText(/switch the pharmacy to PINs/)).toBeNull();
+      expect(screen.queryByText(/Ask your owner|switch the pharmacy/)).toBeNull();
       expect(screen.getByText(/Your account opens once the app is set up/)).toBeTruthy();
       expect(screen.getByRole('form', { name: 'Start set-up' }).dataset.owner).toBe('true');
     } finally {

@@ -1,12 +1,16 @@
 'use client';
 import { growthTime } from '@/lib/ai/growth-display';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { browserUuid } from '@/lib/browser-uuid';
 import { SectionCard } from '@/components/ui/section-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  validGrowthPeriod,
+  type GrowthGenerationResult,
+} from '@/lib/restaurant/growth-review-contract';
 import type { GrowthList } from '@/lib/restaurant/growth-generation';
 export function GrowthEntries({
   branchId,
@@ -15,7 +19,7 @@ export function GrowthEntries({
 }: {
   branchId: string;
   entries: GrowthList | null;
-  onGenerate: (input: unknown) => Promise<{ insightId: string; status: string }>;
+  onGenerate: (input: unknown) => Promise<GrowthGenerationResult>;
 }) {
   const urdu = entries?.status === 'AVAILABLE' && entries.locale === 'ur';
   const statuses: Record<string, string> = urdu
@@ -33,7 +37,22 @@ export function GrowthEntries({
       };
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const through = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState<'INVALID' | 'DENIED' | 'CONFLICT' | 'UNKNOWN' | null>(null);
+  const messages = {
+    INVALID: urdu
+      ? 'آخری دن پہلے دن سے پہلے نہیں ہو سکتا۔ زیادہ سے زیادہ 45 دن منتخب کریں۔'
+      : 'Choose an end date on or after the start date, up to 45 days in total.',
+    DENIED: urdu
+      ? 'آپ کو اس برانچ کے لیے تجویز بنانے کی اجازت نہیں ہے۔'
+      : 'You do not have permission to generate an insight for this branch.',
+    CONFLICT: urdu
+      ? 'یہ درخواست پہلے ہی استعمال ہو چکی ہے۔ محفوظ تجاویز دوبارہ دیکھیں۔'
+      : 'This request was already used. Check the saved insights before trying again.',
+    UNKNOWN: urdu
+      ? 'نتیجہ نامعلوم ہے۔ نئی درخواست سے پہلے اسی درخواست کا نتیجہ دوبارہ دیکھیں۔'
+      : 'The result is unknown. Reconcile this same request before generating another.',
+  };
   const [pending, setPending] = useState<{
     branchId: string;
     from: string;
@@ -88,6 +107,7 @@ export function GrowthEntries({
             className="mt-4 space-y-4"
             onSubmit={async (event) => {
               event.preventDefault();
+              if (busy) return;
               const fields = new FormData(event.currentTarget);
               const input = pending ?? {
                 branchId,
@@ -95,17 +115,26 @@ export function GrowthEntries({
                 to: String(fields.get('to')),
                 requestId: browserUuid(),
               };
+              if (!validGrowthPeriod(input)) {
+                setError('INVALID');
+                through.current?.focus();
+                return;
+              }
               setPending(input);
               setBusy(true);
-              setError(false);
+              setError(null);
               try {
                 const result = await onGenerate(input);
                 setPending(null);
+                if ('error' in result) {
+                  setError(result.error);
+                  return;
+                }
                 router.push(
                   `/restaurant/growth?${new URLSearchParams({ branch: branchId, insight: result.insightId })}`
                 );
               } catch {
-                setError(true);
+                setError('UNKNOWN');
               } finally {
                 setBusy(false);
               }
@@ -128,6 +157,7 @@ export function GrowthEntries({
                   className="min-h-11"
                   name="from"
                   type="date"
+                  onChange={() => setError(null)}
                   required
                   disabled={busy || !!pending}
                 />
@@ -137,7 +167,11 @@ export function GrowthEntries({
                 <Input
                   className="min-h-11"
                   name="to"
+                  ref={through}
                   type="date"
+                  aria-invalid={error === 'INVALID'}
+                  aria-describedby={error === 'INVALID' ? 'growth-error' : undefined}
+                  onChange={() => setError(null)}
                   required
                   disabled={busy || !!pending}
                 />
@@ -157,10 +191,8 @@ export function GrowthEntries({
                     : 'Generate insight'}
             </Button>
             {error && (
-              <p role="alert">
-                {urdu
-                  ? 'نتیجہ نامعلوم ہے۔ نئی درخواست سے پہلے اسی درخواست کا نتیجہ دوبارہ دیکھیں۔'
-                  : 'The result is unknown. Reconcile this same request before generating another.'}
+              <p id="growth-error" role="alert" className="text-sm text-destructive">
+                {messages[error]}
               </p>
             )}
           </form>

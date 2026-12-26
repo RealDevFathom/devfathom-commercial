@@ -205,11 +205,28 @@ beforeEach(() => {
       updatedAt: '2026-08-20T21:00:00.000Z',
     },
   ];
+  mocks.branches.error = null;
   mocks.detail.error = null;
   mocks.labour.error = null;
 });
 
 describe('RestaurantManagementOverview', () => {
+  it('keeps stale figures and unusable management actions out of a restricted dashboard', () => {
+    mocks.branches.error = { data: { code: 'FORBIDDEN' } };
+    render(<RestaurantManagementOverview insightsEnabled />);
+    expect(screen.getByText(/Branch analytics require management access/)).toBeVisible();
+    expect(screen.queryByText('100.00')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry|Edit dashboard/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('offers a retry after a transient branch failure', () => {
+    mocks.branches.error = new Error('Network unavailable');
+    render(<RestaurantManagementOverview insightsEnabled />);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mocks.branches.refetch).toHaveBeenCalledOnce();
+  });
+
   it('renders closed-day KPIs, trend, latest item mix, labour, and responsive spans', async () => {
     render(<RestaurantManagementOverview insightsEnabled />);
 

@@ -1,5 +1,5 @@
 'use client';
-import { useActionState, useState } from 'react';
+import { useActionState, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectField } from '@/components/ui/select-field';
@@ -90,6 +90,118 @@ export function AssessmentForm({ section, assessments }: RegisterProps) {
   );
 }
 
+// The section picker and roster links live outside the register form, and a
+// Next.js link or a same-document Back will not trigger beforeunload.
+function useRegisterGuard(
+  dirty: boolean,
+  pending: boolean,
+  setEdits: (edits: Record<string, string>) => void
+) {
+  useEffect(() => {
+    if (!dirty) return;
+    const current = new URL(location.href);
+    const state = history.state;
+    const navigation = (
+      window as Window & { navigation?: EventTarget & { currentEntry?: { index: number } } }
+    ).navigation;
+    const index = navigation?.currentEntry?.index;
+    let leaving = false;
+    let restoring = false;
+    function confirmLeave() {
+      if (leaving) return true;
+      if (pending || !window.confirm('Discard unsaved register edits? Cancel to stay and save.'))
+        return false;
+      leaving = true;
+      setEdits({});
+      return true;
+    }
+    function samePage(url: URL) {
+      return (
+        url.origin === current.origin &&
+        url.pathname === current.pathname &&
+        url.search === current.search
+      );
+    }
+    function guardNavigation(event: Event) {
+      const target = event.target;
+      if (!(target instanceof Element) || event.defaultPrevented) return;
+      if (event instanceof MouseEvent) {
+        const link = target.closest('a[href]');
+        if (
+          !(link instanceof HTMLAnchorElement) ||
+          (link.target && link.target !== '_self') ||
+          link.hasAttribute('download') ||
+          event.button ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey ||
+          samePage(new URL(link.href))
+        )
+          return;
+      } else if (!(target instanceof HTMLFormElement) || target.getAttribute('method') !== 'get') {
+        return;
+      }
+      if (!confirmLeave()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (target instanceof HTMLFormElement && target.querySelector('select')) target.reset();
+      }
+    }
+    function guardHistory(event: Event) {
+      // Prefer cancelling the traversal before the URL or router state changes.
+      // Some browsers only expose popstate, or make the traversal non-cancelable.
+      const { navigationType, destination } = event as Event & {
+        navigationType: string;
+        destination: { sameDocument: boolean; url: string };
+      };
+      if (
+        event.cancelable &&
+        navigationType === 'traverse' &&
+        destination.sameDocument &&
+        !samePage(new URL(destination.url)) &&
+        !confirmLeave()
+      )
+        event.preventDefault();
+    }
+    function guardTraversal(event: PopStateEvent) {
+      // The router never left this register. Replaying the compensating
+      // traversal in Next would remount the sheet and erase the retained edits.
+      if (restoring && samePage(new URL(location.href))) {
+        restoring = false;
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (samePage(new URL(location.href)) || confirmLeave()) return;
+      // Back/Forward already changed the URL. Restore the previous entry before
+      // the router replaces this sheet. Older browsers don't expose its index.
+      event.stopImmediatePropagation();
+      const destination = navigation?.currentEntry?.index;
+      if (index != null && destination != null && destination !== index) {
+        restoring = true;
+        history.go(index - destination);
+      } else history.pushState(state, '', current);
+    }
+    function guardUnload(event: BeforeUnloadEvent) {
+      if (leaving) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    document.addEventListener('click', guardNavigation, true);
+    document.addEventListener('submit', guardNavigation, true);
+    navigation?.addEventListener('navigate', guardHistory);
+    window.addEventListener('popstate', guardTraversal, true);
+    window.addEventListener('beforeunload', guardUnload);
+    return () => {
+      document.removeEventListener('click', guardNavigation, true);
+      document.removeEventListener('submit', guardNavigation, true);
+      navigation?.removeEventListener('navigate', guardHistory);
+      window.removeEventListener('popstate', guardTraversal, true);
+      window.removeEventListener('beforeunload', guardUnload);
+    };
+  }, [dirty, pending, setEdits]);
+}
+
 export function Sheet({
   section,
   rows,
@@ -97,7 +209,7 @@ export function Sheet({
   assessments,
   meeting,
 }: RegisterProps & Pick<TeachingClass, 'rows' | 'meeting'> & { attendance: boolean }) {
-  const [assessmentId, choose] = useState('');
+  const [assessmentId, choose] = useState(assessments[0]?.id ?? '');
   const assessment = assessments.find((a) => a.id === assessmentId) ?? assessments[0];
   const [edits, setEdits] = useState<Record<string, string>>({});
   const prior = (r: Row) =>
@@ -105,8 +217,10 @@ export function Sheet({
       ? (r.attendance ?? '')
       : String(r.breakdown?.find((b) => b.assessment === assessment?.label)?.score ?? '');
   const entries = rows
-    .filter((r) => edits[r.id] && edits[r.id] !== prior(r))
+    .filter((r) => edits[r.id] !== undefined && edits[r.id] !== prior(r))
     .map((r) => ({ id: r.id, previous: prior(r), value: edits[r.id] }));
+  const dirty = entries.length > 0;
+  const clearedScore = !attendance && entries.some((entry) => entry.value === '');
   const target = attendance
     ? { kind: 'attendance', classDate: meeting?.day, startMinute: String(meeting?.start) }
     : { kind: 'scores', assessmentId: assessment?.id };
@@ -115,6 +229,7 @@ export function Sheet({
     if (result.ok) setEdits({});
     return result.ok ? { ...result, message: 'Register saved.' } : result;
   }, initial);
+  useRegisterGuard(dirty, pending, setEdits);
   if (attendance ? !meeting : !assessment) return null;
   return (
     <>
@@ -125,7 +240,7 @@ export function Sheet({
             id="assessment-picker"
             className="min-h-11 w-full"
             wrapLabels
-            disabled={pending || entries.length > 0}
+            disabled={pending || dirty}
             value={assessment.id}
             onChange={(e) => {
               choose(e.target.value);
@@ -185,6 +300,8 @@ export function Sheet({
                       }
                       className="min-h-11"
                       aria-label={'Points for ' + label}
+                      aria-invalid={value === '' && prior(r) !== ''}
+                      aria-describedby={value === '' && prior(r) !== '' ? 'blank-score' : undefined}
                       value={value}
                       onChange={(e) => setEdits({ ...edits, [r.id]: e.target.value })}
                     />
@@ -195,23 +312,31 @@ export function Sheet({
             );
           })}
         </ul>
+        {clearedScore && (
+          <p id="blank-score" role="alert" className="text-destructive">
+            A saved score cannot be blank. Enter a number, including zero, or discard edits.
+          </p>
+        )}
         {!section.closed && (
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="touch" disabled={pending || !entries.length}>
+            <Button type="submit" size="touch" disabled={pending || !dirty || clearedScore}>
               {pending ? 'Saving…' : attendance ? 'Save attendance' : 'Save scores'}
             </Button>
-            {Object.keys(edits).length > 0 && (
+            {dirty && (
               <Button
                 type="button"
                 variant="outline"
                 size="touch"
                 disabled={pending}
-                onClick={() => setEdits({})}
+                onClick={() => {
+                  if (window.confirm('Discard unsaved register edits?')) setEdits({});
+                }}
               >
                 Discard edits
               </Button>
             )}
-            <Feedback state={state} />
+            {dirty && !pending && <span role="status">Unsaved edits · {entries.length}</span>}
+            {dirty !== state.ok && <Feedback state={state} />}
           </div>
         )}
       </form>

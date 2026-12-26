@@ -254,10 +254,15 @@ export function DailyChart({
               'No sales yet today.'
             ) : noSales ? (
               'No sales recorded in this period.'
+            ) : avg === 0 && today && today.date === currentBucket ? (
+              <>
+                Sales {unit === 'day' ? 'today' : 'this ' + unit} total{' '}
+                <b>{money(today.salesMinor)}</b>. No earlier sales to compare.
+              </>
             ) : avg != null && best ? (
               <>
-                A typical {unit} brings in <b>{money(avg)}</b>. {labelFor(best.date)} was the best{' '}
-                {unit}.
+                A typical {unit} brings in <b>{money(Math.round(avg))}</b>. {labelFor(best.date)}{' '}
+                was the best {unit}.
               </>
             ) : (
               'The chart shows the selected trading period.'
@@ -329,15 +334,20 @@ export function DailyChart({
               />
             )}
             {days.map((p, i) => {
-              const isToday = unit === 'day' && p.date === (businessToday ?? today?.date),
-                label = labelFor(p.date),
-                fullLabel = labelFor(p.date);
+              const isToday = unit === 'day' && p.date === currentDate;
+              const label = labelFor(p.date);
+              const tick =
+                unit === 'day' && days.length > 7
+                  ? label[0] + ' ' + Number(p.date.slice(-2))
+                  : label;
+              const fullLabel = unit === 'day' ? label + ' ' + p.date.slice(0, 4) : label;
               const sparse = days.length > 7 && i % Math.ceil(days.length / 7) !== 0;
               return (
                 <button
                   type="button"
                   key={p.date}
                   aria-label={
+                    (tick === label ? '' : tick + ', ') +
                     fullLabel +
                     ': sales ' +
                     money(p.salesMinor) +
@@ -372,9 +382,7 @@ export function DailyChart({
                       (days.length > 14 && i % 5 !== 0 && !isToday ? styles.desktopHide : '')
                     }
                   >
-                    {unit !== 'day' || days.length <= 7
-                      ? label
-                      : label[0] + ' ' + Number(p.date.slice(-2))}
+                    {tick}
                   </small>
                 </button>
               );

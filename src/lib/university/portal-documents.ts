@@ -29,6 +29,25 @@ const uploadSchema = z.object({
   size: z.number().int().min(1).max(MAX_BYTES),
   hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+// Call under the same person lock used by uploads and admissions decisions.
+// Uploads resume by content, but a previously uploaded revision must never
+// silently become current or inherit approval on a later submission.
+async function checkForReplacement(ctx: UniversityContext, id: string) {
+  const [current] = await ctx.db.$queryRaw<{ filename: string }[]>`SELECT latest.filename
+    FROM university_documents candidate
+    JOIN university_documents latest ON (latest.organization_id, latest.person_id, latest.label) =
+      (candidate.organization_id, candidate.person_id, candidate.label)
+    WHERE candidate.organization_id=${ctx.organizationId} AND candidate.person_id=${ctx.userId}
+      AND candidate.id=${id} AND latest.complete
+      AND (latest.created_at, latest.id) > (candidate.created_at, candidate.id)
+    ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1`;
+  if (current)
+    throw new PortalError(409, 'A newer document is already on file.', {
+      field: 'file',
+      currentFilename: current.filename,
+    });
+}
+
 export async function beginDocument(ctx: UniversityContext, input: unknown) {
   const doc = uploadSchema.parse(input);
   const { db, organizationId: org, userId: person } = ctx;
@@ -36,7 +55,9 @@ export async function beginDocument(ctx: UniversityContext, input: unknown) {
   let [row] = await db.$queryRaw<
     DocumentRow[]
   >`SELECT * FROM university_documents WHERE organization_id=${org} AND person_id=${person} AND file_hash=${doc.hash} AND label=${doc.label}`;
-  if (!row) {
+  if (row) {
+    await checkForReplacement(ctx, row.id);
+  } else {
     const [count] = await db.$queryRaw<
       { n: number; dailyCount: number; dailyBytes: number }[]
     >`SELECT count(*)::int AS n,
@@ -107,6 +128,7 @@ export async function finishDocument(ctx: UniversityContext, id: string) {
   await ctx.db
     .$queryRaw`SELECT id FROM university_people WHERE organization_id=${ctx.organizationId} AND id=${ctx.userId} FOR UPDATE`;
   const doc = await ownedDocument(ctx, id);
+  await checkForReplacement(ctx, id);
   if (doc.complete) return;
   const bytes = await fileBytes(ctx, doc.id);
   if (

@@ -7,7 +7,7 @@ DevFathom sends AI calls (Ask Fathom, growth insights, owner reports, and other 
 through one **routed chain** of three providers, in this order:
 
 1. **Anthropic API**: `claude-sonnet-5-5` for everything by default.
-2. **OpenAI API**: `gpt-6.1-sol` through the Responses API, with `store: false`.
+2. **OpenAI API**: `gpt-6.2-sol` through the Responses API, with `store: false`.
 3. **Amazon Bedrock**: the global cross-Region profiles `global.anthropic.claude-sonnet-5-5`
    and `global.anthropic.claude-haiku-5-5`, called from `ap-southeast-1`, with personal data
    masked before the request is sent.
@@ -128,7 +128,7 @@ Each feature has a tier (`src/lib/ai/tiers.ts`):
 | Provider  | `cheap`                                                                 | `standard`                           | `deep`                                                                   |
 | --------- | ----------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------ |
 | Anthropic | `claude-haiku-5-5` (only with `AF_HAIKU_LOOKUPS=true`)                  | `claude-sonnet-5-5`                  | `claude-opus-5-5` (weekly owner summary and opted-in deep strategy only) |
-| OpenAI    | `gpt-6-luna` (only with `AF_HAIKU_LOOKUPS=true`)                        | `gpt-6.1-sol`                        | `gpt-6.1-sol`                                                            |
+| OpenAI    | `gpt-6-luna` (only with `AF_HAIKU_LOOKUPS=true`)                        | `gpt-6.2-sol`                        | `gpt-6.2-sol`                                                            |
 | Bedrock   | `global.anthropic.claude-haiku-5-5` (only with `AF_HAIKU_LOOKUPS=true`) | `global.anthropic.claude-sonnet-5-5` | `global.anthropic.claude-sonnet-5-5`                                     |
 
 - **The default model.** `claude-sonnet-5-5` answers everything unless a rule below applies.
@@ -136,13 +136,16 @@ Each feature has a tier (`src/lib/ai/tiers.ts`):
   `cheap` tier resolves to the provider's `standard` model. The flag stays off until the small
   model passes the 125-question evaluation. With the flag on, an empty or cut-off answer from
   the small model is sent again to the default model.
-- **Opus.** `claude-opus-5-5` always writes the weekly owner summary. It runs deep strategy
+- **Opus.** `claude-opus-5-5` is the first choice for weekly summaries. It runs deep strategy
   only for a pharmacy that has opted in (`organizations."aiDeepStrategyEnabled"`, default
   `false`). Any other `deep` request resolves to the `standard` model.
 - **Weekly owner summary.**
-  - The routing policy is in code. Feature id `weekly-owner-summary` runs on Anthropic only
-    and never fails over (it still honours the SuperAdmin `Disabled` switch).
-  - The retry schedule is in code: +15 minutes, +1 hour and +6 hours
+  - In Auto mode, `weekly-owner-summary` uses the deep tier without an opt-in. It tries
+    Anthropic first and OpenAI second (default `gpt-6.2-sol`). Only providers included in
+    the configured order are eligible. Bedrock requires an explicit `ForceBedrock` setting
+    for this workload. The fallback switch, forced modes, Disabled and spending caps apply.
+  - When Claude is out of credits, the router tries OpenAI immediately. If the whole
+    attempt fails, the retry schedule is +15 minutes, +1 hour and +6 hours
     (`WEEKLY_SUMMARY_RETRY_DELAYS_MS` and `nextWeeklySummaryAttemptAt` in
     `src/lib/ai/workload.ts`).
   - **The weekly summary itself is not built yet.** No job generates or schedules it today.
@@ -207,9 +210,11 @@ defaults. `AI_PROVIDER=disabled` is the one switch that SuperAdmin settings cann
 
 ## Failover and limits
 
-The router tries the providers in order. It fails over **only on availability errors**:
-connection failures, timeouts, 429, 5xx/529, and billing or authentication stops. It never
-fails over on a refusal, a 400, or a consent or permission denial inside the app.
+The router tries the providers in order. It fails over **only on availability errors**
+such as connection failures, timeouts, 429, 5xx/529 and billing or authentication stops.
+It surfaces refusals, ordinary invalid requests and in-app consent or permission denials.
+Anthropic can report exhausted credits as HTTP 400 or as a billing event at the start of
+a stream. Both skip the retry, even when the SDK wraps the first event as HTTP 500.
 
 | Error                                                                                                                                                                                                                                     | Retry once                           | Fail over | Circuit breaker     | Alert                                                                |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | --------- | ------------------- | -------------------------------------------------------------------- |
@@ -300,10 +305,16 @@ turn.` without running.
   | ------------------------------------- | ----------------- | ----------------- |
   | `claude-sonnet-5-5`                   | 2                 | 10                |
   | `claude-opus-5-5`                     | 4                 | 20                |
+  | `gpt-6.2-sol` (≤272,000 input tokens) | 2                 | 10                |
+  | `gpt-6.2-sol` (>272,000 input tokens) | 4                 | 15                |
   | `gpt-6.1-sol`                         | 2                 | 10                |
   | `claude-haiku-5-5`                    | 0.10              | 0.50              |
   | `gpt-6-luna`                          | 0.10              | 0.50              |
   | Bedrock `global.anthropic.*` profiles | first-party price | first-party price |
+
+  [OpenAI's long-context rates](https://developers.openai.com/api/docs/pricing) apply to
+  the entire GPT-6.2 Sol request above 272,000 input tokens. Reservations use the estimated
+  input count and settlement uses the actual count.
 
   The Bedrock global profiles cost the same as the first-party models, with no premium.
 
@@ -606,11 +617,16 @@ Run this on the develop (staging) environment after rollout. You need:
 3. **Model per tier.** Change one provider's `standard` model in the SuperAdmin settings. The
    next row shows the new model. Restore it.
 4. **Forced first-provider failure falls back.** Run `bun run ai:smoke` on the host (see
-   "Live check"). Its fallback check gives Anthropic a model id that does not exist **in the
-   script's own process**:
-   - The routed answer comes from `openai` with `gpt-6.1-sol`.
+   "Live check"). The script gives the first configured provider a missing model ID
+   **in the script's own process**. With default routing and a closed Anthropic circuit,
+   expect the following results.
+   - The routed answer comes from `openai` with `gpt-6.2-sol`.
    - The script's log shows `[ai-router] provider attempt failed` with
      `provider: 'anthropic'` and `next: 'next'`.
+
+   If Claude has already reported a billing error, the process skips it for 10 minutes.
+   In that case, check the earlier billing log and the model in the weekly summary result.
+   The routed checks can pass even when the direct Anthropic check fails.
 
    Do not set a non-existent model in the SuperAdmin settings on a live server. A 404 is a
    configuration fault, so it opens Anthropic's circuit breaker for 10 minutes in that server

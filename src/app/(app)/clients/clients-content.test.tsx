@@ -3,20 +3,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ClientsContent } from './clients-content';
 
-const { mutate } = vi.hoisted(() => ({ mutate: vi.fn() }));
+const { mutate, access, clientsQuery } = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  access: { role: 'ADMIN' },
+  clientsQuery: vi.fn(),
+}));
 
 vi.mock('@/components/entitlements-provider', () => ({
   useEntitlements: () => ({ enabledModules: ['projects', 'finance'] }),
 }));
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { user: { role: 'ADMIN' } } }),
+  useSession: () => ({ data: { user: { role: access.role } } }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ clients: { getAll: { invalidate: vi.fn() } } }),
     clients: {
-      getAll: { useQuery: () => ({ data: [], isLoading: false }) },
+      getAll: { useQuery: clientsQuery },
       create: { useMutation: () => ({ mutate, isPending: false }) },
     },
   },
@@ -36,7 +40,46 @@ function startClientDraft() {
 }
 
 describe('client creation', () => {
-  beforeEach(() => mutate.mockClear());
+  beforeEach(() => {
+    mutate.mockClear();
+    access.role = 'ADMIN';
+    clientsQuery.mockReturnValue({ data: [], isLoading: false });
+  });
+
+  it('does not offer client creation to employees', () => {
+    access.role = 'EMPLOYEE';
+    render(<ClientsContent />);
+    expect(screen.queryByRole('button', { name: 'Add Client' })).toBeNull();
+    expect(screen.queryByText(/Add your first client/)).toBeNull();
+  });
+
+  it('offers a retry instead of an empty list and keeps cached clients visible', () => {
+    const refetch = vi.fn();
+    clientsQuery.mockReturnValue({ isError: true, refetch });
+    const view = render(<ClientsContent />);
+    expect(screen.getByRole('alert')).toHaveTextContent('clients');
+    expect(screen.queryByText(/No clients|0 clients/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(refetch).toHaveBeenCalledOnce();
+
+    clientsQuery.mockReturnValue({
+      isError: true,
+      refetch,
+      data: [
+        {
+          id: 'client',
+          name: 'Example client',
+          status: 'ACTIVE',
+          contacts: [],
+          _count: { projects: 1, invoices: 0 },
+          totalRevenue: [],
+        },
+      ],
+    });
+    view.rerender(<ClientsContent />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText('Example client')).toBeInTheDocument();
+  });
 
   it.each(['', '   '])('preserves a contact email when the name is %j', (blankName) => {
     const { company, name, email, submit } = startClientDraft();

@@ -260,6 +260,18 @@ describe('Restaurant desktop navigation groups', () => {
     }
   );
 
+  it.each([
+    ['/restaurant/growth', 'Reports', '/restaurant/reports'],
+    ['/restaurant/settings/cameras/privacy', 'Settings', '/restaurant/integrations/cameras'],
+  ])('keeps the parent destination current on %s', (path, group, href) => {
+    usePathnameMock.mockReturnValue(path);
+    restaurantLinks('ADMIN', modules);
+    const trigger = screen.getByRole('button', { name: group });
+    expect(trigger).toHaveAttribute('data-active', 'true');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('link', { current: 'page' })).toHaveAttribute('href', href);
+  });
+
   it('marks the active group and destination and returns focus on Escape', () => {
     restaurantLinks('ADMIN', modules);
     const trigger = screen.getByRole('button', { name: 'Stock' });

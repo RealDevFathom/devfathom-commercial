@@ -63,13 +63,19 @@ describe('RefundPanel', () => {
       ),
       { target: { value: 'manager' } }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+      target: { value: '1234' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     expect(screen.getByRole('alert')).toHaveTextContent('remaining refundable balance');
     fireEvent.change(screen.getByLabelText('Refund amount'), { target: { value: '10.00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     expect(screen.getByRole('heading', { name: 'Confirm destructive refund' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Confirm refund' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByLabelText('Manager PIN or authenticator code')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('PIN or 6-digit authenticator code');
   });
 
   it('allows a tip-only refund when the principal is exhausted', async () => {
@@ -111,7 +117,9 @@ describe('RefundPanel', () => {
       ),
       { target: { value: 'manager' } }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+      target: { value: '1234' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     expect(screen.getByRole('heading', { name: 'Confirm destructive refund' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -151,7 +159,9 @@ describe('RefundPanel', () => {
       ),
       { target: { value: 'manager' } }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+      target: { value: '1234' },
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
 
@@ -166,7 +176,7 @@ describe('RefundPanel', () => {
     );
   });
 
-  it('submits one terminal refund and renders the durable server-authored tax receipt', async () => {
+  it('sends the linked manager’s code through the PIN credential and displays the tax receipt', async () => {
     const request = mockRequest(async (_path, options) =>
       options?.method === 'POST'
         ? {
@@ -201,7 +211,11 @@ describe('RefundPanel', () => {
       ),
       { target: { value: 'manager' } }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    const approval = screen.getByLabelText('Manager PIN or authenticator code');
+    expect(approval).toHaveAccessibleDescription(
+      /linked web login.*6-digit code.*authenticator app.*PIN.*no web login/
+    );
+    fireEvent.change(approval, { target: { value: '012345' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
     await screen.findByText(/Tax 1.25/);
@@ -209,12 +223,15 @@ describe('RefundPanel', () => {
       '/api/restaurant/checkout/refund',
       expect.objectContaining({ method: 'POST' })
     );
-    expect(screen.queryByDisplayValue('1234')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('012345')).not.toBeInTheDocument();
     const submission = vi
       .mocked(request)
       .mock.calls.find(([, options]) => options?.method === 'POST');
     expect(submission?.[1]?.intent).toContain('"approvingStaffProfileId":"manager"');
-    expect(submission?.[1]?.intent).not.toContain('1234');
+    expect(submission?.[1]?.body).toMatchObject({
+      approving: { staffProfileId: 'manager', type: 'PIN', secret: '012345' },
+    });
+    expect(submission?.[1]?.intent).not.toContain('012345');
   });
 
   it('uses the explicit server-side approval mode for a demo without exposing a PIN', async () => {
@@ -249,7 +266,7 @@ describe('RefundPanel', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
     await screen.findByRole('option', { hidden: true, name: /R-0042/ });
-    expect(screen.queryByLabelText('Manager PIN')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Manager PIN or authenticator code')).not.toBeInTheDocument();
     expect(screen.getByText(/approval is ready with the designated manager/i)).toBeVisible();
     expect(
       selectFieldControl(
@@ -369,7 +386,9 @@ describe('RefundPanel', () => {
       ),
       { target: { value: 'manager' } }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+      target: { value: '1234' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
     expect(await screen.findByText('receipt replayed')).toBeVisible();
@@ -413,7 +432,9 @@ it('submits the optional MANUAL machine reference with the refund and its retry 
     ),
     { target: { value: 'manager' } }
   );
-  fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+  fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+    target: { value: '1234' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
   await screen.findByText('refund recorded');

@@ -1,9 +1,11 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveEntitlementLimit } from '@/lib/entitlement-limits';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { readApplications } from './lookup';
 import { parsePkr } from './finance';
 import {
   checkMeeting,
@@ -204,9 +206,10 @@ async function assessApplicant(ctx: UniversityContext, input: Inputs) {
   if (!intake) invalid('Select an application awaiting a decision.');
   const merit = weightedMerit(school, entrance, intake.school_weight);
   return first(
-    await db.$queryRaw<
-      Outcome[]
-    >`UPDATE university_applications SET status='ASSESSED',decision_by=${ctx.userId},assessed_at=clock_timestamp(),school_percent=${school},entry_test_percent=${entrance},merit_score=${merit},qualification=${qualification},
+    await db.$queryRaw<Outcome[]>`UPDATE university_applications SET
+    submitted_qualification=CASE WHEN school_percent IS NULL AND assessed_at IS NULL THEN qualification ELSE submitted_qualification END,
+    submitted_equivalence_reference=CASE WHEN school_percent IS NULL AND assessed_at IS NULL THEN equivalence_reference ELSE submitted_equivalence_reference END,
+    status='ASSESSED',decision_by=${ctx.userId},assessed_at=clock_timestamp(),school_percent=${school},entry_test_percent=${entrance},merit_score=${merit},qualification=${qualification},
     equivalence_reference=COALESCE(${ref},equivalence_reference) WHERE organization_id=${org} AND id=${input.applicationId}
     AND status IN ('SUBMITTED','ASSESSED') RETURNING id,status`,
     'Select an application awaiting a decision.'
@@ -719,45 +722,130 @@ export async function withdrawStudent(
   if (current.status === 'ENROLLED') await refreshAcademicWaitlists(ctx, personId);
   return { id: row.id, status: row.status };
 }
-async function withdrawProgram(ctx: UniversityContext, input: Inputs) {
+
+export type ProgramWithdrawalPreview = {
+  learner: string;
+  program: string;
+  sections: string[];
+  services: string[];
+  token: string;
+};
+
+// Keep the review and the write on one set of predicates. Service allocations
+// only end on withdrawal from the learner's last active program.
+async function withdrawalImpact(ctx: UniversityContext, studentProgramId: string) {
   requireOffice(ctx, registrar);
   const { db, organizationId: org } = ctx;
-  const reason = textValue(input.reason, 'withdrawal reason', 1200);
-  await lockAcademicWrites(db, org);
   const program = first(
     await db.$queryRaw<
-      (Outcome & { person_id: string; intake_id: string })[]
-    >`SELECT id,status,person_id,intake_id FROM university_student_programs WHERE organization_id=${org} AND id=${input.studentProgramId}`,
-    'Student program unavailable.'
+      {
+        id: string;
+        person_id: string;
+        intake_id: string;
+        learner: string;
+        program: string;
+        last: boolean;
+      }[]
+    >`SELECT sp.id,sp.person_id,sp.intake_id,concat_ws(' · ',p.full_name,sp.roll_number) AS learner,
+        concat_ws(' · ',g.name,g.code,i.label) AS program,
+        NOT EXISTS (SELECT FROM university_student_programs other WHERE other.organization_id=sp.organization_id
+          AND other.person_id=sp.person_id AND other.id<>sp.id AND other.status='ACTIVE') AS last
+      FROM university_student_programs sp
+      JOIN university_people p ON (p.organization_id,p.id)=(sp.organization_id,sp.person_id)
+      JOIN university_intakes i ON (i.organization_id,i.id)=(sp.organization_id,sp.intake_id)
+      JOIN university_programs g ON (g.organization_id,g.id)=(i.organization_id,i.program_id)
+      WHERE sp.organization_id=${org} AND sp.id=${studentProgramId} AND sp.status='ACTIVE'
+      FOR UPDATE OF sp,p`,
+    'Select an active student program to review its withdrawal.'
   );
-  if (program.status === 'WITHDRAWN') return { id: program.id, status: program.status };
-  if (program.status !== 'ACTIVE') invalid('Only an active student program can be withdrawn.');
   const [draft] = await db.$queryRaw<
     { id: string }[]
   >`SELECT g.id FROM university_grades g JOIN university_enrollments e ON (e.organization_id,e.id)=(g.organization_id,g.enrollment_id)
     JOIN university_sections s ON (s.organization_id,s.id)=(e.organization_id,e.section_id)
     WHERE g.organization_id=${org} AND e.person_id=${program.person_id} AND s.intake_id=${program.intake_id} AND g.status<>'PUBLISHED' LIMIT 1`;
   if (draft) invalid('Resolve pending assessments before withdrawing the program.');
-  const result = first(
-    await db.$queryRaw<
-      Outcome[]
-    >`UPDATE university_student_programs SET status='WITHDRAWN',ended_at=now() WHERE organization_id=${org} AND id=${program.id} RETURNING id,status`,
-    'Program unavailable.'
-  );
   const sections = await db.$queryRaw<
-    { id: string }[]
-  >`SELECT s.id FROM university_sections s JOIN university_enrollments e ON e.organization_id=s.organization_id AND e.section_id=s.id
-    WHERE s.organization_id=${org} AND s.intake_id=${program.intake_id} AND e.person_id=${program.person_id} AND e.status IN ('ENROLLED','WAITLISTED')
-    AND NOT EXISTS(SELECT 1 FROM university_grades g WHERE g.organization_id=e.organization_id AND g.enrollment_id=e.id)`;
-  for (const section of sections) await withdrawStudent(ctx, program.person_id, section.id);
-  const { releaseUniversityServicesOnWithdrawal } = await import('./services');
-  if (
+    { id: string; revision: number; label: string }[]
+  >`SELECT s.id,e.revision,concat_ws(' · ',s.term,c.code,s.label,initcap(e.status)) AS label
+    FROM university_sections s
+    JOIN university_enrollments e ON (e.organization_id,e.section_id)=(s.organization_id,s.id)
+    JOIN university_courses c ON (c.organization_id,c.id)=(s.organization_id,s.course_id)
+    WHERE s.organization_id=${org} AND s.intake_id=${program.intake_id} AND e.person_id=${program.person_id}
+      AND e.status IN ('ENROLLED','WAITLISTED')
+      AND NOT EXISTS(SELECT FROM university_grades g WHERE g.organization_id=e.organization_id AND g.enrollment_id=e.id)
+    ORDER BY s.term,c.code,s.label,s.id`;
+  const release =
+    program.last &&
     hasModule(
       ctx.entitlements ?? (await resolveOrganizationEntitlements(org, db)),
       'university-services'
-    )
-  )
+    );
+  const services = release
+    ? await db.$queryRaw<{ id: string; label: string }[]>`
+      SELECT a.id,concat_ws(' · ',initcap(r.kind),r.code,r.label,a.starts_on,a.ends_on) AS label
+        FROM university_service_allocations a JOIN university_service_resources r
+          ON (r.organization_id,r.id)=(a.organization_id,a.resource_id)
+        WHERE a.organization_id=${org} AND a.person_id=${program.person_id} AND a.released_at IS NULL
+          AND a.ends_on >= (now() AT TIME ZONE 'Asia/Karachi')::date
+      UNION ALL
+      SELECT w.id,concat_ws(' · ','Hostel waitlist',r.code,r.label,w.starts_on,w.ends_on)
+        FROM university_housing_waitlist w JOIN university_service_resources r
+          ON (r.organization_id,r.id)=(w.organization_id,w.resource_id)
+        WHERE w.organization_id=${org} AND w.person_id=${program.person_id} AND w.status='WAITING'
+      UNION ALL
+      SELECT m.id,concat_ws(' · ','Meal plan',p.name,m.starts_on,m.ends_on)
+        FROM university_dining_memberships m JOIN university_dining_plans p
+          ON (p.organization_id,p.id)=(m.organization_id,m.plan_id)
+        WHERE m.organization_id=${org} AND m.person_id=${program.person_id} AND m.cancelled_at IS NULL
+          AND m.ends_on >= (now() AT TIME ZONE 'Asia/Karachi')::date
+      UNION ALL
+      SELECT barcode,concat_ws(' · ','Library reservation',title,reserved_until)
+        FROM university_library_items WHERE organization_id=${org} AND reserved_for=${program.person_id}
+      ORDER BY label,id`
+    : [];
+  // Bind the review to the actor, the exact registrations and the affected
+  // services. Internal IDs stay on the server, including for identical labels.
+  const token = createHash('sha256')
+    .update(JSON.stringify([org, ctx.userId, program, sections, release, services]))
+    .digest('hex');
+  return { program, sections, release, services, token };
+}
+
+export async function previewProgramWithdrawal(
+  ctx: UniversityContext,
+  studentProgramId: string
+): Promise<ProgramWithdrawalPreview> {
+  const { program, sections, services, token } = await withdrawalImpact(ctx, studentProgramId);
+  return {
+    learner: program.learner,
+    program: program.program,
+    sections: sections.map((s) => s.label),
+    services: services.map((s) => s.label),
+    token,
+  };
+}
+
+async function withdrawProgram(ctx: UniversityContext, input: Inputs) {
+  requireOffice(ctx, registrar);
+  if (input.confirmed !== 'yes' || !input.withdrawalToken)
+    invalid('Review the student and confirm the program withdrawal.');
+  const { db, organizationId: org } = ctx;
+  const reason = textValue(input.reason, 'withdrawal reason', 1200);
+  await lockAcademicWrites(db, org);
+  const { program, sections, release, token } = await withdrawalImpact(ctx, input.studentProgramId);
+  if (token !== input.withdrawalToken)
+    invalid('The withdrawal details changed. Review the student and confirm again.');
+  const result = first(
+    await db.$queryRaw<
+      Outcome[]
+    >`UPDATE university_student_programs SET status='WITHDRAWN',ended_at=now() WHERE organization_id=${org} AND id=${program.id} AND status='ACTIVE' RETURNING id,status`,
+    'Program unavailable.'
+  );
+  for (const section of sections) await withdrawStudent(ctx, program.person_id, section.id);
+  if (release) {
+    const { releaseUniversityServicesOnWithdrawal } = await import('./services');
     await releaseUniversityServicesOnWithdrawal(ctx, program.person_id);
+  }
   await emitUniversityEvent(ctx, 'student.program.withdrawn', program.id, {
     personId: program.person_id,
     studentProgramId: program.id,
@@ -1135,11 +1223,7 @@ async function readAdmissionsOffice(ctx: UniversityContext): Promise<RecordRow[]
   const courses = await db.$queryRaw<
     RecordRow[]
   >`SELECT 'Curriculum course' AS record,id,intake_id,code,name,credits,required FROM university_courses WHERE organization_id=${org} ORDER BY intake_id,code,id LIMIT 50`;
-  const applicants = await db.$queryRaw<
-    RecordRow[]
-  >`SELECT 'Application' AS record,a.id,a.person_id,p.full_name,a.intake_id,a.category_id,a.status,a.offered_list_id,a.offered_rank,a.merit_score::float8,a.qualification,a.equivalence_reference,a.decision_reason
-    FROM university_applications a JOIN university_people p ON (p.organization_id,p.id)=(a.organization_id,a.person_id) WHERE a.organization_id=${org}
-    ORDER BY a.submitted_at DESC,a.id LIMIT 50`;
+  const applicants = await readApplications(ctx);
   const lists = await db.$queryRaw<
     RecordRow[]
   >`SELECT 'Published merit list' AS record,id,intake_id,version,formula_version,school_weight,jsonb_array_length(candidates) AS candidate_count,published_at FROM university_merit_lists WHERE organization_id=${org} ORDER BY published_at DESC,id LIMIT 50`;
@@ -1463,6 +1547,8 @@ export const academicsOffice: UniversityOffice = {
       key: 'withdraw-program',
       institutionWide: true,
       label: 'Withdraw from program',
+      confirmation:
+        'I have reviewed this student, program, registrations and services. I confirm the withdrawal.',
       roles: registrar,
       fields: [studentProgram, field('reason', 'Withdrawal reason', 'textarea')],
       run: withdrawProgram,

@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { emitUniversityEvent } from './events';
-import { hasUniversityFinance, issueStudentCharge, parsePkr } from './finance';
+import {
+  hasUniversityFinance,
+  issueStudentCharge,
+  parsePkr,
+  serviceChargeReference,
+} from './finance';
 import {
   officeRoleAllowed,
   type UniversityContext,
@@ -99,6 +104,21 @@ async function leaveHousing(ctx: UniversityContext, personId: string, input: Inp
   if (!count) throw new Error('Choose your pending housing request.');
   return { status: 'CANCELLED' };
 }
+// Keep cancellations attached to the original printed reference for
+// memberships issued before public charge codes were introduced.
+async function diningCharge(ctx: UniversityContext, membershipId: string, personId: string) {
+  const current = serviceChargeReference('DINING', membershipId);
+  const legacy = 'DINING-' + membershipId;
+  const [charge] = await ctx.db.$queryRaw<{ reference: string }[]>`
+    SELECT reference FROM university_challans
+    WHERE organization_id=${ctx.organizationId} AND person_id=${personId}
+      AND reference IN (${current},${legacy})
+    ORDER BY (reference=${current}) DESC LIMIT 1`;
+  if (!charge)
+    throw new Error('The dining charge was not found. Ask the bursar to check the account.');
+  return charge.reference;
+}
+
 export async function endStudentCommunityServices(ctx: UniversityContext, personId: string) {
   const [active] = await ctx.db.$queryRaw<
     Id[]
@@ -117,7 +137,7 @@ export async function endStudentCommunityServices(ctx: UniversityContext, person
   for (const m of memberships)
     await emitUniversityEvent(ctx, 'dining.cancelled', m.id, {
       personId,
-      chargeReference: m.fee === '0' ? null : 'DINING-' + m.id,
+      chargeReference: m.fee === '0' ? null : await diningCharge(ctx, m.id, personId),
     });
 }
 
@@ -150,7 +170,7 @@ async function assignDining(ctx: UniversityContext, input: Input) {
   if (!row) throw new Error('Choose an existing plan with a current or future end date.');
   if (row.fee_paisa !== '0')
     await issueStudentCharge(ctx, {
-      reference: 'DINING-' + row.id,
+      reference: serviceChargeReference('DINING', row.id),
       personId: person,
       feeHead: 'OTHER',
       amountPaisa: Number(row.fee_paisa),
@@ -171,7 +191,7 @@ async function cancelDining(ctx: UniversityContext, input: Input) {
   if (!row) throw new Error('Choose an uncancelled dining membership.');
   await emitUniversityEvent(ctx, 'dining.cancelled', id, {
     personId: row.person_id,
-    chargeReference: row.paid ? 'DINING-' + id : null,
+    chargeReference: row.paid ? await diningCharge(ctx, id, row.person_id) : null,
     reason,
     remaining: row.remaining,
   });
@@ -460,13 +480,19 @@ async function communityRecords(ctx: UniversityContext): Promise<Rows> {
   if (officeRoleAllowed(ctx, serviceRoles)) {
     records.push(
       ...(await ctx.db
-        .$queryRaw<Rows>`SELECT 'Housing waitlist' AS record,w.id,r.label AS description,w.person_id AS related,w.status
+        .$queryRaw<Rows>`SELECT 'Housing waitlist' AS record,w.id,r.label AS description,w.person_id AS related,
+          NULL::text AS full_name,NULL::text AS roll_number,w.status
       FROM university_housing_waitlist w JOIN university_service_resources r ON r.organization_id=w.organization_id AND r.id=w.resource_id WHERE w.organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Dining plan',id,name,campus_id,meals::text||' meals' FROM university_dining_plans WHERE organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Dining membership',m.id,p.name,m.person_id,CASE WHEN m.cancelled_at IS NOT NULL THEN 'CANCELLED' ELSE m.remaining::text||' remaining' END FROM university_dining_memberships m JOIN university_dining_plans p
-        ON p.organization_id=m.organization_id AND p.id=m.plan_id WHERE m.organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Career opportunity',id,title,employer,closes_on::text FROM university_career_opportunities WHERE organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Career application',a.opportunity_id,o.title,a.person_id,'APPLIED' FROM university_career_applications a JOIN university_alumni_preferences p
+      UNION ALL SELECT 'Dining plan',id,name,campus_id,NULL,NULL,meals::text||' meals' FROM university_dining_plans WHERE organization_id=${ctx.organizationId}
+      UNION ALL SELECT 'Dining membership',m.id,p.name,m.person_id,student.full_name,
+        (SELECT string_agg(sp.roll_number, ', ' ORDER BY sp.roll_number) FROM university_student_programs sp
+          WHERE (sp.organization_id,sp.person_id)=(m.organization_id,m.person_id)),
+        CASE WHEN m.cancelled_at IS NOT NULL THEN 'CANCELLED' ELSE m.remaining::text||' remaining' END
+        FROM university_dining_memberships m JOIN university_dining_plans p ON p.organization_id=m.organization_id AND p.id=m.plan_id
+        JOIN university_people student ON (student.organization_id,student.id)=(m.organization_id,m.person_id)
+        WHERE m.organization_id=${ctx.organizationId}
+      UNION ALL SELECT 'Career opportunity',id,title,employer,NULL,NULL,closes_on::text FROM university_career_opportunities WHERE organization_id=${ctx.organizationId}
+      UNION ALL SELECT 'Career application',a.opportunity_id,o.title,a.person_id,NULL,NULL,'APPLIED' FROM university_career_applications a JOIN university_alumni_preferences p
         ON p.organization_id=a.organization_id AND p.person_id=a.person_id JOIN university_career_opportunities o ON o.organization_id=a.organization_id AND o.id=a.opportunity_id
         WHERE a.organization_id=${ctx.organizationId} AND p.opted_in ORDER BY record,description,id LIMIT 400`)
     );

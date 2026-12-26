@@ -8,7 +8,11 @@ Schedule a section against the approved curriculum and its instructor. Add all w
 
 Registration checks the active program, dates, credit limit, timetable, course duplication, holds, leave, prerequisites and examination clashes. A waitlisted place consumes no credits. When a seat opens, the first eligible learner in the queue takes it. A learner who becomes eligible after dropping a different course can also move off its waitlist. When a campus or unit officer clears a hold or publishes a prerequisite, an institution-wide registrar can repeat the registration to recheck the full timetable without losing the queue position. Recorded scores or a submitted grade prevent an ordinary drop.
 
+Before withdrawing a student from a program, review the student, program, sections, waitlists and services. Cancel to leave records unchanged. Confirm only after checking the effects. If the affected records change, repeat the review.
+
 ## Teach and examine
+
+Save a register page before switching pages, sections or assessments. If there are unsaved edits, stay on the page to keep them, or explicitly discard them to leave.
 
 Use **Teaching workspace** at `/university/academics/sections` to find a section. Choose a class meeting that has already started, record attendance and save the page before moving on. A blank entry remains unmarked. A late arrival counts as attended. Excused absences are excluded from the attendance calculation. If another staff member changes a record, reload and check the changes before saving again.
 

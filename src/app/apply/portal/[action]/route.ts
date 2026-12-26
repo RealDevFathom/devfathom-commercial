@@ -61,7 +61,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
     if (action === 'sign-in') return json(await sendPortalCode(request, body.email));
     if (action === 'verify') {
       const token = await verifyPortalCode(request, body);
-      if (!token) return json({ error: 'The code is incorrect or has expired.' }, 401);
+      if (!token)
+        return json({ error: 'The code is incorrect or has expired.', field: 'code' }, 401);
       const response = json({ ok: true });
       response.cookies.set(portalCookie, token, {
         httpOnly: true,
@@ -117,7 +118,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
           if (!person.full_name || !person.identity_kind || !draft.qualification)
             throw new PortalError(
               400,
-              'Complete your identity and qualification details before submitting.'
+              'Complete your identity and qualification details before submitting.',
+              { field: !draft.qualification ? 'qualification' : undefined }
             );
           const receipt = await submitApplication(
             ctx,
@@ -160,7 +162,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
     if (action === 'sign-out' || action === 'sign-out-all') response.cookies.delete(portalCookie);
     return response;
   } catch (error) {
-    if (error instanceof PortalError) return json({ error: error.message }, error.status);
+    if (error instanceof PortalError)
+      return json({ error: error.message, ...error.details }, error.status);
     if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError)
       return json({ error: 'Check the submitted values and try again.' }, 400);
     if (

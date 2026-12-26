@@ -39,6 +39,14 @@ export async function withJourneyDatabase(run: (db: pg.Client) => Promise<void>)
         [organizationId, roleId, PHARMACY_E2E.adminId, process.env.PHARMACY_E2E_ADMIN_EMAIL]
       );
       expect(owner.rowCount, 'run the existing synthetic pharmacy counter seed first').toBe(1);
+      // This journey checks that the selling branch requires bank transfer references.
+      // New branches allow optional references until an owner enables the policy.
+      const required = await db.query(
+        `UPDATE pharmacy_branches SET "requirePaymentDetails" = true, "updatedAt" = now()
+         WHERE "organizationId" = $1 AND id = $2`,
+        [organizationId, branchId]
+      );
+      expect(required.rowCount).toBe(1);
       await db.query(
         `INSERT INTO pharmacy_branches (id, "organizationId", code, name, "addressLine", city,
                                        "provinceCode", "createdAt", "updatedAt")

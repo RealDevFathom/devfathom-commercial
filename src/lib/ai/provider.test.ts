@@ -206,9 +206,9 @@ describe('shared provider gate with real factory boundary', () => {
     });
     expect(sdk.anthropic).toHaveBeenCalledWith({ apiKey: 'resolved-key' });
     expect(sdk.select).toHaveBeenLastCalledWith('claude-haiku-5-5');
-    createTieredModel({ provider: 'openai', modelId: 'gpt-6.1-sol', apiKey: 'resolved-key' });
+    createTieredModel({ provider: 'openai', modelId: 'gpt-6.2-sol', apiKey: 'resolved-key' });
     expect(sdk.openai).toHaveBeenCalledWith({ apiKey: 'resolved-key' });
-    expect(sdk.select).toHaveBeenLastCalledWith('gpt-6.1-sol');
+    expect(sdk.select).toHaveBeenLastCalledWith('gpt-6.2-sol');
     expect(() => createTieredModel({ provider: 'openai', modelId: 'm', apiKey: null })).toThrow(
       AIUnavailableError
     );

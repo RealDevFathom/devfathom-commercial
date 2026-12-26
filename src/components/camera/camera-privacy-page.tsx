@@ -58,7 +58,7 @@ export async function CameraPrivacyPage({
   }
   if (!view) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {header}
         <SectionCard title="Permission required">
           <p className="text-sm text-text-muted">
@@ -66,7 +66,7 @@ export async function CameraPrivacyPage({
             enabled.
           </p>
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
@@ -103,7 +103,7 @@ export async function CameraPrivacyPage({
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       {header}
       {notice && (
         <p
@@ -119,7 +119,7 @@ export async function CameraPrivacyPage({
         setRetentionAction={setRetentionAction}
         revokeGrantAction={revokeGrantAction}
       />
-    </main>
+    </div>
   );
 }
 

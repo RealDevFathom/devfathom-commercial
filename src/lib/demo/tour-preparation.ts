@@ -213,69 +213,49 @@ async function prepareFloorTable(document: Document, step: DemoTourStep, signal?
   return waitForTarget(document, step, signal);
 }
 
-function openOrderControls(card: HTMLElement) {
-  return controls(card).filter((control) => control.matches('button[aria-pressed]'));
-}
-
 async function prepareBill(document: Document, step: DemoTourStep, signal?: AbortSignal) {
   const existing = targetFor(document, step);
   if (existing) return existing;
 
-  const openOrders = await waitFor(
-    () => findHeadingCard(document, 'Open orders'),
-    'Open orders is unavailable. Restore the seeded POS workspace, then retry.',
+  // Use the POS list's actual status. Opening every ticket in turn races the
+  // detail request and can change the selected ticket underneath the presenter.
+  const pendingOrder = () => {
+    const card = findHeadingCard(document, 'Open orders');
+    if (!card) return null;
+    const orders = controls(card).filter((control) =>
+      control.matches('button[aria-pressed][data-order-status]')
+    );
+    if (!orders.length) return null;
+    const pending = orders.find((order) => order.dataset.orderStatus === 'PAYMENT_PENDING');
+    if (!pending) {
+      throw new TourPreparationError(
+        'No order is awaiting payment. Refresh Open orders after service, then retry this step.'
+      );
+    }
+    return pending;
+  };
+  const order = await waitFor(
+    pendingOrder,
+    'No open orders are available. Refresh Open orders, then retry this step.',
     signal
   );
-  const candidates = await waitFor(
-    () => {
-      const values = openOrderControls(openOrders);
-      return values.length ? values : null;
-    },
-    'No selectable seeded order is available. Reset this demo seat, then retry.',
-    signal
-  );
-  for (const candidate of candidates) {
-    const candidateName = accessibleName(candidate);
-    const ready = await waitFor(
-      () => (isEnabled(candidate) ? candidate : null),
-      '',
-      signal,
-      1_200
-    ).catch(() => null);
-    if (!ready) continue;
-    ready.click();
-    const selected = await waitFor(
-      () => {
-        const currentOpenOrders = findHeadingCard(document, 'Open orders');
-        return currentOpenOrders
-          ? openOrderControls(currentOpenOrders).find(
-              (control) =>
-                accessibleName(control) === candidateName &&
-                control.getAttribute('aria-pressed') === 'true' &&
-                isEnabled(control)
-            )
-          : null;
-      },
-      '',
-      signal,
-      1_200
-    ).catch(() => null);
-    if (!selected) continue;
-    const action = await waitFor(
-      () =>
-        findNamedControl(document, 'Collect payment') ?? findNamedControl(document, 'Close order'),
-      '',
-      signal,
-      1_200
-    ).catch(() => null);
-    if (!action || accessibleName(action) !== 'collect payment') continue;
-    action.click();
-    return waitForTarget(document, step, signal);
-  }
+  const name = accessibleName(order);
+  if (order.getAttribute('aria-pressed') !== 'true') order.click();
 
-  throw new TourPreparationError(
-    'No seeded open order exposed Collect payment. Reset this demo seat, then retry.'
+  const action = await waitFor(
+    () => {
+      // The order list can remount while loading. Only open checkout for
+      // the selected ticket, once its detail and menu are both ready.
+      const selected = pendingOrder();
+      if (selected?.getAttribute('aria-pressed') !== 'true' || accessibleName(selected) !== name)
+        return null;
+      return findNamedControl(document, 'Collect payment');
+    },
+    'Payment details are not ready. Check the selected order, then retry this step.',
+    signal
   );
+  action.click();
+  return waitForTarget(document, step, signal);
 }
 
 async function prepareDailyClose(document: Document, step: DemoTourStep, signal?: AbortSignal) {

@@ -54,6 +54,29 @@ it('persists a pending review lead before returning success, without creating au
   expect(saved.source).toBe('workspace-request:restaurant');
   expect(JSON.parse(saved.notes).approval).toBe('pending');
 });
+it('accepts an agency for review without storing premises data or provisioning an account', async () => {
+  const response = await POST(
+    request({ vertical: 'agency', companyName: 'Acorn Studio', address: '', status: 'ACTIVE' })
+  );
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ id: 'persisted-id', status: 'pending' });
+  const saved = mocks.create.mock.calls[0][0].data;
+  expect(saved).toMatchObject({ status: 'NEW', source: 'workspace-request:agency' });
+  expect(JSON.parse(saved.notes).details).toEqual({
+    vertical: 'agency',
+    companyName: 'Acorn Studio',
+    ownerName: 'Owner',
+    email: 'owner@example.test',
+    phone: '03001234567',
+    authorized: 'on',
+  });
+});
+
+it('rejects an agency request without the owner’s confirmation', async () => {
+  expect((await POST(request({ vertical: 'agency', authorized: '' }))).status).toBe(400);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
 it('returns an actionable failure when persistence fails', async () => {
   mocks.create.mockRejectedValue(new Error('private'));
   const result = await POST(request());

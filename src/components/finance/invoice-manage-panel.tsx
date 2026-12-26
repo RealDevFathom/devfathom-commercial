@@ -22,7 +22,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { format } from 'date-fns';
+import { workspaceToday } from '@/lib/timezone';
 import { moneyLabel } from '@/lib/finance/currency';
 
 type LineItem = { description: string; quantity: number; rate: number; amount: number };
@@ -54,12 +54,15 @@ type ManageInvoice = {
  * void invoice is omitted. Self-contained, mounted in the Finance → Invoices tab.
  */
 export function InvoiceManagePanel() {
-  const { data: invoices, isLoading } = trpc.finance.getInvoices.useQuery();
+  const { data: invoices, isLoading, isError } = trpc.finance.getInvoices.useQuery();
 
   const editable = useMemo(
     () => (invoices ?? []).filter((inv) => inv.status === 'DRAFT' || inv.status === 'SENT'),
     [invoices]
   );
+
+  // The shared invoices query's Retry action is in InvoicesTab.
+  if (isError && !invoices?.length) return null;
 
   return (
     <Card className="border-border/60">
@@ -110,6 +113,10 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
   const invalidate = useCallback(() => {
     utils.finance.getInvoices.invalidate();
     utils.finance.getFinancialSummary.invalidate();
+    utils.finance.getInvoiceById.invalidate();
+    utils.dashboard.getStats.invalidate();
+    utils.clients.getById.invalidate();
+    utils.clients.getAll.invalidate();
   }, [utils]);
 
   // Email send + feedback.
@@ -124,11 +131,11 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
 
   return (
     <div className={cn('bg-card transition-colors', expanded && 'bg-secondary/20')}>
-      <div className="flex items-center gap-3 px-6 py-3.5">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-6">
         <button
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 flex-1 basis-full items-center gap-3 text-left sm:basis-0"
         >
           <ChevronDown
             className={cn(
@@ -137,7 +144,9 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
             )}
           />
           <div className="min-w-0 flex-1">
-            <p className="font-mono text-sm font-semibold text-foreground">{inv.invoiceNumber}</p>
+            <p className="font-mono text-sm font-semibold text-foreground wrap-anywhere">
+              {inv.invoiceNumber}
+            </p>
             <p className="truncate text-xs text-muted-foreground">
               {invoiceRecipientName(inv)}
               {inv.project ? ` · ${inv.project.name}` : ''}
@@ -160,6 +169,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
             href={`/finance/invoices/${inv.id}/print`}
             target="_blank"
             rel="noopener noreferrer"
+            aria-label={`Open print / PDF view for ${inv.invoiceNumber}`}
             title="Open print / PDF view"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
@@ -167,6 +177,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
           </a>
           {inv.client || inv.standalone ? (
             <button
+              aria-label={`Email invoice ${inv.invoiceNumber}`}
               onClick={() => sendEmail.mutate({ id: inv.id })}
               disabled={sendEmail.isPending || (inv.standalone && !inv.billingEmail)}
               title={
@@ -227,7 +238,8 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
   const [items, setItems] = useState(initialItems);
   const [tax, setTax] = useState(String(Number(inv.tax) || 0));
   const [discount, setDiscount] = useState(String(Number(inv.discount) || 0));
-  const [dueDate, setDueDate] = useState(format(new Date(inv.dueDate), 'yyyy-MM-dd'));
+  const initialDueDate = workspaceToday('UTC', new Date(inv.dueDate));
+  const [dueDate, setDueDate] = useState(initialDueDate);
   const [notes, setNotes] = useState(inv.notes ?? '');
   const [billing, setBilling] = useState({
     billingName: inv.billingName ?? '',
@@ -282,8 +294,8 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
       })),
       tax: taxNum,
       discount: discountNum,
-      dueDate: new Date(dueDate),
-      notes: notes.trim() || undefined,
+      dueDate: dueDate === initialDueDate ? new Date(inv.dueDate) : new Date(dueDate),
+      notes: notes.trim(),
     });
   };
 
@@ -299,6 +311,7 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
               <input
                 value={item.description}
                 onChange={(e) => updateItem(i, 'description', e.target.value)}
+                aria-label={`Description for line ${i + 1}`}
                 placeholder="Description"
                 className="col-span-12 sm:col-span-5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
               />
@@ -308,6 +321,7 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
                 step="1"
                 value={item.quantity}
                 onChange={(e) => updateItem(i, 'quantity', parseFloat(e.target.value) || 0)}
+                aria-label={`Qty for line ${i + 1}`}
                 placeholder="Qty"
                 className="col-span-3 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-center text-sm text-foreground focus:border-primary focus:outline-none"
               />
@@ -317,6 +331,7 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
                 min="0"
                 value={item.rate || ''}
                 onChange={(e) => updateItem(i, 'rate', parseFloat(e.target.value) || 0)}
+                aria-label={`Rate for line ${i + 1}`}
                 placeholder="Rate"
                 className="col-span-4 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-right text-sm text-foreground focus:border-primary focus:outline-none"
               />

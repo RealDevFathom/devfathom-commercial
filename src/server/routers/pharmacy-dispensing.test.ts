@@ -32,6 +32,9 @@ function caller() {
     db: {
       user: { findUnique: vi.fn(async () => null) },
       $queryRaw: vi.fn(async () => [{ id: 'review-1' }]),
+      pharmacySaleLine: {
+        findMany: vi.fn(async () => [{ id: 'sale-line', sale: { status: 'OPEN' } }]),
+      },
       pharmacySale: {
         findMany: vi.fn(async () => [
           {
@@ -177,6 +180,7 @@ describe('DEV-832 dispensing queue patient projection', () => {
   const seeded = [
     {
       id: 'review-1',
+      saleLineId: 'sale-line',
       requestedAt: new Date('2026-11-01'),
       line: {
         id: 'rx-line',
@@ -219,6 +223,11 @@ describe('DEV-832 dispensing queue patient projection', () => {
     mocks.can.mockResolvedValue(true);
     const result = await caller().reviewQueue();
     assertMinimalPatient(result.items);
+    expect(result.items[0]).toMatchObject({
+      release: 'in review',
+      awaitingReview: true,
+      billStatus: 'OPEN',
+    });
     expect(JSON.stringify(result.items)).not.toContain('+923009999999');
     expect(
       (result.items[0] as unknown as { line: { prescription: { prescriber: unknown } } }).line

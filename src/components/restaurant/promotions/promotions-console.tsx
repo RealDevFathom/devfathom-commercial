@@ -139,6 +139,12 @@ function offerBenefit(offer: Offer) {
   return version.benefitKind.replaceAll('_', ' ').toLowerCase();
 }
 
+function VersionStatus({ offer }: { offer: Offer }) {
+  const status = offer.latestVersion?.status;
+  if (!status) return <span className="text-text-muted">No version</span>;
+  return <StatusPill status={status} tone={status === 'PUBLISHED' ? 'success' : undefined} />;
+}
+
 function ConsoleLoading() {
   return (
     <div role="status" aria-label="Loading offers" className="space-y-5">
@@ -209,6 +215,7 @@ function OfferEditor({
   );
   const nextRowKey = useRef(bundleRows.length);
   const [formError, setFormError] = useState('');
+  const [invalidCode, setInvalidCode] = useState(false);
   const create = trpc.restaurantPromotions.createOffer.useMutation();
   const edit = trpc.restaurantPromotions.editOffer.useMutation();
   const pending = create.isPending || edit.isPending;
@@ -377,16 +384,33 @@ function OfferEditor({
                   defaultValue={editor.offer?.name ?? ''}
                 />
               </Field>
-              <Field label="Offer code" detail="Stable after creation.">
+              <div className="space-y-1.5">
+                <label className={labelClass} htmlFor="offer-code">
+                  Offer code
+                </label>
                 <Input
+                  id="offer-code"
                   className="h-11 uppercase"
                   name="code"
                   required
+                  maxLength={80}
                   disabled={Boolean(editor.offer)}
                   defaultValue={editor.offer?.code ?? ''}
-                  pattern="[A-Za-z0-9_-]+"
+                  pattern="[A-Za-z0-9_\-]+"
+                  aria-invalid={invalidCode}
+                  aria-describedby="offer-code-hint"
+                  onInvalid={() => setInvalidCode(true)}
+                  onChange={() => setInvalidCode(false)}
                 />
-              </Field>
+                <p
+                  id="offer-code-hint"
+                  className={invalidCode ? 'text-xs text-destructive' : 'text-xs text-text-muted'}
+                >
+                  {editor.offer
+                    ? 'The code cannot be changed.'
+                    : 'Use letters, digits, underscores or hyphens, like LUNCH-10. No spaces.'}
+                </p>
+              </div>
               <Field label="Starts (UTC)">
                 <Input
                   className="h-11"
@@ -872,7 +896,8 @@ export function PromotionsConsole() {
                   <TableRow>
                     <TableHead>Offer</TableHead>
                     <TableHead>Benefit</TableHead>
-                    <TableHead>Status</TableHead>
+                    <TableHead>Latest version</TableHead>
+                    <TableHead>Code status</TableHead>
                     <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -896,6 +921,9 @@ export function PromotionsConsole() {
                       </TableCell>
                       <TableCell className="tabular-nums">{offerBenefit(offer)}</TableCell>
                       <TableCell>
+                        <VersionStatus offer={offer} />
+                      </TableCell>
+                      <TableCell>
                         <StatusPill
                           status={offer.status}
                           tone={offer.status === 'ACTIVE' ? 'success' : 'neutral'}
@@ -916,9 +944,13 @@ export function PromotionsConsole() {
             {selected ? (
               <div className="space-y-5">
                 <div className="space-y-2 text-sm">
-                  <p>
+                  <p className="flex flex-wrap justify-between gap-2">
                     <span className="text-text-muted">Code</span>
-                    <span className="float-right font-mono text-text-strong">{selected.code}</span>
+                    <span className="break-all font-mono text-text-strong">{selected.code}</span>
+                  </p>
+                  <p className="flex flex-wrap justify-between gap-2">
+                    <span className="text-text-muted">Latest version</span>
+                    <VersionStatus offer={selected} />
                   </p>
                   <p>
                     <span className="text-text-muted">Target</span>
@@ -927,11 +959,13 @@ export function PromotionsConsole() {
                     </span>
                   </p>
                   <p>
-                    <span className="text-text-muted">Offline</span>
+                    <span className="text-text-muted">Offline policy</span>
                     <span className="float-right text-text-strong">
-                      {selected.latestVersion?.offlinePolicy === 'ALLOW'
-                        ? 'Available'
-                        : 'Online only'}
+                      {!selected.latestVersion
+                        ? '—'
+                        : selected.latestVersion.offlinePolicy === 'ALLOW'
+                          ? 'Allowed'
+                          : 'Online only'}
                     </span>
                   </p>
                 </div>

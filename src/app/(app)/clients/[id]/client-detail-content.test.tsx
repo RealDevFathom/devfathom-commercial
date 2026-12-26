@@ -4,11 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { selectFieldControl } from '@/lib/testing/select-field';
 import { ClientDetailContent } from './client-detail-content';
 
-const access = vi.hoisted(() => ({ enabledModules: ['clients', 'projects', 'finance', 'notes'] }));
+const access = vi.hoisted(() => ({
+  role: 'ADMIN',
+  enabledModules: ['clients', 'projects', 'finance', 'notes'],
+}));
 vi.mock('@/components/entitlements-provider', () => ({ useEntitlements: () => access }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { user: { role: 'ADMIN' } } }),
+  useSession: () => ({ data: { user: { role: access.role } } }),
 }));
 vi.mock('@/app/(app)/notes/notes-content', () => ({ NotesContent: () => null }));
 vi.mock('@/lib/trpc', () => {
@@ -17,7 +20,7 @@ vi.mock('@/lib/trpc', () => {
     id: 'sample',
     name: 'Example client',
     status: 'ACTIVE',
-    contacts: [],
+    contacts: [{ id: 'contact', name: 'Example Contact', isPrimary: false }],
     invoices: [],
     projects: [{ id: 'alpha', name: 'Atlas' }],
     contracts: [{ id: 'agreement', title: 'Service', status: 'SIGNED', currency: 'PKR' }],
@@ -28,6 +31,9 @@ vi.mock('@/lib/trpc', () => {
       clients: {
         getById: { useQuery: () => ({ data: client }) },
         contractedValue: { useQuery: () => ({ data: [] }) },
+        addContact: mutation,
+        updateContact: mutation,
+        deleteContact: mutation,
         update: mutation,
         delete: mutation,
         addContract: mutation,
@@ -73,4 +79,20 @@ describe('client contract dropdowns', () => {
     expect(trigger).toBeVisible();
     expect(selectFieldControl(trigger)).toHaveValue(value);
   });
+});
+
+it('shows contacts to employees without offering admin changes', () => {
+  access.role = 'EMPLOYEE';
+  try {
+    render(<ClientDetailContent clientId="sample" />);
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete client' })).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Contacts/ }));
+    expect(screen.getByText('Example Contact')).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: /Add Contact|Set primary|Edit|Delete/ })
+    ).toBeNull();
+  } finally {
+    access.role = 'ADMIN';
+  }
 });

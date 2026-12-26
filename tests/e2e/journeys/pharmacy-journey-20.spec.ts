@@ -85,10 +85,13 @@ function cardValue(page: Page, label: string) {
 }
 
 async function readMoney(locator: Locator, prefix: 'PKR' | 'Rs' = 'PKR') {
-  await expect(locator).toHaveText(new RegExp(`^${prefix} [\\d,]+(?:\\.\\d{2})?$`));
-  return Math.round(
-    Number((await locator.innerText()).slice(prefix.length + 1).replaceAll(',', '')) * 100
-  );
+  // The dashboard keeps the currency and amount together with a non-breaking space.
+  await expect(locator).toHaveText(new RegExp(`^${prefix}\\s[\\d,]+(?:\\.\\d{2})?$`));
+  const [whole, fraction = '00'] = (await locator.innerText())
+    .slice(prefix.length + 1)
+    .replaceAll(',', '')
+    .split('.');
+  return Number(whole) * 100 + Number(fraction);
 }
 
 async function signIn(page: Page, origin: string) {
@@ -108,7 +111,7 @@ async function signIn(page: Page, origin: string) {
   await completeWorkspaceSelection(page, '/login', /^Fathom Pharmacy E2E$/i);
   await expect(page).toHaveURL(/\/dashboard(?:\?|$)/);
   await expect(
-    page.getByRole('heading', { name: 'Today at Fathom Pharmacy E2E', level: 1 })
+    page.getByRole('heading', { name: 'Sales at Fathom Pharmacy E2E', level: 1 })
   ).toBeVisible();
 }
 
@@ -164,9 +167,11 @@ async function sell(page: Page, bill: (typeof bills)[number], index: number, ref
   for (const [key] of bill.items) {
     await expect(receipt).toContainText(products[key].name);
   }
-  await expect(receipt.getByText(bill.type, { exact: true }).locator('..')).toHaveText(
-    `${bill.type}${total}`
-  );
+  const tender = bill.type === 'CASH' ? 'Cash' : `Bank transfer · Reference "${reference}"`;
+  const tenderRow = receipt.getByText(tender, { exact: true }).locator('..');
+  await expect(tenderRow.getByText(total, { exact: true })).toBeVisible();
+  // Each settled receipt must keep exactly one print panel across repeated counter updates.
+  await expect(preview.getByRole('region', { name: 'Thermal printer' })).toHaveCount(1);
   const label = (await receipt.getAttribute('aria-label'))!;
   const [, number, counter] = /^Receipt (\d+) · (Counter [A-Z0-9]{4})$/.exec(label)!;
   await preview.getByRole('button', { name: 'Close', exact: true }).click();
@@ -217,7 +222,7 @@ async function refund(
     `Return recorded and refunded: PKR ${amount(refundMinor)}`
   );
   await expect(dialog.getByRole('region', { name: 'Return and refund history' })).toContainText(
-    `CASH refund: PKR ${amount(refundMinor)}`
+    `Cash refund: PKR ${amount(refundMinor)}`
   );
 }
 
@@ -404,6 +409,7 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
       await test.step('Reports show exact figures for the selected date and branch', async () => {
         await page.goto('/pharmacy/reports');
         await expect(page.getByRole('heading', { name: 'Reports', level: 1 })).toBeVisible();
+        await page.getByRole('link', { name: 'Operational reports', exact: true }).click();
         const filters = card(page, 'Report filters');
         const branch = filters.getByRole('combobox', { name: 'Branch', exact: true });
         const from = filters.getByLabel('From', { exact: true });
@@ -451,7 +457,7 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
     await test.step('Dashboard narrows the branch scope from two branches to one', async () => {
       await page.goto('/dashboard');
       await expect(
-        page.getByRole('heading', { name: 'Today at Fathom Pharmacy E2E' })
+        page.getByRole('heading', { name: 'Sales at Fathom Pharmacy E2E' })
       ).toBeVisible();
       await expect(page.getByRole('img', { name: /^\d+ of 2 pharmacists on duty$/ })).toBeVisible();
 
@@ -460,25 +466,25 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
       await overflow.click();
       await expect(overflow).toHaveAttribute('aria-pressed', 'true');
       await expect(
-        page.getByRole('heading', { name: `Today at ${overflowBranch.name}` })
+        page.getByRole('heading', { name: `Sales at ${overflowBranch.name}` })
       ).toBeVisible();
       await expect(page.getByRole('img', { name: /^\d+ of 1 pharmacists on duty$/ })).toBeVisible();
     });
 
     await test.step('Dashboard shows the same monetary figures for today and this branch', async () => {
       const dashboardMoney = (label: string) => cardValue(page, label);
-      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs 0(?:\.00)?$/);
-      await expect(dashboardMoney('Refunds today')).toHaveText(/^Rs 0(?:\.00)?$/);
+      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs\s0(?:\.00)?$/);
+      await expect(dashboardMoney('Refunds today')).toHaveText(/^Rs\s0(?:\.00)?$/);
 
       const branch = page
         .getByRole('group', { name: 'Dashboard branch' })
         .getByRole('button', { name: branchName, exact: true });
       await branch.click();
       await expect(branch).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.getByRole('heading', { name: `Today at ${branchName}` })).toBeVisible();
+      await expect(page.getByRole('heading', { name: `Sales at ${branchName}` })).toBeVisible();
       const scope = page.getByRole('img', { name: /^\d+ of 1 pharmacists on duty$/ });
       await expect(scope).toBeVisible();
-      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs [1-9][\d,]*(?:\.\d{2})?$/);
+      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs\s[1-9][\d,]*(?:\.\d{2})?$/);
       const dashboard = {
         branches: Number((await scope.getAttribute('aria-label'))?.match(/ of (\d+) /)?.[1]),
         sales: await readMoney(dashboardMoney('Sales today'), 'Rs'),
@@ -490,20 +496,18 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
         body: JSON.stringify({ day: today, branch: branchName, dashboard, expectedDashboard }),
         contentType: 'application/json',
       });
-      expect(dashboard.branches).toBe(expectedDashboard.branches);
-      // Only a whole-rupee rounding discrepancy is expected until PR #2551 lands.
-      const keys = ['sales', 'margin', 'refunds'] as const;
-      const knownMoneyRounding =
-        keys.some((key) => dashboard[key] !== report[key]) &&
-        keys.every(
-          (key) =>
-            dashboard[key] === report[key] || dashboard[key] === Math.round(report[key] / 100) * 100
-        );
-      test.fail(
-        knownMoneyRounding,
-        'The owner dashboard rounds monetary tiles to whole rupees (#2551).'
-      );
       expect(dashboard).toEqual(expectedDashboard);
+
+      const chart = page.getByRole('region', { name: 'Sales and margin by day' });
+      const latest = chart.getByRole('button').last();
+      await latest.focus();
+      await expect(latest).toHaveAttribute('aria-pressed', 'true');
+      const readout = chart.getByRole('status');
+      await expect(readout).toContainText('Today so far');
+      for (const metric of ['Sales', 'Margin']) {
+        const value = await dashboardMoney(metric + ' today').innerText();
+        await expect(readout).toContainText(`${metric} ${value}`);
+      }
     });
   });
 });

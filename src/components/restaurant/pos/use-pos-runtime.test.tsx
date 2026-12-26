@@ -11,7 +11,10 @@ const operators = [
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
-function transport(extra: (path: string, init?: RequestInit) => Promise<Response> | undefined) {
+function transport(
+  extra: (path: string, init?: RequestInit) => Promise<Response> | undefined,
+  composerProof?: string
+) {
   return vi.fn<typeof fetch>(async (input, init) => {
     const path = String(input);
     const response = extra(path, init);
@@ -19,6 +22,7 @@ function transport(extra: (path: string, init?: RequestInit) => Promise<Response
     if (path === '/demo/restaurants/device-session') {
       return json({
         sessionToken: 'test-session-token',
+        composerProof,
         session: { id: 'session-1', state: 'UNLOCKED', establishedAt: '2026-08-19T00:00:00Z' },
         device: {
           id: 'device-1',
@@ -56,6 +60,90 @@ function transport(extra: (path: string, init?: RequestInit) => Promise<Response
 afterEach(() => vi.unstubAllGlobals());
 
 describe('usePosRuntime boundaries', () => {
+  it('keeps the same void retry key when the approving manager enters a fresh code', async () => {
+    const order = { id: 'order-42', orderNumber: 42, channel: 'DINE_IN' };
+    let attempts = 0;
+    const fetch = transport((path) => {
+      if (path.endsWith('/open-orders')) return Promise.resolve(json({ orders: [order] }));
+      if (path.includes('/orders/detail')) return Promise.resolve(json(order));
+      if (path.endsWith('/orders/void')) {
+        return ++attempts === 1
+          ? Promise.reject(new DOMException('Request timed out', 'TimeoutError'))
+          : Promise.resolve(json({ status: 'VOIDED' }));
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => usePosRuntime({ demo: true }));
+    await waitFor(() => expect(result.current.openOrders).toHaveLength(1));
+    await waitFor(() => expect(result.current.pending).toBeNull());
+    act(() => result.current.workspace!.selectOrder(result.current.openOrders[0])());
+    await waitFor(() => expect(result.current.order?.id).toBe(order.id));
+    await waitFor(() => expect(result.current.pending).toBeNull());
+    for (const secret of ['012345', '654321']) {
+      await act(async () => {
+        await result.current.workspace!.orderTicketPanelProps.onVoid({
+          itemId: 'item-1',
+          reason: 'Wrong preparation',
+          wastageDisposition: 'WASTE',
+          approving: { staffProfileId: 'staff-2', type: 'PIN', secret },
+        });
+      });
+    }
+    const calls = fetch.mock.calls.filter(([path]) => String(path).endsWith('/orders/void'));
+    const keys = calls.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(calls.map(([, init]) => JSON.parse(String(init?.body)).approving.secret)).toEqual([
+      '012345',
+      '654321',
+    ]);
+  });
+
+  it('retains the open orders response when only the session proof changes during its request', async () => {
+    const fetch = transport((path, init) => {
+      if (path.endsWith('/renew-composer-proof'))
+        return Promise.resolve(json({ composerProof: 'renewed-proof' }));
+      if (!path.endsWith('/open-orders')) return;
+      if (new Headers(init?.headers).get('X-POS-Composer-Proof') === 'original-proof') {
+        return Promise.resolve(json({ error: 'Missing or invalid POS composer proof.' }, 403));
+      }
+      return Promise.resolve(json({ orders: [{ id: 'order-42', orderNumber: 42 }] }));
+    }, 'original-proof');
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => usePosRuntime({ demo: true }));
+    await waitFor(() => expect(result.current.runtime?.composerProof).toBe('renewed-proof'));
+    await waitFor(() => expect(result.current.pending).toBeNull());
+    expect(result.current.openOrders).toMatchObject([{ id: 'order-42', orderNumber: 42 }]);
+    expect(result.current.draftMenu?.menu.name).toBe('Dinner');
+  });
+
+  it('ignores an older open orders response after a newer refresh completes', async () => {
+    let release!: (response: Response) => void;
+    const deferred = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const fetch = transport((path) => {
+      if (!path.endsWith('/open-orders')) return;
+      if (++reads === 2) return deferred;
+      return Promise.resolve(json({ orders: [{ orderNumber: reads }] }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => usePosRuntime({ demo: true }));
+    await waitFor(() => expect(result.current.openOrders[0]?.orderNumber).toBe(1));
+    await waitFor(() => expect(result.current.pending).toBeNull());
+    act(() => {
+      result.current.workspace!.refreshOrders();
+      result.current.workspace!.refreshOrders();
+    });
+    await waitFor(() => expect(result.current.openOrders[0]?.orderNumber).toBe(3));
+    await act(async () => {
+      release(json({ orders: [{ orderNumber: 2 }] }));
+      await deferred;
+    });
+    expect(result.current.openOrders[0]?.orderNumber).toBe(3);
+  });
+
   it.each(['timeout', 'definitive rejection'] as const)(
     'preserves the checkout retry contract after %s',
     async (failure) => {

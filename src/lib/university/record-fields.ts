@@ -79,7 +79,7 @@ export function recordSource(
     )
       return 'challan';
     if (field === 'requestId' && action !== 'request-refund') return 'refund';
-    if (field === 'transactionId' && action !== 'receipt') return 'receipt';
+    if (field === 'receiptKey') return 'receipt';
   }
   return byOffice[office]?.[field] ?? shared[field];
 }

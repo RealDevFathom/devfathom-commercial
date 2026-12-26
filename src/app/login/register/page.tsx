@@ -29,13 +29,15 @@ export default async function RegisterPage({
           ? 'Tell us about the premises and the licence. We check both before the counter can sell.'
           : vertical === 'restaurant'
             ? 'Tell us how you serve and where your first branch is. We review every request before the workspace goes live.'
-            : vertical === 'default' || vertical === 'agency'
-              ? 'Choose a workspace type below. For agency or studio access, contact your workspace admin for an invitation.'
-              : 'Choose how the property operates and where it is. We review your details before setup begins.'}
+            : vertical === 'default'
+              ? 'Choose the type of workspace you need.'
+              : vertical === 'agency'
+                ? 'Request a new studio workspace for review. If your agency already has one, ask your workspace admin for an invitation.'
+                : 'Choose how the property operates and where it is. We review your details before setup begins.'}
       </p>
-      {vertical === 'default' || vertical === 'agency' ? (
+      {vertical === 'default' ? (
         <nav aria-label="Workspace type" className="mt-8 grid gap-4">
-          {(['pharmacy', 'restaurant', 'hotel'] as const).map((v) => (
+          {(['agency', 'pharmacy', 'restaurant', 'hotel'] as const).map((v) => (
             <a
               className="studio-auth-link rounded-[var(--radius-sm)] border border-border-default bg-surface-card p-5"
               key={v}

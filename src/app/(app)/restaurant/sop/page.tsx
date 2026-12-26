@@ -409,8 +409,8 @@ function SopBoardView(props: SopBoardViewProps) {
         <div
           className={`rounded-[var(--radius-sm)] border p-3 text-sm ${
             notice.kind === 'error'
-              ? 'border-destructive bg-destructive-background text-destructive-foreground'
-              : 'border-success bg-success-background text-success-foreground'
+              ? 'border-destructive bg-destructive/10 text-destructive'
+              : 'border-success bg-success/10 text-success'
           }`}
           role={notice.kind === 'error' ? 'alert' : 'status'}
         >

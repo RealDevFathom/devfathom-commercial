@@ -109,7 +109,8 @@ export default async function OfficePage({
       )
     : actions;
   const stale = !!param('selected') && !selected;
-  const active = stale ? undefined : choices.find((a) => a.key === task && !a.unavailableReason);
+  // Keep the action mounted across revalidation, even if a completed item left its queue.
+  const active = choices.find((a) => a.key === task && !a.unavailableReason);
   return (
     <div className="grid min-w-0 gap-5">
       <PageHeader
@@ -181,6 +182,9 @@ export default async function OfficePage({
         </form>
         {displayed.length ? (
           <div className="grid min-w-0 gap-5">
+            <p className="text-xs text-text-muted md:hidden">
+              Scroll wide tables sideways to see more columns and actions.
+            </p>
             {[...groups].map(([title, records]) => {
               const columns = [...new Set(records.flatMap(Object.keys))].filter(
                 (k) =>
@@ -294,7 +298,7 @@ export default async function OfficePage({
           )}
         </nav>
       </SectionCard>
-      {stale && (
+      {stale && !active && (
         <p role="status">
           The selected record changed or moved. Select it again before taking action.
         </p>
@@ -318,7 +322,7 @@ export default async function OfficePage({
               </Link>
             </>
           )}
-          <div className="mt-3 grid min-w-0 gap-3">
+          <div className="mt-3 grid min-w-0 grid-cols-1 gap-3">
             {active ? (
               <>
                 <Link
@@ -335,11 +339,12 @@ export default async function OfficePage({
                   fields={active.fields}
                   confirmation={active.confirmation}
                   selection={selection}
+                  stale={stale}
                   open
                 />
               </>
             ) : (
-              <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
                 {choices.map((a) =>
                   a.unavailableReason ? (
                     <p className="p-3 text-sm text-text-muted" key={a.key}>

@@ -65,29 +65,29 @@ import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 
 const priorityConfig: Record<string, { color: string }> = {
-  URGENT: { color: 'text-red-500' },
+  URGENT: { color: 'text-destructive' },
   HIGH: { color: 'text-primary' },
-  MEDIUM: { color: 'text-amber-500' },
+  MEDIUM: { color: 'text-warning' },
   LOW: { color: 'text-muted-foreground' },
 };
 
 // IMP-HR-01: per-type styling for the read-only leave-balances block.
 const leaveTypeBalanceConfig: Record<string, { label: string; tint: string; bar: string }> = {
-  VACATION: { label: 'Vacation', tint: 'bg-blue-500/10 text-blue-500', bar: 'bg-blue-500' },
-  SICK: { label: 'Sick', tint: 'bg-red-500/10 text-red-500', bar: 'bg-red-500' },
-  REMOTE: { label: 'Remote', tint: 'bg-violet-500/10 text-violet-500', bar: 'bg-violet-500' },
+  VACATION: { label: 'Vacation', tint: 'bg-muted text-foreground', bar: 'bg-blue-500' },
+  SICK: { label: 'Sick', tint: 'bg-destructive/10 text-destructive', bar: 'bg-destructive' },
+  REMOTE: { label: 'Remote', tint: 'bg-muted text-foreground', bar: 'bg-violet-500' },
 };
 
 const roleBadge: Record<string, { bg: string; label: string }> = {
-  ADMIN: { bg: 'bg-primary/10 text-primary', label: 'Admin' },
-  HR: { bg: 'bg-indigo-500/10 text-indigo-500', label: 'HR' },
+  ADMIN: { bg: 'bg-muted text-foreground', label: 'Admin' },
+  HR: { bg: 'bg-muted text-foreground', label: 'HR' },
   EMPLOYEE: { bg: 'bg-secondary text-foreground', label: 'Employee' },
 };
 
 const projectStatusColors: Record<string, string> = {
-  ACTIVE: 'text-emerald-500',
-  IN_DEVELOPMENT: 'text-blue-500',
-  ON_HOLD: 'text-amber-500',
+  ACTIVE: 'text-success',
+  IN_DEVELOPMENT: 'text-foreground',
+  ON_HOLD: 'text-warning',
   COMPLETED: 'text-muted-foreground',
 };
 
@@ -280,7 +280,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         />
       )}
       {pwSuccess && (
-        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 px-4 py-3 text-sm text-emerald-500">
+        <div className="rounded-xl bg-success/10 border border-success/20 px-4 py-3 text-sm text-success">
           Password has been reset successfully.
         </div>
       )}
@@ -323,8 +323,8 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
           <Card className="lg:col-span-2 border-border/60">
             <CardHeader className="pb-2">
               <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                  <FolderKanban className="h-3.5 w-3.5 text-blue-500" />
+                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+                  <FolderKanban className="h-3.5 w-3.5 text-foreground" />
                 </div>
                 {/* A colleague's list holds only what this viewer could see anyway. */}
                 {member.workScope.projects === 'SHARED' ? 'Shared projects' : 'Projects'} (
@@ -414,9 +414,9 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
                   className={cn(
                     'text-sm font-medium',
                     member.status === 'ACTIVE'
-                      ? 'text-emerald-500'
+                      ? 'text-success'
                       : member.status === 'ON_LEAVE'
-                        ? 'text-amber-500'
+                        ? 'text-warning'
                         : 'text-muted-foreground'
                   )}
                 >
@@ -537,7 +537,7 @@ function LayOffDialog({
     >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-1.5 text-red-500">
+          <DialogTitle className="flex items-center gap-1.5 text-destructive">
             <UserX className="h-4 w-4" /> Lay off {memberName}
           </DialogTitle>
           <DialogDescription>
@@ -547,12 +547,13 @@ function LayOffDialog({
         </DialogHeader>
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-foreground">
+          <label htmlFor="member-reason" className="mb-1 block text-xs font-medium text-foreground">
             Reason <span className="text-destructive">*</span>
           </label>
           <Textarea
             autoFocus
             rows={4}
+            id="member-reason"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Why is this person being laid off? (required)"
@@ -601,13 +602,17 @@ export function ResetPasswordForm({
   });
 
   return (
-    <Card className="border-amber-500/20">
+    <Card className="border-warning/20">
       <CardContent className="p-5">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-            <Lock className="h-3.5 w-3.5 text-amber-500" /> Reset Password for {memberName}
+            <Lock className="h-3.5 w-3.5 text-warning" /> Reset Password for {memberName}
           </h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            aria-label="Close password reset"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -615,6 +620,7 @@ export function ResetPasswordForm({
           <div className="relative flex-1">
             <input
               type={showPw ? 'text' : 'password'}
+              aria-label="New password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               onKeyDown={(e) => {
@@ -704,16 +710,28 @@ function EditMemberForm({
         <h3 className="text-sm font-semibold text-foreground">Edit Member</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Name</label>
+            <label
+              htmlFor="member-editName"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Name
+            </label>
             <input
+              id="member-editName"
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Title</label>
+            <label
+              htmlFor="member-editTitle"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Title
+            </label>
             <input
+              id="member-editTitle"
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -740,11 +758,18 @@ function EditMemberForm({
             </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Role</label>
-            <div className="flex rounded-xl border border-border overflow-hidden">
+            <div id="edit-role-label" className="block text-xs font-medium text-foreground mb-1">
+              Role
+            </div>
+            <div
+              role="group"
+              aria-labelledby="edit-role-label"
+              className="flex rounded-xl border border-border overflow-hidden"
+            >
               {(['EMPLOYEE', 'HR', 'ADMIN'] as const).map((r) => (
                 <button
                   key={r}
+                  aria-pressed={editRole === r}
                   onClick={() => setEditRole(r)}
                   className={cn(
                     'flex-1 py-2 text-xs font-medium transition-colors',
@@ -759,8 +784,14 @@ function EditMemberForm({
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Phone</label>
+            <label
+              htmlFor="member-editPhone"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Phone
+            </label>
             <input
+              id="member-editPhone"
               value={editPhone}
               onChange={(e) => setEditPhone(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -789,8 +820,14 @@ function EditMemberForm({
           </div>
         </div>
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Bio</label>
+          <label
+            htmlFor="member-editBio"
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Bio
+          </label>
           <textarea
+            id="member-editBio"
             value={editBio}
             onChange={(e) => setEditBio(e.target.value)}
             rows={2}
@@ -798,9 +835,15 @@ function EditMemberForm({
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Skills</label>
+          <label
+            htmlFor="member-editSkillInput"
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Skills
+          </label>
           <div className="flex gap-2">
             <input
+              id="member-editSkillInput"
               value={editSkillInput}
               onChange={(e) => setEditSkillInput(e.target.value)}
               onKeyDown={(e) => {
@@ -826,6 +869,7 @@ function EditMemberForm({
                 >
                   {s}{' '}
                   <button
+                    aria-label={`Remove ${s}`}
                     onClick={() => setEditSkills(editSkills.filter((sk) => sk !== s))}
                     className="text-muted-foreground hover:text-foreground"
                   >
@@ -934,8 +978,8 @@ const LeaveBalancesBlock = memo(function LeaveBalancesBlock({
     <Card className="border-border/60">
       <CardHeader className="pb-2">
         <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-            <Gauge className="h-3.5 w-3.5 text-blue-500" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+            <Gauge className="h-3.5 w-3.5 text-foreground" />
           </div>
           Leave balances · {data.year}
         </CardTitle>
@@ -965,7 +1009,7 @@ const LeaveBalancesBlock = memo(function LeaveBalancesBlock({
                   <div
                     className={cn(
                       'h-full rounded-full transition-all',
-                      over ? 'bg-red-500' : cfg.bar
+                      over ? 'bg-destructive' : cfg.bar
                     )}
                     style={{ width: `${pct}%` }}
                   />
@@ -973,7 +1017,7 @@ const LeaveBalancesBlock = memo(function LeaveBalancesBlock({
                 <p
                   className={cn(
                     'mt-2 text-sm font-semibold tabular-nums',
-                    over ? 'text-red-500' : 'text-foreground'
+                    over ? 'text-destructive' : 'text-foreground'
                   )}
                 >
                   {t.remaining} day{Math.abs(t.remaining) === 1 ? '' : 's'} {over ? 'over' : 'left'}
@@ -1027,32 +1071,32 @@ const PersonalStatsBlock = memo(function PersonalStatsBlock({
     s.openTasks === 0
       ? {
           label: 'idle',
-          bg: 'bg-red-500/10',
-          dot: 'bg-red-500',
-          text: 'text-red-500',
+          bg: 'bg-destructive/10',
+          dot: 'bg-destructive',
+          text: 'text-destructive',
           icon: null as React.ReactNode,
         }
       : s.completedThisWeek === 0
         ? {
             label: 'stalled',
-            bg: 'bg-amber-500/10',
-            dot: 'bg-amber-500',
-            text: 'text-amber-500',
+            bg: 'bg-warning/10',
+            dot: 'bg-warning',
+            text: 'text-warning',
             icon: null as React.ReactNode,
           }
         : s.completedThisWeek >= 5
           ? {
               label: 'on fire',
-              bg: 'bg-orange-500/10',
-              dot: 'bg-orange-500',
-              text: 'text-orange-500',
+              bg: 'bg-warning/10',
+              dot: 'bg-warning',
+              text: 'text-warning',
               icon: <Flame className="h-3 w-3" />,
             }
           : {
               label: 'active',
-              bg: 'bg-emerald-500/10',
-              dot: 'bg-emerald-500',
-              text: 'text-emerald-500',
+              bg: 'bg-success/10',
+              dot: 'bg-success',
+              text: 'text-success',
               icon: <Sparkles className="h-3 w-3" />,
             };
 
@@ -1116,14 +1160,14 @@ const PersonalStatsBlock = memo(function PersonalStatsBlock({
                     <div
                       className={cn(
                         'w-full rounded-sm transition-all',
-                        count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
+                        count === 0 ? 'bg-secondary' : 'bg-success/60'
                       )}
                       style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
                     />
                   </div>
                 ))}
               </div>
-              <div className="mt-1 flex justify-between text-[9px] text-muted-foreground/60 uppercase tracking-wider">
+              <div className="mt-1 flex justify-between text-[11px] text-text-muted uppercase tracking-wider">
                 {['6d', '5d', '4d', '3d', '2d', 'yest', 'today'].map((lbl) => (
                   <span key={lbl} className="flex-1 text-center">
                     {lbl}
@@ -1147,7 +1191,7 @@ const PersonalStatsBlock = memo(function PersonalStatsBlock({
                   <span className="text-muted-foreground font-normal">/{s.meetingsInvited}</span>
                 </p>
                 {s.onTimePercent !== null && (
-                  <p className="text-[10px] text-emerald-500">{s.onTimePercent}% on time</p>
+                  <p className="text-[10px] text-success">{s.onTimePercent}% on time</p>
                 )}
               </div>
               <div>
@@ -1226,8 +1270,8 @@ const PerformanceNotesBlock = memo(function PerformanceNotesBlock({
     <Card className="border-border/60">
       <CardHeader className="pb-2">
         <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-500/10">
-            <ClipboardList className="h-3.5 w-3.5 text-violet-500" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+            <ClipboardList className="h-3.5 w-3.5 text-foreground" />
           </div>
           Performance Notes
         </CardTitle>
@@ -1236,6 +1280,7 @@ const PerformanceNotesBlock = memo(function PerformanceNotesBlock({
         {canWrite && (
           <div className="flex gap-2">
             <textarea
+              aria-label="Add a performance note"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder="Add a note — feedback, milestone, 1:1 takeaway..."
@@ -1294,7 +1339,7 @@ const PerformanceNotesBlock = memo(function PerformanceNotesBlock({
                 {canWrite && n.author.id === currentUserId && (
                   <button
                     onClick={() => deleteNote.mutate({ id: n.id })}
-                    className="opacity-0 group-hover:opacity-100 flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-red-500/10 hover:text-red-500 transition-all"
+                    className="sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-all"
                     title="Delete note"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1323,10 +1368,10 @@ function StatTile({
   tone: 'emerald' | 'blue' | 'amber' | 'violet' | 'muted';
 }) {
   const tones: Record<string, { bg: string; text: string }> = {
-    emerald: { bg: 'bg-emerald-500/10', text: 'text-emerald-500' },
-    blue: { bg: 'bg-blue-500/10', text: 'text-blue-500' },
-    amber: { bg: 'bg-amber-500/10', text: 'text-amber-500' },
-    violet: { bg: 'bg-violet-500/10', text: 'text-violet-500' },
+    emerald: { bg: 'bg-success/10', text: 'text-success' },
+    blue: { bg: 'bg-muted', text: 'text-foreground' },
+    amber: { bg: 'bg-warning/10', text: 'text-warning' },
+    violet: { bg: 'bg-muted', text: 'text-foreground' },
     muted: { bg: 'bg-muted', text: 'text-muted-foreground' },
   };
   const t = tones[tone];
@@ -1346,7 +1391,7 @@ function StatTile({
         <p
           className={cn(
             'text-[10px] font-medium tabular-nums flex items-center gap-0.5',
-            delta > 0 ? 'text-emerald-500' : 'text-amber-500'
+            delta > 0 ? 'text-success' : 'text-warning'
           )}
         >
           {delta > 0 ? (

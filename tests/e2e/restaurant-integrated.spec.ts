@@ -1,3 +1,5 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
+import { nextRestaurantApprovalCode } from './fixtures/restaurant-approval-setup';
 import { expect, test, type Page, type Request } from '@playwright/test';
 
 import {
@@ -10,6 +12,8 @@ import {
 import { signInAs } from './fixtures/restaurant-actor-accessibility';
 
 test.describe.configure({ mode: 'serial' });
+// The manual refund proof is captured only after the credential form has closed.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 if (process.env.RESTAURANT_INTEGRATED_E2E !== '1') {
   throw new Error('RESTAURANT_INTEGRATED_E2E=1 is required.');
@@ -94,7 +98,10 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
   const device = { ...fixture.caseRegisters[11], clientIp: '198.51.100.160' };
   await installSeededTerminalCookie(page.context(), device, origin);
   await page.goto(new URL('/pos', origin).href);
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.manager.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.manager.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
   await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Order pad', exact: true })).toBeVisible();
@@ -104,7 +111,10 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
     await installSeededTerminalCookie(kitchen, fixture.kds, origin);
     const kds = await kitchen.newPage();
     await kds.goto('/kds');
-    await kds.getByLabel('Acting operator').selectOption(fixture.operator.staffProfileId);
+    await chooseSelectField(
+      kds.getByRole('combobox', { name: 'Acting operator', exact: true }),
+      fixture.operator.staffProfileId
+    );
     await kds.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
     await kds.getByRole('button', { name: 'Verify PIN and unlock' }).click();
     await expect(kds.getByRole('heading', { name: 'Kitchen floor' })).toBeVisible();
@@ -126,7 +136,10 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
     let secondBillId = '';
     let secondTenderId = '';
     for (const sale of [0, 1]) {
-      await page.getByLabel('Channel', { exact: true }).selectOption('TAKEAWAY');
+      await chooseSelectField(
+        page.getByRole('combobox', { name: 'Channel', exact: true }),
+        'TAKEAWAY'
+      );
       const opening = responseFor('orders/open');
       await page.getByRole('button', { name: 'Open order', exact: true }).click();
       const openedResponse = await opening;
@@ -142,7 +155,9 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
       expect(guest.status(), await guest.text()).toBe(200);
       await page.getByRole('button', { name: new RegExp(fixture.menuItem.name) }).click();
       await page.getByLabel(new RegExp(fixture.modifier.name)).check();
-      await page.getByRole('button', { name: 'Add to order', exact: true }).click();
+      await page
+        .getByRole('button', { name: `Add to order #${opened.orderNumber}`, exact: true })
+        .click();
       await expect(page.getByText(`1 × ${fixture.menuItem.name}`)).toBeVisible();
       await page.getByRole('button', { name: 'Send whole order' }).click();
       await expect(page.getByText('Order sent to kitchen.')).toBeVisible();
@@ -194,7 +209,10 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
         });
         await expect(checkout.getByLabel('Amount', { exact: true })).toHaveValue('13.90');
       }
-      await checkout.getByLabel('Tender type').selectOption('CARD');
+      await chooseSelectField(
+        checkout.getByRole('combobox', { name: 'Tender type', exact: true }),
+        'CARD'
+      );
       // Synthetic slip facts exercise the current manual-confirmation guard.
       await checkout.getByLabel('Approval code').fill('E2E739');
       await checkout.getByLabel('Last 4 digits or reference').fill('4242');
@@ -238,19 +256,26 @@ test('WHA-1600: POS earns, redeems on the next sale, and reverses earned points 
     }
     await page.getByRole('button', { name: 'Refund', exact: true }).click();
     const refundDialog = page.getByRole('dialog', { name: 'Refund settled payment' });
-    await refundDialog.getByLabel('Settled receipt').selectOption(secondTenderId);
+    await chooseSelectField(
+      refundDialog.getByRole('combobox', { name: 'Settled receipt', exact: true }),
+      secondTenderId
+    );
     await refundDialog.getByLabel('Refund amount').fill('13.90');
     await refundDialog
       .getByLabel('Reason', { exact: true })
       .fill('Loyalty earned-points reversal regression');
-    const approvers = refundDialog.getByLabel('Approving manager');
+    const approvers = refundDialog.getByRole('combobox', {
+      name: 'Approving manager',
+      exact: true,
+    });
     await expect(
-      approvers.locator(`option[value="${fixture.manager.staffProfileId}"]`)
+      (await selectFieldNative(approvers)).locator(
+        `option[value="${fixture.manager.staffProfileId}"]`
+      )
     ).toHaveCount(0);
-    // The seed gives Alex the manager role and manager PIN. Refunds require a
-    // distinct approver; the acting E2E Manager must not approve their own refund.
-    await approvers.selectOption('staff_chai_chowk_alex');
-    await refundDialog.getByLabel('Manager PIN').fill(fixture.manager.pin);
+    // Alex approves with the authenticator enrolled during global setup.
+    await chooseSelectField(approvers, fixture.approver.staffProfileId);
+    await refundDialog.getByLabel(/Manager PIN/).fill(await nextRestaurantApprovalCode());
     await refundDialog.getByRole('button', { name: 'Review refund', exact: true }).click();
     const refund = responseFor('checkout/refund');
     await page.getByRole('button', { name: 'Confirm refund', exact: true }).click();
@@ -303,7 +328,11 @@ test('integrated restaurant route matrix remains tenant-safe and browser-clean',
     ['/restaurant/loyalty', 'Customers & Loyalty'],
     ['/restaurant/insights', 'Insights'],
   ];
-  const origin = await signInAs(page, 'restaurantAdmin');
+  const origin = await signInAs(page, 'restaurantAdmin', '/dashboard');
+  // This test treats aborted data requests as failures. Let each page finish
+  // its requests before a full navigation can interrupt them.
+  await expect(page.getByRole('heading', { name: 'Performance', exact: true })).toBeVisible();
+  await page.waitForLoadState('networkidle');
 
   for (const width of [375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -313,6 +342,7 @@ test('integrated restaurant route matrix remains tenant-safe and browser-clean',
     await expect(page.getByRole('heading', { name: routes[0][1], exact: true })).toBeVisible();
     await page.keyboard.press('Tab');
     await expect(page.locator(':focus')).toBeVisible();
+    await page.waitForLoadState('networkidle');
   }
 
   for (const [route, heading] of routes.slice(1)) {
@@ -320,6 +350,7 @@ test('integrated restaurant route matrix remains tenant-safe and browser-clean',
     expect(response?.ok(), route).toBe(true);
     await expect(page).toHaveURL(new RegExp(`${route}(?:\\?|$)`));
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    await page.waitForLoadState('networkidle');
   }
 
   const forbidden = await page.goto(
@@ -333,6 +364,7 @@ test('integrated restaurant route matrix remains tenant-safe and browser-clean',
     page.getByRole('heading', { name: 'Restaurant dashboard', exact: true })
   ).toBeVisible();
   await expect(page).not.toHaveURL(/org_restaurant_b_forbidden/);
+  await page.waitForLoadState('networkidle');
   expect(failures, failures.join('\n')).toEqual([]);
 });
 
@@ -346,7 +378,10 @@ test('fixture publishes named order inputs and explicit pending UI seams', async
   );
   await page.goto(new URL('/pos', terminalBaseUrl).href);
   expect((await establishedResponse).status()).toBe(201);
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
   const unlockedResponse = page.waitForResponse(
     (response) =>

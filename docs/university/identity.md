@@ -18,6 +18,10 @@ Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` if using a system Chromium build.
 
 ## Verify an applicant
 
+Check the current filename after replacing a document. Uploading an older, superseded copy again leaves the current file in place. To correct it, upload a new revision.
+
+Compare the submitted qualification and equivalence reference with the staff assessment. Earlier assessments may predate separate storage of submitted values. Use the original evidence for those cases.
+
 1. In **Faculties and staff access**, an institution administrator uses **Manage identity reviewers** to designate a different active admissions officer, registrar or university administrator. Record an appointment reference. Verify that the reviewer has the correct campus or department coverage and admissions access. Use the same action to revoke the designation when the assignment ends.
 2. Every intake requires **Identity** and **Qualification**. Before approval, use **Set required intake evidence** to add **Equivalence**, **Supporting evidence** or both. Publication locks these requirements.
 3. The applicant saves legal details and a qualification draft at `/apply`, submits during the intake period and uploads each file under its category. Use a PDF, JPEG or PNG of up to 5 MB. Re-select the same file to resume an interrupted upload. Four new files or 10 MB per 24 hours and 20 stored files per applicant are the current limits.

@@ -162,9 +162,11 @@ async function waitForAuthenticatedApp(page: Page, loginPath: Actor['loginPath']
   }
 }
 
-export async function signInAs(page: Page, key: ActorKey) {
+export async function signInAs(page: Page, key: ActorKey, callbackUrl?: string) {
   const actor = actorFixture[key];
-  await page.goto(new URL(actor.loginPath, actorBaseUrl(actor.host)).href);
+  const login = new URL(actor.loginPath, actorBaseUrl(actor.host));
+  if (callbackUrl) login.searchParams.set('callbackUrl', callbackUrl);
+  await page.goto(login.href);
   await page.getByLabel(/email/i).fill(actor.email);
   await page.locator('input[name="password"]').fill(actor.password);
   if (actor.loginPath === '/platform/login') {
@@ -202,7 +204,7 @@ export async function signInAs(page: Page, key: ActorKey) {
  * DEV-961 requires the seeded approver to enroll once per disposable database.
  * Use only in suites with trace, video and automatic screenshots disabled.
  */
-export async function signInRestaurantAdmin(page: Page) {
+export async function signInRestaurantAdmin(page: Page, onEnrolled?: (key: string) => void) {
   const env = restaurantE2eEnvironment();
   const database = new URL(env.RESTAURANT_E2E_DATABASE_URL!);
   const origin = actorBaseUrl('chai-chowk.localhost').origin;
@@ -213,7 +215,7 @@ export async function signInRestaurantAdmin(page: Page) {
   ) {
     throw new Error('Restaurant admin setup requires the local Chai Chowk fixture.');
   }
-  return signInSeededApprover(page, origin);
+  return signInSeededApprover(page, origin, onEnrolled);
 }
 
 /** This runner owns a separate app and requires its own private acceptance receipt. */
@@ -234,9 +236,18 @@ export async function signInCateringAdmin(page: Page) {
   return signInSeededApprover(page, origin);
 }
 
-async function signInSeededApprover(page: Page, origin: string) {
+async function signInSeededApprover(
+  page: Page,
+  origin: string,
+  onEnrolled?: (key: string) => void
+) {
   await signInAs(page, 'restaurantAdmin');
-  await completeRestaurantApprovalSetup(page, origin, actorFixture.restaurantAdmin.password);
+  await completeRestaurantApprovalSetup(
+    page,
+    origin,
+    actorFixture.restaurantAdmin.password,
+    onEnrolled
+  );
   return origin;
 }
 

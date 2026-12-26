@@ -1,9 +1,10 @@
-import { workspaceMonthRange, workspaceTimezone } from '@/lib/timezone';
+import { workspaceMonthRange, workspaceTimezone, workspaceToday } from '@/lib/timezone';
 import { z } from 'zod';
 import { hasModule } from '@/lib/entitlements';
 import { visibleActivityTypes } from '@/lib/activity-access';
 import { resolveNoteAccess } from './notes';
 import { router, protectedProcedure, adminProcedure, assertModuleLicensed } from '../trpc';
+import { getOutstandingInvoiceGroups } from '@/lib/finance/outstanding';
 import { fromCurrencyGroups, currenciesPresent, type CurrencyAmount } from '@/lib/finance/currency';
 
 // IMP-DASH-02: stable keys for the dashboard widgets a user may hide. The Next
@@ -173,14 +174,12 @@ export const dashboardRouter = router({
           _sum: { amount: true },
           where: { type: 'EXPENSE', date: { gte: startOfMonth, lte: now } },
         }),
-        ctx.db.invoice.count({
-          where: { status: { in: ['SENT', 'OVERDUE'] } },
-        }),
+        getOutstandingInvoiceGroups(ctx.db),
       ]);
 
       revenue = fromCurrencyGroups(incomeResult, 'amount');
       expenses = fromCurrencyGroups(expenseResult, 'amount');
-      outstandingInvoices = outstandingResult;
+      outstandingInvoices = outstandingResult.reduce((sum, group) => sum + Number(group.count), 0);
     }
 
     return {
@@ -276,7 +275,9 @@ export const dashboardRouter = router({
     return ctx.db.milestone.findMany({
       where: {
         completedAt: null,
-        dueDate: { gte: new Date() },
+        // Milestones use UTC date-only values. Keep today's deadlines in the
+        // list through the end of the workspace's calendar day.
+        dueDate: { gte: new Date(workspaceToday(ctx.organization?.timezone)) },
         ...(isAdmin
           ? {}
           : {

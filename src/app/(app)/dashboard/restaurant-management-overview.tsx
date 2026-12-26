@@ -567,13 +567,16 @@ export function RestaurantManagementOverview({ insightsEnabled }: { insightsEnab
   const updatePreferences = trpc.restaurantDashboard.updatePreferences.useMutation();
   const branchesQuery = trpc.restaurantStaff.listBranches.useQuery(undefined, {
     enabled: insightsEnabled,
+    retry: false,
   });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<DashboardPreference>(cloneDefault);
   const draftRef = useRef(draft);
   const [branchOverride, setBranchOverride] = useState<string | null>(null);
   const [rangeOverride, setRangeOverride] = useState<7 | 30 | null>(null);
-  const activeBranches = (branchesQuery.data ?? []).filter((branch) => branch.active);
+  const activeBranches = (branchesQuery.error ? [] : (branchesQuery.data ?? [])).filter(
+    (branch) => branch.active
+  );
   const storedBranch = activeBranches.find(
     (branch) => branch.id === preferencesQuery.data?.defaultBranchId
   );
@@ -677,6 +680,29 @@ export function RestaurantManagementOverview({ insightsEnabled }: { insightsEnab
     );
   }
 
+  if (branchesQuery.error) {
+    const denied = isDenied(branchesQuery.error);
+    return (
+      <SectionCard title="Management overview" titleLevel={2}>
+        {denied ? (
+          <div role="status" className="space-y-3">
+            <StatusPill status="Restricted" tone="warning" />
+            <p className="text-sm text-text-body">
+              Branch analytics require management access. Use Quick access below for your daily
+              tasks or ask your administrator for access to branch reports.
+            </p>
+          </div>
+        ) : (
+          <ErrorState
+            denied={false}
+            retry={() => void branchesQuery.refetch()}
+            subject="Branches"
+          />
+        )}
+      </SectionCard>
+    );
+  }
+
   return (
     <div className="space-y-5 [&_[data-slot=eyebrow]]:text-text-body">
       <SectionCard
@@ -726,7 +752,6 @@ export function RestaurantManagementOverview({ insightsEnabled }: { insightsEnab
             <RestaurantBranchSelect
               branches={branchesQuery.data ?? []}
               loading={branchesQuery.isLoading}
-              error={Boolean(branchesQuery.error)}
               value={selectedBranchId}
               onChange={(value) => {
                 setBranchOverride(value);
@@ -785,7 +810,7 @@ export function RestaurantManagementOverview({ insightsEnabled }: { insightsEnab
       {!branchReady ? (
         <SectionCard title="Choose an active branch" titleLevel={2}>
           <EmptyState
-            title={branchesQuery.error ? 'Branches unavailable' : 'Branch required'}
+            title="Branch required"
             detail="Analytics reads stay disabled until an active branch is available."
           />
         </SectionCard>

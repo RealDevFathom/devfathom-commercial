@@ -33,6 +33,7 @@ vi.mock('@/server/routers/pharmacy-finance', () => ({
 }));
 
 import Page from './page';
+import { FinancialStatements } from '../../finance/financial-statements';
 
 const valid = { branch: 'branch-1', from: '2026-10-01', to: '2026-10-26', page: '1' };
 
@@ -154,6 +155,72 @@ describe('journal evidence export page', () => {
       })
     );
     expect(html).toContain('Invalid input is not read or exported');
+    expect(mocks.financialStatements).not.toHaveBeenCalled();
+  });
+
+  it('exports the same journal window and page when the branch closing hour changes', async () => {
+    const dayEnd = [
+      { from: '2026-01-01', hour: 2 },
+      { from: '2026-11-03', hour: 4 },
+    ];
+    const timeZone = 'Asia/Karachi';
+    const statement = vi.fn(async (input: { from: string; to: string; page: number }) => ({
+      ...input,
+      accounts: [],
+      cashflow: [],
+      profitAndLoss: [],
+      journal: [],
+      journalCount: 26,
+      freshness: { retrievedAt: new Date() },
+    }));
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      await FinancialStatements({
+        caller: { financialStatements: statement } as never,
+        branchId: 'branch-2',
+        from: '2026-11-01',
+        to: '2026-11-08',
+        dayEnd,
+        timeZone,
+      })
+    );
+    const link = root.querySelector<HTMLAnchorElement>('a[href*="journal-evidence-export"]')!;
+    const search = Object.fromEntries(new URL(link.href).searchParams);
+    expect(search).toEqual({ branch: 'branch-2', from: '2026-11-01', to: '2026-11-08', page: '1' });
+    mocks.createTRPCContext.mockResolvedValue({
+      session: { user: { id: 'owner-1', role: 'ADMIN' } },
+      organization: { id: 'org-1', timezone: timeZone },
+      entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-reports'] },
+      db: {},
+      requestMeta: { ip: null },
+    });
+    mocks.branches.mockResolvedValue({
+      branches: [
+        { id: 'branch-1', name: 'Main pharmacy' },
+        { id: 'branch-2', name: 'Night pharmacy', businessDayEndsAtHistory: dayEnd },
+      ],
+    });
+    root.innerHTML = renderToStaticMarkup(await Page({ searchParams: Promise.resolve(search) }));
+    const bounds = {
+      branchId: 'branch-2',
+      from: '2026-10-31T21:00:00.000Z',
+      to: '2026-11-07T23:00:00.000Z',
+    };
+    const input = statement.mock.calls[0]![0];
+    expect(new Date(input.from).toISOString()).toBe(bounds.from);
+    expect(new Date(input.to).toISOString()).toBe(bounds.to);
+    expect(mocks.financialStatements).toHaveBeenCalledWith({ ...bounds, page: 1 });
+    expect(root.textContent).toContain('From (2:00 AM, PKT)');
+    expect(root.textContent).toContain('Until (4:00 AM, PKT, not included)');
+    const next = root.querySelector<HTMLAnchorElement>('nav a')!;
+    const nextSearch = Object.fromEntries(new URL(next.href).searchParams);
+    expect(nextSearch).toEqual({ ...search, page: '2' });
+    await Page({ searchParams: Promise.resolve(nextSearch) });
+    expect(mocks.financialStatements).toHaveBeenLastCalledWith({ ...bounds, page: 2 });
+  });
+
+  it('rejects a repeated page instead of exporting the first page', async () => {
+    await Page({ searchParams: Promise.resolve({ ...valid, page: ['1', '2'] }) });
     expect(mocks.financialStatements).not.toHaveBeenCalled();
   });
 

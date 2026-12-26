@@ -145,7 +145,9 @@ describe('DEV-103 record supplier expense invoice form action', () => {
       mocks.record.mockRejectedValue(new TRPCError({ code }));
       const result = await recordApInvoiceFromForm(idle, invoiceForm());
       expect(result).toMatchObject({ status: 'error' });
-      expect(result.message).toContain('Only an owner with Pharmacy Finance access');
+      expect(result.message).toContain(
+        'Ask your workspace owner for permission to manage pharmacy account transactions.'
+      );
     }
   );
 
@@ -212,7 +214,9 @@ describe('DEV-103 pay supplier expense invoice form action', () => {
   it('reports a FORBIDDEN refusal as denied', async () => {
     mocks.pay.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     const result = await payApInvoiceFromForm(idle, paymentForm());
-    expect(result.message).toContain('Only an owner with Pharmacy Finance access');
+    expect(result.message).toContain(
+      'Ask your workspace owner for permission to manage pharmacy account transactions.'
+    );
   });
 });
 

@@ -226,12 +226,13 @@ describe('Restaurant integrated E2E safety', () => {
   });
 
   test('reuses one login and isolates resilience orders from the core table flow', () => {
-    expect(integratedSpec.match(/signInAs\(page, 'restaurantAdmin'\)/g)).toHaveLength(1);
+    expect(integratedSpec.match(/signInAs\(page, 'restaurantAdmin'/g)).toHaveLength(1);
+    expect(integratedSpec).toContain("signInAs(page, 'restaurantAdmin', '/dashboard')");
 
     const createAndFireOrder = resilienceSpec.match(
       /async function createAndFireOrder[\s\S]*?\n}\n\ntest\.describe/
     )?.[0];
-    expect(createAndFireOrder).toContain("selectOption('TAKEAWAY')");
+    expect(createAndFireOrder).toContain("chooseSelectField(channel, 'TAKEAWAY')");
     expect(createAndFireOrder).toContain("endsWith('/api/restaurant/orders/open')");
     expect(createAndFireOrder).toContain('Order ${opened.orderNumber} opened.');
     expect(createAndFireOrder).not.toContain("getByRole('checkbox')");

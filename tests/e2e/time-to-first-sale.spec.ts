@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
 
 import pg from 'pg';
@@ -5,6 +6,7 @@ import pg from 'pg';
 import { freshPharmacyFirstSale } from './fixtures/pharmacy-first-sale';
 import { installSeededTerminalCookie } from './restaurant-fixture';
 import { completeWorkspaceSelection } from './fixtures/restaurant-actor-accessibility';
+import { completeRestaurantApprovalSetup } from './fixtures/restaurant-approval-setup';
 
 // Dedicated setup-only tenant; never reuse Chai Chowk's historical sales.
 const restaurant = {
@@ -55,6 +57,10 @@ async function tradingEvidence() {
 }
 
 test.describe.configure({ mode: 'serial' });
+if (process.env.RESTAURANT_INTEGRATED_E2E === '1') {
+  // The fresh owner completes enrollment. Never record setup or recovery codes.
+  test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+}
 
 async function activate(target: Locator, metric: { clicks: number }) {
   metric.clicks += 1;
@@ -99,6 +105,9 @@ async function restaurantFirstSale(
     .fill(process.env.RESTAURANT_ACTOR_ADMIN_PASSWORD!);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await completeWorkspaceSelection(page, '/login', /First Sale Cafe/);
+  await page.waitForURL(`${origin}/approval-authenticator-setup`);
+  await expect(page.getByRole('main')).toContainText('switch the restaurant');
+  await completeRestaurantApprovalSetup(page, origin, process.env.RESTAURANT_ACTOR_ADMIN_PASSWORD!);
   await installSeededTerminalCookie(page.context(), restaurant.pos, origin);
   await page.goto(new URL('/dashboard', origin).href);
   const checklist = page.getByTestId('first-run-checklist');
@@ -112,9 +121,10 @@ async function restaurantFirstSale(
   );
   await activate(checklist.getByRole('link', { name: /Make a test sale/ }), metric);
   expect((await established).status()).toBe(201);
-  await page
-    .getByLabel('Operator', { exact: true })
-    .selectOption(restaurant.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    restaurant.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(restaurant.operator.pin);
   await activate(page.getByRole('button', { name: 'Unlock terminal' }), metric);
   await assertNoRawIdInputs(page);
@@ -144,7 +154,10 @@ async function restaurantFirstSale(
   );
   await kds.goto(new URL('/kds', origin).href);
   expect((await kdsEstablished).status()).toBe(201);
-  await kds.getByLabel('Acting operator').selectOption(restaurant.operator.staffProfileId);
+  await chooseSelectField(
+    kds.getByRole('combobox', { name: 'Acting operator', exact: true }),
+    restaurant.operator.staffProfileId
+  );
   await kds.getByLabel('Operator PIN', { exact: true }).fill(restaurant.operator.pin);
   await activate(kds.getByRole('button', { name: 'Verify PIN and unlock' }), metric);
   await activate(
@@ -155,11 +168,14 @@ async function restaurantFirstSale(
     kds.getByRole('button', { name: new RegExp(`Mark ready .* for order ${orderNumber}`) }),
     metric
   );
+  // Closing the context immediately after the click can cancel the kitchen write.
+  await expect(kds.getByText('Item marked ready.', { exact: true })).toBeVisible();
   await kdsContext.close();
 
   await page.bringToFront();
   await activate(order, metric);
   await activate(page.getByRole('button', { name: 'Mark served' }), metric);
+  await expect(page.getByText('Item marked served.', { exact: true })).toBeVisible();
   await activate(page.getByRole('button', { name: 'Close order' }), metric);
   const checkout = page.getByRole('dialog', { name: 'Collect payment', exact: true });
   await activate(checkout.getByRole('button', { name: 'Cut single bill', exact: true }), metric);

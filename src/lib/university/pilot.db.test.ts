@@ -328,6 +328,38 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
             const enrollment = await asLearner((ctx) =>
               academic.registerStudent(ctx, person, section.id)
             );
+            // Review and exercise a last-program withdrawal, then continue the
+            // same learner's grade and certification journey from registration.
+            await db.$executeRawUnsafe('SAVEPOINT pilot_withdrawal');
+            await db.$queryRaw`SELECT set_config('app.current_user_id',${actors.registrar},true)`;
+            const registrar = await access.universityStaffContext(
+              db,
+              org,
+              actors.registrar,
+              entitlements
+            );
+            await access.bindOfficeScope(registrar, academic.academicsOffice);
+            await db.$executeRaw`INSERT INTO university_library_items
+              (organization_id, barcode, title, reserved_for, reserved_until)
+              VALUES (${org},'LIB-1','Study guide',${person},current_date + 2)`;
+            const review = await academic.previewProgramWithdrawal(registrar, record.id);
+            expect(review.sections).toEqual(['Pilot term · CS101 · A · Enrolled']);
+            expect(review.services).toEqual([
+              expect.stringContaining('Library reservation · Study guide'),
+            ]);
+            expect(
+              await office(academic.academicsOffice, 'withdraw-program', {
+                studentProgramId: record.id,
+                reason: 'Student request',
+                confirmed: 'yes',
+                withdrawalToken: review.token,
+              })
+            ).toMatchObject({ status: 'WITHDRAWN' });
+            expect(
+              await db.$queryRaw`SELECT reserved_for FROM university_library_items
+              WHERE organization_id=${org} AND barcode='LIB-1'`
+            ).toEqual([{ reserved_for: null }]);
+            await db.$executeRawUnsafe('ROLLBACK TO SAVEPOINT pilot_withdrawal');
             const lms = await connector('student.registered', actors.registrar);
             const { permitsUniversityDelivery } = await import('./delivery-access');
             expect(await permitsUniversityDelivery(lms, 'student.registered')).toBe(true);
@@ -440,7 +472,16 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
               { userId: actors.approver, kind: 'payroll-export', authority: 'Board mandate' },
               actors.admin
             );
-            expect((await sign()).csv).toContain('100000');
+            const recover = (userId = actors.approver) =>
+              office(services, 'download-payroll', { month: '2025-01' }, userId);
+            await expect(recover()).rejects.toThrow(/No matching payroll/);
+            const signed = await sign();
+            expect(signed.csv).toContain('100000');
+            expect((await recover()).csv).toEqual(signed.csv);
+            await expect(recover(actors.bursar)).rejects.toThrow(/refuses/);
+            expect(
+              await db.$queryRaw`SELECT digest FROM university_payroll_handoffs WHERE organization_id=${org}`
+            ).toHaveLength(1);
             await expect(sign()).rejects.toThrow(/pending/);
             const [reconciliation] = await db.$queryRaw<
               { bank: string; gl: number; lms: string; distinct_approval: boolean }[]

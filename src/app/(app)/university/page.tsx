@@ -68,19 +68,26 @@ export default async function UniversityPage() {
       )}
       {checklist.some((s) => !s.ready) && (
         <SectionCard title="Institution setup" eyebrow="Getting started">
-          <ul className="divide-y divide-border-subtle">
-            {checklist.map((s) => (
-              <li key={s.label}>
-                <Link
-                  className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm hover:underline"
-                  href={'/university/' + s.office}
-                >
-                  <span>{s.label}</span>
-                  <StatusPill status={s.ready ? 'complete' : s.required ? 'Required' : 'Pending'} />
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <details open>
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium hover:underline">
+              {checklist.filter((s) => !s.ready).length} setup tasks remaining
+            </summary>
+            <ul className="divide-y divide-border-subtle">
+              {checklist.map((s) => (
+                <li key={s.label}>
+                  <Link
+                    className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm hover:underline"
+                    href={'/university/' + s.office}
+                  >
+                    <span>{s.label}</span>
+                    <StatusPill
+                      status={s.ready ? 'complete' : s.required ? 'Required' : 'Pending'}
+                    />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </details>
         </SectionCard>
       )}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

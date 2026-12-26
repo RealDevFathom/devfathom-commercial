@@ -426,6 +426,19 @@ describe('Customers & Loyalty console', () => {
     expect(screen.queryByText('ada@example.com')).not.toBeInTheDocument();
   });
 
+  it('keeps the search input focused while typing, backspacing and clearing results', () => {
+    renderConsole();
+    const search = screen.getByLabelText('Search customers');
+    search.focus();
+    for (const value of ['A', 'Ad', 'Ada', 'Ad', '']) {
+      mocks.customers.isLoading = true;
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByRole('status', { name: 'Loading customer records' })).toBeVisible();
+      expect(search).toHaveFocus();
+      expect(search).toHaveValue(value);
+    }
+  });
+
   it('renders a useful empty state', () => {
     mocks.customers.data = { customers: [], nextCursor: null };
     renderConsole();
@@ -461,6 +474,45 @@ describe('Customers & Loyalty console', () => {
     expect(mocks.enabled.programs.at(-1)).toBe(false);
     expect(screen.queryByText('Ada Lovelace')).not.toBeInTheDocument();
   });
+
+  it.each(['cancel', 'escape', 'customer change'])(
+    'names the customer and clears the confirmation after %s',
+    async (exit) => {
+      const view = renderConsole();
+      const open = screen.getByRole('button', { name: 'Anonymize customer…' });
+      fireEvent.click(open);
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('Ada Lovelace')).toBeVisible();
+      fireEvent.change(dialog.getByLabelText('Confirmation'), { target: { value: 'ANONYMIZE' } });
+      if (exit === 'cancel') {
+        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+      } else if (exit === 'escape') {
+        fireEvent.keyDown(dialog.getByLabelText('Confirmation'), { key: 'Escape' });
+      } else {
+        const next = { id: 'customer_2', displayName: 'Grace Hopper' };
+        mocks.customers.data = {
+          customers: [{ ...mocks.initial.customers.customers[0]!, ...next }],
+          nextCursor: null,
+        };
+        mocks.detail.data = { ...mocks.initial.customer, ...next };
+        view.rerender(
+          <EntitlementsProvider value={entitlements(true)}>
+            <LoyaltyConsole />
+          </EntitlementsProvider>
+        );
+      }
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitFor(() => expect(open).toHaveFocus());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Anonymize customer…' }));
+      if (exit === 'customer change') {
+        expect(within(screen.getByRole('dialog')).getByText('Grace Hopper')).toBeVisible();
+      }
+      expect(screen.getByLabelText('Confirmation')).toHaveValue('');
+      expect(screen.getByRole('button', { name: 'Permanently anonymize' })).toBeDisabled();
+      expect(mocks.mutations.anonymize).toHaveLength(0);
+    }
+  );
 
   it('requires typed destructive confirmation before anonymizing', async () => {
     renderConsole();

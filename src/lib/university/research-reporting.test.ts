@@ -85,6 +85,7 @@ beforeAll(async () => {
       VALUES ('uni','enrol','transcript','DEG-1','registrar','2024-12-15');
     ALTER TABLE users ADD COLUMN email text, ADD COLUMN "organizationRoleId" text;
     ALTER TABLE university_people ADD COLUMN full_name text;
+    UPDATE university_people SET full_name='Sample learner';
     CREATE TABLE organization_roles ("organizationId" text, id text, key text, "isSystem" boolean);
     INSERT INTO organization_roles VALUES ('uni','advisor-role','university-advisor',true);
     INSERT INTO users("organizationId",id,name,status,"organizationRoleId") VALUES ('uni','advisor','Assigned advisor','ACTIVE','advisor-role'),
@@ -184,6 +185,14 @@ describe('Research, sponsor and reporting controls', () => {
       );
     });
     const closeInput = { grantId: String(id), reference: 'Sponsor closeout' };
+    const unpaid = await act(
+      researchOffice,
+      'grant-reconciliation',
+      { grantId: String(id) },
+      role,
+      'research'
+    );
+    expect(unpaid.csv).toContain('"RECEIVED","AWAITING_INVOICE"');
     await expect(act(researchOffice, 'close-grant', closeInput, role, 'research')).rejects.toThrow(
       'Reconcile'
     );
@@ -201,6 +210,8 @@ describe('Research, sponsor and reporting controls', () => {
       'research'
     );
     expect(statement.csv).toContain('TR-Paid');
+    expect(statement.csv).toContain('Goods status,Payment status');
+    expect(statement.csv).toContain('"RECEIVED","SETTLED"');
     expect(statement.csv).toContain('9990005');
     await act(
       researchOffice,
@@ -209,6 +220,10 @@ describe('Research, sponsor and reporting controls', () => {
       role,
       'research'
     );
+    expect(
+      (await act(researchOffice, 'grant-reconciliation', { grantId: String(id) }, role, 'research'))
+        .csv
+    ).toBe(statement.csv);
     await expect(
       act(
         researchOffice,
@@ -358,6 +373,16 @@ describe('Academic support decisions', () => {
     });
     expect(await eligible()).toBe(false);
     expect(await academicRead((db) => checkConferralEligibility(db, 'uni', 'enrol'))).toBe(false);
+    const holds = async (roleKey: string, userId: string) =>
+      (
+        await academicRead((db) =>
+          academicSupportOffice.read({ db, organizationId: 'uni', roleKey, userId, admin: false })
+        )
+      ).filter((r) => r.record === 'Hold');
+    expect(await holds(reg, 'registrar')).toContainEqual(
+      expect.objectContaining({ full_name: 'Sample learner', roll_number: expect.any(String) })
+    );
+    expect(await holds('university-advisor', 'otherTeacher')).toHaveLength(0);
     await staff('release-hold', { hold: String(id), reference: 'Released by registrar' });
     const leave = await staff('approve-leave', {
       program: 'enrol',

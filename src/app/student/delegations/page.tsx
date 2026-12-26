@@ -22,7 +22,12 @@ export default async function DelegationPage({
     throw error;
   });
   return (
-    <main dir={urdu ? 'rtl' : 'ltr'} className="mx-auto grid max-w-5xl gap-6 p-4 sm:p-8">
+    <main
+      id="main-content"
+      lang={urdu ? 'ur' : 'en'}
+      dir={urdu ? 'rtl' : 'ltr'}
+      className="mx-auto grid min-h-screen grid-cols-1 content-start bg-background text-foreground max-w-5xl gap-6 p-4 sm:p-8"
+    >
       <PageHeader
         eyebrow={<Link href={'/student' + query}>{t('Student portal', 'طلبہ پورٹل')}</Link>}
         heading={t('Guardian and sponsor access', 'سرپرست اور مالی معاون کی رسائی')}
@@ -33,7 +38,13 @@ export default async function DelegationPage({
       />
       {data.canConsent && (
         <SectionCard title={t('Authorize a recipient', 'وصول کنندہ کو اجازت دیں')}>
-          <ConsentForm urdu={urdu} challans={data.challans.map((c) => c.reference)} />
+          <ConsentForm
+            urdu={urdu}
+            challans={data.challans.map((c) => c.reference)}
+            activeGrantIds={data.outgoing
+              .filter((grant) => grant.status === 'ACTIVE')
+              .map((grant) => grant.id)}
+          />
         </SectionCard>
       )}
       {(data.canConsent || data.outgoing.length > 0) && (
@@ -48,9 +59,14 @@ export default async function DelegationPage({
                   className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-2"
                 >
                   <div>
-                    <strong>{g.recipient_email}</strong>
+                    <strong>
+                      <bdi className="wrap-anywhere">{g.recipient_email}</bdi>
+                    </strong>
                     <p>
-                      {g.challan_reference ?? t('Financial summary', 'مالی خلاصہ')} · {g.ends_on} ·{' '}
+                      <bdi className="wrap-anywhere">
+                        {g.challan_reference ?? t('Financial summary', 'مالی خلاصہ')}
+                      </bdi>{' '}
+                      · <bdi>{g.ends_on}</bdi> ·{' '}
                       {g.status === 'ACTIVE'
                         ? t('Active', 'فعال')
                         : g.status === 'EXPIRED'
@@ -85,10 +101,12 @@ export default async function DelegationPage({
                   href={'/student/delegations/' + encodeURIComponent(g.id) + query}
                 >
                   {g.student_name || t('Student', 'طالب علم')} ·{' '}
-                  {g.challan_reference ?? t('Financial summary', 'مالی خلاصہ')}
+                  <bdi className="wrap-anywhere">
+                    {g.challan_reference ?? t('Financial summary', 'مالی خلاصہ')}
+                  </bdi>
                 </Link>
                 <p>
-                  {t('Access through', 'رسائی تا تاریخ')} {g.ends_on}
+                  {t('Access through', 'رسائی تا تاریخ')} <bdi>{g.ends_on}</bdi>
                 </p>
               </li>
             ))}

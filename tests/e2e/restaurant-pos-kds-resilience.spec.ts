@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test } from '@playwright/test';
 
 import {
@@ -9,7 +10,10 @@ import {
 async function connectKds(page: import('@playwright/test').Page) {
   await installSeededTerminalCookie(page.context(), fixture.kds);
   await page.goto('/kds');
-  await page.getByLabel('Acting operator').selectOption(fixture.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Acting operator', exact: true }),
+    fixture.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
   await page.getByRole('button', { name: 'Verify PIN and unlock' }).click();
   await expect(page.getByRole('heading', { name: 'Kitchen floor' })).toBeVisible();
@@ -19,11 +23,17 @@ async function connectKds(page: import('@playwright/test').Page) {
 async function createAndFireOrder(page: import('@playwright/test').Page) {
   await installSeededTerminalCookie(page.context(), fixture.pos);
   await page.goto('/pos');
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
   await page.getByRole('button', { name: 'Unlock terminal' }).click();
-  await expect(page.getByRole('option', { name: 'Delivery' })).toBeEnabled();
-  await page.getByLabel('Channel').selectOption('TAKEAWAY');
+  const channel = page.getByRole('combobox', { name: 'Channel', exact: true });
+  await expect(
+    (await selectFieldNative(channel)).locator('option[value="DELIVERY"]')
+  ).toBeEnabled();
+  await chooseSelectField(channel, 'TAKEAWAY');
   const openedResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/restaurant/orders/open') &&
@@ -42,6 +52,10 @@ async function createAndFireOrder(page: import('@playwright/test').Page) {
 }
 
 test.describe('restaurant browser resilience', () => {
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
   test('KDS keeps stale state offline, reconnects, and refreshes server 86 availability', async ({
     page,
     browser,
@@ -78,13 +92,17 @@ test.describe('restaurant browser resilience', () => {
     });
     await installSeededTerminalCookie(posContext, fixture.pos);
     await pos.goto('/pos');
-    await pos.getByLabel('Operator', { exact: true }).selectOption(fixture.operator.staffProfileId);
+    await chooseSelectField(
+      pos.getByRole('combobox', { name: 'Operator', exact: true }),
+      fixture.operator.staffProfileId
+    );
     await pos.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
     await pos.getByRole('button', { name: 'Unlock terminal' }).click();
     await expect(
       pos.getByRole('button', { name: new RegExp(fixture.menuItem.name) })
     ).toBeDisabled();
     await assertTerminalSecretIsBrowserIsolated(pos, fixture.pos.secret);
+    await posContext.unrouteAll({ behavior: 'wait' });
     await posContext.close();
   });
 

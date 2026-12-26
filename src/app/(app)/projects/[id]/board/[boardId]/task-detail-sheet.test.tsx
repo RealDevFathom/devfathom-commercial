@@ -18,6 +18,7 @@ vi.mock('@/lib/trpc', () => ({
               procedure === 'getTaskDetail'
                 ? {
                     title: 'Synthetic task',
+                    dueDate: new Date('2027-01-28'),
                     description: null,
                     column: { name: 'To do', board: { projectId: 'project' } },
                     assignees: [{ user: { id: 'assignee', name: 'Casey' } }],
@@ -72,6 +73,7 @@ it('names task actions and connects each date field to its purpose', () => {
   openTask();
 
   expect(screen.getByLabelText('Due Date')).toHaveAttribute('type', 'date');
+  expect(screen.getByLabelText('Due Date')).toHaveValue('2027-01-28');
   expect(screen.getByLabelText('Time entry date')).toHaveAttribute('type', 'date');
   expect(screen.getByRole('button', { name: 'Remove Review label' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Remove Casey from assignees' })).toBeInTheDocument();

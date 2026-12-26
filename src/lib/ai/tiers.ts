@@ -10,7 +10,7 @@ export type AIFeature =
   | 'retention'
   | 'analytics'
   | 'periodic-owner-reports'
-  /** The weekly owner summary: always the deep model, Anthropic only, never failed over. */
+  /** Weekly owner summaries always use the deep tier. */
   | 'weekly-owner-summary'
   | 'ask-fathom'
   | 'pharmacy.marketing-assistance'

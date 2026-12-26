@@ -7,6 +7,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Skeleton } from '@/components/ui/skeleton';
 import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
+import { formatMinorGrouped } from '@/lib/pharmacy/receipt-number';
 import { trpc } from '@/lib/trpc';
 import {
   PHARMACY_WIDGET_REGISTRY,
@@ -176,7 +177,7 @@ export function OwnerCharts({
         ? new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
             .format(amount)
             .replace('K', 'k')
-        : Math.round(amount).toLocaleString('en-GB'))
+        : formatMinorGrouped(Math.abs(n)).replace(/\.00$/, ''))
     );
   };
   const href = (key: string) => {
@@ -306,7 +307,7 @@ export function OwnerCharts({
             key={branchId}
             points={days.data}
             money={money}
-            today={today}
+            today={trade.data?.today ?? today}
             unit={trade.data?.chartUnit}
             fullPeriod
           />

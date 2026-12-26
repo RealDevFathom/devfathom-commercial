@@ -169,7 +169,9 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
             ? 'Pharmacy'
             : vertical === 'restaurant'
               ? 'Restaurant'
-              : 'Property'}
+              : vertical === 'agency'
+                ? 'Agency or studio'
+                : 'Property'}
         </legend>
         {vertical === 'hotel' &&
           select('propertyMode', 'How it operates', [
@@ -185,7 +187,9 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
             ? 'Legal business name'
             : vertical === 'restaurant'
               ? 'Restaurant name'
-              : 'Property name',
+              : vertical === 'agency'
+                ? 'Agency name'
+                : 'Property name',
           'text',
           vertical === 'pharmacy'
             ? 'As printed on the licence'
@@ -193,7 +197,7 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
               ? 'Margalla Suites'
               : ''
         )}
-        {vertical === 'pharmacy' ? (
+        {vertical === 'agency' ? null : vertical === 'pharmacy' ? (
           <>
             <div className="grid gap-5 sm:grid-cols-2">
               {field(
@@ -396,7 +400,7 @@ export function RequestForm({ vertical }: { vertical: Exclude<LoginVertical, 'de
         <span>
           {vertical === 'pharmacy'
             ? 'I’m authorised to register this pharmacy and its licence.'
-            : `I own or manage this ${vertical === 'hotel' ? 'property' : 'restaurant'} and can set it up.`}
+            : `I own or manage this ${vertical === 'hotel' ? 'property' : vertical} and can set it up.`}
         </span>
       </label>
       <Button type="submit" disabled={pending} className="w-full">

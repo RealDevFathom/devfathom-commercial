@@ -59,26 +59,28 @@ it('activates the account and signs in before entering role-based landing', asyn
   );
   expect(mocks.router.refresh).toHaveBeenCalledOnce();
 });
-it.each([{ error: 'invalid' }, undefined])(
-  'returns to login when auto sign-in fails: %s',
+it.each([{ error: 'invalid' }, { ok: false }, undefined, new Error('offline')])(
+  'confirms activation and offers manual sign-in when automatic sign-in fails: %s',
   async (result) => {
-    mocks.signIn.mockResolvedValue(result);
+    if (result instanceof Error) mocks.signIn.mockRejectedValue(result);
+    else mocks.signIn.mockResolvedValue(result);
     submit();
-    await waitFor(() => expect(mocks.router.push).toHaveBeenCalledExactlyOnceWith('/login'));
-    expect(mocks.router.refresh).toHaveBeenCalledOnce();
-  }
-);
-it.each(['accept', 'signIn'] as const)(
-  'keeps the form recoverable when %s rejects',
-  async (stage) => {
-    mocks[stage].mockRejectedValue(new Error('Please try again.'));
-    submit();
-    expect(await screen.findByText('Please try again.')).toBeVisible();
+    const link = await screen.findByRole('link', { name: 'Go to sign in' });
+    expect(link).toHaveAttribute('href', '/login');
+    expect(screen.getByRole('heading', { name: 'Account created' })).toBeVisible();
+    expect(screen.queryByLabelText(/New Password/)).not.toBeInTheDocument();
     expect(mocks.router.push).not.toHaveBeenCalled();
-    expect(mocks.router.refresh).not.toHaveBeenCalled();
-    if (stage === 'accept') expect(mocks.signIn).not.toHaveBeenCalled();
+    expect(mocks.accept).toHaveBeenCalledTimes(1);
   }
 );
+
+it('keeps the form recoverable when acceptance fails', async () => {
+  mocks.accept.mockRejectedValue(new Error('Please try again.'));
+  submit();
+  expect(await screen.findByText('Please try again.')).toBeVisible();
+  expect(mocks.signIn).not.toHaveBeenCalled();
+  expect(mocks.router.push).not.toHaveBeenCalled();
+});
 
 it('associates a confirmation mismatch and submission error with the fields', async () => {
   render(<AcceptInviteForm token="invitation" />);

@@ -6,12 +6,13 @@ import { browserUuid } from '@/lib/browser-uuid';
 
 import type { inferRouterOutputs } from '@trpc/server';
 import { Download, Search, ShieldAlert } from 'lucide-react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { useEntitlements } from '@/components/entitlements-provider';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -187,8 +188,10 @@ export function LoyaltyConsole() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmation, setConfirmation] = useState('');
+  const anonymizeTrigger = useRef<HTMLButtonElement>(null);
+  const [confirmation, setConfirmation] = useState<{ customerId: string; phrase: string } | null>(
+    null
+  );
 
   const customersQuery = trpc.restaurantCustomers.list.useQuery(
     {
@@ -208,7 +211,7 @@ export function LoyaltyConsole() {
     { enabled: moduleEnabled }
   );
 
-  const customers = customersQuery.data?.customers ?? [];
+  const customers = customersQuery.isLoading ? [] : (customersQuery.data?.customers ?? []);
   const activeCustomerId =
     (selectedCustomerId && customers.some((customer) => customer.id === selectedCustomerId)
       ? selectedCustomerId
@@ -286,8 +289,7 @@ export function LoyaltyConsole() {
   });
   const anonymizeCustomer = trpc.restaurantCustomers.anonymize.useMutation({
     onSuccess: () => {
-      setConfirmOpen(false);
-      setConfirmation('');
+      setConfirmation(null);
       setSelectedCustomerId(null);
       success('Customer anonymized.', refreshLoyalty);
     },
@@ -324,9 +326,17 @@ export function LoyaltyConsole() {
     accountsQuery.error,
   ].filter(Boolean);
   const readDenied = baseErrors.some(denied);
-  const loading = [customersQuery, tagsQuery, programsQuery, accountsQuery].some(
-    (query) => query.isLoading
-  );
+  const loading = [tagsQuery, programsQuery, accountsQuery].some((query) => query.isLoading);
+  const privacyCustomer =
+    moduleEnabled &&
+    !baseErrors.length &&
+    !loading &&
+    !detailQuery.error &&
+    activeCustomerId === detailQuery.data?.id
+      ? detailQuery.data
+      : null;
+  if (confirmation && confirmation.customerId !== privacyCustomer?.id) setConfirmation(null);
+
   const programs = programsQuery.data ?? [];
   const accounts = accountsQuery.data ?? [];
   const effectiveProgram = currentProgram(programs);
@@ -557,7 +567,11 @@ export function LoyaltyConsole() {
           </div>
 
           <div className="mt-4">
-            {customers.length ? (
+            {customersQuery.isLoading ? (
+              <div role="status" aria-label="Loading customer records">
+                <Skeleton className="h-72 w-full" />
+              </div>
+            ) : customers.length ? (
               <TableRegion label="Customer search results">
                 <Table className="min-w-[34rem]">
                   <TableHeader>
@@ -987,7 +1001,7 @@ export function LoyaltyConsole() {
         </SectionCard>
 
         <SectionCard eyebrow="Privacy operations" title="Customer-scoped controls">
-          {detailQuery.data ? (
+          {privacyCustomer ? (
             <div className="space-y-5">
               <div>
                 <h3 className="font-semibold text-text-strong">Export customer data</h3>
@@ -1000,7 +1014,7 @@ export function LoyaltyConsole() {
                   variant="secondary"
                   className="mt-3 min-h-11"
                   disabled={busy}
-                  onClick={() => exportCustomer.mutate({ customerId: detailQuery.data.id })}
+                  onClick={() => exportCustomer.mutate({ customerId: privacyCustomer.id })}
                 >
                   <Download aria-hidden />
                   {exportCustomer.isPending ? 'Preparing…' : 'Export customer JSON'}
@@ -1017,7 +1031,8 @@ export function LoyaltyConsole() {
                   variant="destructive"
                   className="mt-3 min-h-11"
                   disabled={busy}
-                  onClick={() => setConfirmOpen(true)}
+                  ref={anonymizeTrigger}
+                  onClick={() => setConfirmation({ customerId: privacyCustomer.id, phrase: '' })}
                 >
                   Anonymize customer…
                 </Button>
@@ -1030,27 +1045,28 @@ export function LoyaltyConsole() {
       </div>
 
       <Dialog
-        open={confirmOpen}
+        open={!!confirmation}
         onOpenChange={(open) => {
-          if (!busy) {
-            setConfirmOpen(open);
-            if (!open) setConfirmation('');
-          }
+          if (!open && !busy) setConfirmation(null);
         }}
       >
-        <DialogContent showCloseButton={false}>
+        <DialogContent showCloseButton={false} finalFocus={anonymizeTrigger}>
           <DialogHeader>
             <DialogTitle>Confirm permanent anonymization</DialogTitle>
             <DialogDescription>
-              This cannot be undone. Identifiers and profile fields will be removed and the loyalty
-              account deactivated. Type ANONYMIZE to continue.
+              This will permanently anonymize{' '}
+              <strong>{privacyCustomer && customerName(privacyCustomer)}</strong>. Identifiers and
+              profile fields will be removed and the loyalty account deactivated. Type ANONYMIZE to
+              continue.
             </DialogDescription>
           </DialogHeader>
           <Field label="Confirmation">
             <Input
               autoFocus
-              value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
+              value={confirmation?.phrase ?? ''}
+              onChange={(event) => {
+                if (confirmation) setConfirmation({ ...confirmation, phrase: event.target.value });
+              }}
               className="mt-1 min-h-11"
               aria-describedby="anonymize-confirmation-help"
             />
@@ -1059,23 +1075,24 @@ export function LoyaltyConsole() {
             Server authorization and organization scope are rechecked before deletion.
           </p>
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              disabled={busy}
-              onClick={() => setConfirmOpen(false)}
+            <DialogClose
+              render={
+                <Button type="button" variant="outline" className="min-h-11" disabled={busy} />
+              }
             >
               Cancel
-            </Button>
+            </DialogClose>
             <Button
               type="button"
               variant="destructive"
               className="min-h-11"
-              disabled={busy || confirmation !== 'ANONYMIZE' || !detailQuery.data}
+              disabled={busy || confirmation?.phrase !== 'ANONYMIZE' || !privacyCustomer}
               onClick={() => {
-                if (detailQuery.data) {
-                  anonymizeCustomer.mutate({ customerId: detailQuery.data.id });
+                if (
+                  confirmation?.phrase === 'ANONYMIZE' &&
+                  confirmation.customerId === privacyCustomer?.id
+                ) {
+                  anonymizeCustomer.mutate({ customerId: confirmation.customerId });
                 }
               }}
             >

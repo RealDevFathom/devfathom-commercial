@@ -43,6 +43,14 @@ function invoice(overrides: Record<string, unknown> = {}) {
 }
 
 describe('InvoicePrintView', () => {
+  it('names the document and shows business dates independent of the browser timezone', () => {
+    mocks.useQuery.mockReturnValue({ data: invoice() });
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Invoice INV-497' })).toBeVisible();
+    expect(screen.getByText('Issued:').parentElement).toHaveTextContent('1 Oct 2026');
+    expect(screen.getByText('Due:').parentElement).toHaveTextContent('31 Oct 2026');
+  });
+
   it('prints the selected CRM contact under the original billing name', () => {
     mocks.useQuery.mockReturnValue({
       isLoading: false,

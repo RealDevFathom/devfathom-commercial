@@ -115,6 +115,7 @@ function menu(publicationId: string, itemName: string) {
 
 function transport({
   terms = commercialTerms,
+  publishedChannels,
   failedOpenAttempts = 0,
   openErrors = [],
   detailResponse = detail,
@@ -125,10 +126,12 @@ function transport({
   checkoutBillErrors = [],
   customerSearchGates = [],
   deliveryZoneGates = [],
+  deliveryMinimum = '0.00',
   checkoutSettled = false,
   closeError,
 }: {
   terms?: typeof commercialTerms;
+  publishedChannels?: string[];
   failedOpenAttempts?: number;
   openErrors?: { status: number; error: string }[];
   detailResponse?: OrderDetail;
@@ -147,10 +150,12 @@ function transport({
   checkoutBillErrors?: ({ status: number; error: string } | Error)[];
   customerSearchGates?: Promise<void>[];
   deliveryZoneGates?: Promise<void>[];
+  deliveryMinimum?: string;
   checkoutSettled?: boolean;
   closeError?: { status: number; error: string };
 } = {}) {
   let openAttempts = 0;
+  let successfulOpens = 0;
   let addAttempts = 0;
   let closeAttempts = 0;
   let openOrderReads = 0;
@@ -186,13 +191,23 @@ function transport({
       });
     }
     if (path.endsWith('/terminal/layout')) {
+      const activeOrderIds = openOrders
+        .filter((order) => order.activeTableIds.includes('table-1'))
+        .map((order) => order.id);
       return json({
+        publishedChannels,
         floors: [
           {
             id: 'floor-1',
             name: 'Main room',
             tables: [
-              { id: 'table-1', code: 'T1', capacity: 4, occupied: false, activeOrderIds: [] },
+              {
+                id: 'table-1',
+                code: 'T1',
+                capacity: 4,
+                occupied: activeOrderIds.length > 0,
+                activeOrderIds,
+              },
               { id: 'table-2', code: 'T2', capacity: 2, occupied: false, activeOrderIds: [] },
             ],
           },
@@ -225,7 +240,7 @@ function transport({
           {
             id: 'zone-1',
             name: 'Central',
-            minimumSubtotal: '0.00',
+            minimumSubtotal: deliveryMinimum,
             fee: '2.00',
             promisedMinutes: 30,
           },
@@ -236,13 +251,18 @@ function transport({
       const gate = customerSearchGates[customerSearchAttempts++];
       await gate;
       return json({
-        customers: [{ customerId: 'customer-1', displayName: 'Private Guest', identifiers: [] }],
+        customers: [
+          { customerId: 'customer-1', displayName: 'Private Guest', identifiers: [] },
+          { customerId: 'customer-2', displayName: 'Second Guest', identifiers: [] },
+        ],
       });
     }
     if (path.includes('/orders/delivery/addresses')) {
       return json({
         addresses: [
-          { id: 'address-1', label: 'Home', recipientName: 'Private Guest', isDefault: true },
+          path.includes('customerId=customer-2')
+            ? { id: 'address-2', label: 'Office', recipientName: 'Second Guest', isDefault: true }
+            : { id: 'address-1', label: 'Home', recipientName: 'Private Guest', isDefault: true },
         ],
       });
     }
@@ -267,6 +287,8 @@ function transport({
     }
     if (path.includes('/orders/detail')) {
       await detailGate;
+      if (path.includes('orderId=order-2'))
+        return json({ ...detailResponse, id: 'order-2', orderNumber: 43 });
       return json({
         ...detailResponse,
         status: closed ? 'PAYMENT_PENDING' : detailResponse.status,
@@ -277,13 +299,15 @@ function transport({
       if (openAttempts <= failedOpenAttempts) throw new TypeError('network failed');
       const responseError = openErrors[openAttempts - failedOpenAttempts - 1];
       if (responseError) return json({ error: responseError.error }, responseError.status);
-      return json({ orderId: 'order-1', orderNumber: 42 }, 201);
+      successfulOpens++;
+      return json({ orderId: `order-${successfulOpens}`, orderNumber: 41 + successfulOpens }, 201);
     }
     if (path.endsWith('/orders/add-item')) {
       addAttempts += 1;
       if (addAttempts <= failedAddAttempts) throw new TypeError('network failed');
       return json({ itemId: 'item-1' }, 201);
     }
+    if (path.endsWith('/orders/fire')) return json({ status: 'SENT' });
     if (path.endsWith('/orders/close')) {
       closeAttempts += 1;
       if (closeError && closeAttempts === 1) {
@@ -330,7 +354,7 @@ function transport({
   return vi.fn(fetch);
 }
 
-async function unlock(fetch: ReturnType<typeof transport>) {
+async function unlock(fetch: ReturnType<typeof transport>, deliveryOnly = false) {
   vi.stubGlobal('fetch', fetch);
   render(<OrderPad />);
 
@@ -351,6 +375,11 @@ async function unlock(fetch: ReturnType<typeof transport>) {
   fireEvent.change(screen.getByLabelText('Operator PIN'), { target: { value: '1234' } });
   fireEvent.click(screen.getByRole('button', { name: 'Unlock terminal' }));
   await screen.findByRole('heading', { name: 'Order pad' });
+  if (deliveryOnly) {
+    await screen.findByLabelText('Customer name');
+    await screen.findByRole('button', { name: /Coffee4/ });
+    return;
+  }
   await waitFor(() => expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled());
 }
 
@@ -545,7 +574,9 @@ describe('OrderPad transport', () => {
         target: { value: 'staff-2' },
       }
     );
-    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '0000' } });
+    fireEvent.change(screen.getByLabelText('Manager PIN or authenticator code'), {
+      target: { value: '0000' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
 
@@ -718,7 +749,10 @@ describe('OrderPad transport', () => {
         fetch.mock.calls.some(([input]) => String(input).endsWith('/orders/delivery/attach'))
       ).toBe(true)
     );
-    await waitFor(() => expect(screen.getByLabelText('Customer name')).toHaveValue(''));
+    const start = await screen.findByRole('button', { name: 'Start new check' });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(screen.getByLabelText('Customer name')).toHaveValue('');
     release();
     await Promise.resolve();
     expect(screen.queryByText('Private Guest')).not.toBeInTheDocument();
@@ -758,6 +792,137 @@ describe('OrderPad transport', () => {
       await screen.findByText('Delivery order 42 opened and fulfillment attached.')
     ).toBeVisible();
     expect(screen.queryByText('Order 42 active.')).not.toBeInTheDocument();
+  });
+
+  it('starts on the only published channel and keeps two deliveries for one guest separate', async () => {
+    const fetch = transport({
+      publishedChannels: ['DELIVERY'],
+      detailResponse: { ...detail, channel: 'DELIVERY', publicationId: 'draft-DELIVERY' },
+    });
+    await unlock(fetch, true);
+    expect(
+      fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('effective-menu'))
+    ).toEqual(['/api/restaurant/orders/effective-menu?channel=DELIVERY']);
+    const posted = (path: string) =>
+      fetch.mock.calls
+        .filter(([url]) => String(url).endsWith(path))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+
+    for (const [index, number] of [42, 43].entries()) {
+      const name = screen.getByLabelText('Customer name');
+      expect(name).toHaveValue('');
+      fireEvent.change(name, { target: { value: 'Private' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
+      fireEvent.change(screen.getByLabelText('Delivery instructions'), {
+        target: { value: `Delivery ${index + 1}` },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+      expect(posted('/orders/add-item')).toHaveLength(index);
+      const open = screen.getByRole('button', { name: 'Open order' });
+      expect(open).toHaveTextContent('Open order');
+      await waitFor(() => expect(open).toBeEnabled());
+      fireEvent.click(open);
+      const add = await screen.findByRole('button', { name: `Add to order #${number}` });
+      expect(add).toBeDisabled();
+      expect(screen.queryByRole('textbox', { name: 'Customer name' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Send whole order' }));
+      await screen.findByText('Order sent to kitchen.');
+      fireEvent.click(screen.getByRole('button', { name: 'Start new check' }));
+    }
+    for (const action of ['/orders/add-item', '/orders/fire']) {
+      expect(posted(action).map((item) => item.orderId)).toEqual(['order-1', 'order-2']);
+    }
+    expect(posted('/delivery/attach')).toMatchObject([
+      { orderId: 'order-1', instructions: 'Delivery 1' },
+      { orderId: 'order-2', instructions: 'Delivery 2' },
+    ]);
+  });
+
+  it('drops the delivery recipient and saved address when the search text changes', async () => {
+    await unlock(transport({ publishedChannels: ['DELIVERY'] }), true);
+    const query = screen.getByLabelText('Customer name');
+    fireEvent.change(query, { target: { value: 'Private' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
+    const address = selectFieldControl(screen.getByRole('combobox', { name: 'Saved address' }));
+    await waitFor(() => expect(address).toHaveValue('address-1'));
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled();
+    fireEvent.change(query, { target: { value: 'Another guest' } });
+    expect(address).toHaveValue('');
+    expect(screen.queryByRole('button', { name: 'Private Guest' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open order' })).toBeDisabled();
+  });
+
+  it('clears a previous guest’s instructions and zone while the next guest’s zone is loading', async () => {
+    let resolveZones!: () => void;
+    const holdZones = new Promise<void>((resolve) => (resolveZones = resolve));
+    const fetch = transport({
+      publishedChannels: ['DELIVERY'],
+      deliveryZoneGates: [Promise.resolve(), holdZones],
+    });
+    await unlock(fetch, true);
+    fireEvent.change(screen.getByLabelText('Customer name'), { target: { value: 'Guest' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
+    const zone = selectFieldControl(screen.getByRole('combobox', { name: 'Delivery zone' }));
+    const address = selectFieldControl(screen.getByRole('combobox', { name: 'Saved address' }));
+    const instructions = screen.getByLabelText('Delivery instructions');
+    await waitFor(() => expect(zone).toHaveValue('zone-1'));
+    fireEvent.change(instructions, { target: { value: 'Private access code' } });
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    const open = screen.getByRole('button', { name: 'Open order' });
+    expect(open).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Second Guest' }));
+    expect(instructions).toHaveValue('');
+    await waitFor(() => expect(address).toHaveValue('address-2'));
+    expect(zone).toHaveValue('');
+    expect(zone.querySelector('option[value="zone-1"]')).toBeNull();
+    expect(open).toBeDisabled();
+    resolveZones();
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    await screen.findByText('Delivery order 42 opened and fulfillment attached.');
+    const attach = fetch.mock.calls.find(([url]) => String(url).endsWith('/delivery/attach'));
+    const body = JSON.parse(String(attach?.[1]?.body));
+    expect(body).toMatchObject({ customerId: 'customer-2', addressId: 'address-2' });
+    expect(body).not.toHaveProperty('instructions');
+  });
+
+  it('blocks delivery writes below the zone minimum and counts modifiers before fees and tax', async () => {
+    const fetch = transport({ publishedChannels: ['DELIVERY'], deliveryMinimum: '9.00' });
+    await unlock(fetch, true);
+    fireEvent.change(screen.getByLabelText('Customer name'), { target: { value: 'Guest' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    const open = screen.getByRole('button', { name: 'Open order' });
+    expect(
+      await screen.findByText(/Item subtotal 8\.00 is below the delivery minimum of 9\.00/)
+    ).toBeVisible();
+    expect(open).toBeDisabled();
+    fireEvent.submit(open.closest('form')!);
+    expect(
+      fetch.mock.calls.filter(
+        ([url, init]) => String(url).includes('/orders/') && init?.method === 'POST'
+      )
+    ).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Oat milk/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    expect(screen.queryByText(/below the delivery minimum/)).not.toBeInTheDocument();
+    expect(open).toBeEnabled();
+    fireEvent.click(open);
+    await screen.findByText('Delivery order 42 opened and fulfillment attached.');
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/orders/open'))).toHaveLength(
+      1
+    );
   });
 
   it('announces the active order when its detail is selected directly', async () => {
@@ -884,6 +1049,44 @@ describe('OrderPad transport', () => {
     expect(screen.getByText('Coffee added locally. No request was sent.')).toBeVisible();
   });
 
+  it('keeps the unsent draft on cancel and clears the old success notice on confirmed discard', async () => {
+    const fetch = transport();
+    await unlock(fetch);
+    const before = fetch.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByText('1 × Coffee')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard draft' }));
+    expect(screen.queryByText('1 × Coffee')).not.toBeInTheDocument();
+    expect(screen.queryByText(/added locally/)).not.toBeInTheDocument();
+    expect(screen.getByText('Draft discarded.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Add to order' })).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(before);
+  });
+
+  it('keeps a parked draft separate from a resumed ticket', async () => {
+    const fetch = transport({
+      openOrders: [
+        { ...detail, channel: 'DINE_IN', activeTableIds: [], itemCount: 1, subtotal: '4.00' },
+      ],
+    });
+    await unlock(fetch);
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: /#42 · 1 item/ }));
+    await screen.findByRole('button', { name: 'Add to order #42' });
+    expect(screen.queryByRole('button', { name: 'Discard draft' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Return to draft' }));
+    expect(screen.getByText('1 × Coffee')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled();
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/orders/add-item'))).toBe(false);
+  });
+
   it('opens a composed draft directly while online and makes it the active order', async () => {
     const fetch = transport();
     await unlock(fetch);
@@ -908,9 +1111,45 @@ describe('OrderPad transport', () => {
       quantity: 1,
       modifierOptionIds: ['option-1'],
     });
-    expect(
-      screen.getByText('Tap menu items to compose. Nothing is sent until Send order.')
-    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Open order' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start new check' })).toBeVisible();
+  });
+
+  it('refreshes table occupancy on settlement and manual refresh without writing or losing the parked draft', async () => {
+    const order = {
+      ...detail,
+      channel: 'DINE_IN' as const,
+      activeTableIds: ['table-1'],
+      itemCount: 1,
+      subtotal: '4.00',
+    };
+    const openOrders = [order];
+    const fetch = transport({ openOrders, checkoutSettled: true });
+    await unlock(fetch);
+    expect(screen.getByLabelText(/T1/)).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: /#42 · 1 item/ }));
+    await screen.findByRole('button', { name: 'Add to order #42' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close order' }));
+    await screen.findByText('settled');
+
+    openOrders.pop();
+    const before = fetch.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Close checkout' }));
+    await waitFor(() => expect(screen.getByLabelText(/T1/)).toBeEnabled());
+    expect(screen.getByText('Payment complete.')).toBeVisible();
+    expect(screen.getByText('No open orders for this branch.')).toBeVisible();
+    expect(screen.getByText('1 × Coffee')).toBeVisible();
+
+    openOrders.push({ ...order, id: 'order-2', orderNumber: 43 });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('button', { name: /#43 · 1 item/ });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    expect(screen.getByLabelText(/T1/)).toBeDisabled();
+    expect(screen.getByText('1 × Coffee')).toBeVisible();
+    for (const [, init] of fetch.mock.calls.slice(before))
+      expect(init?.method ?? 'GET').toBe('GET');
   });
 
   it('starts a fresh draft once the settled check closes', async () => {
@@ -1032,6 +1271,56 @@ describe('OrderPad transport', () => {
     await screen.findByText('Queued 2');
     expect(fetch).toHaveBeenCalledTimes(callsBeforeQueue);
     expect(screen.getByText(/Checkout, tenders, refunds, drawers/)).toBeVisible();
+  });
+
+  it('reconciles a replayed check with Open orders while a new guest search is underway', async () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    const openOrders: {
+      id: string;
+      orderNumber: number;
+      status: string;
+      channel: 'DINE_IN';
+      activeTableIds: string[];
+      itemCount: number;
+      subtotal: string;
+    }[] = [];
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+    const fetch = transport({ openOrders, refreshGate });
+    await unlock(fetch);
+    fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open order' }));
+    await screen.findByText('Queued 2');
+    openOrders.push({
+      ...detail,
+      channel: 'DINE_IN',
+      activeTableIds: [],
+      itemCount: 1,
+      subtotal: '4.00',
+    });
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() =>
+      expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/open-orders'))).toHaveLength(
+        2
+      )
+    );
+    fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name: 'Channel' })), {
+      target: { value: 'DELIVERY' },
+    });
+    const query = await screen.findByLabelText('Customer name');
+    await waitFor(() => expect(query).toBeEnabled());
+    fireEvent.change(query, { target: { value: 'Next guest' } });
+    releaseRefresh();
+    await screen.findByText('Queued 0');
+    expect(await screen.findByRole('button', { name: /#42 · 1 item/ })).toBeVisible();
+    expect(query).toHaveValue('Next guest');
+    expect(screen.getByText(/Synced #42/)).toBeVisible();
+    expect(screen.queryByText('Order saved to the queue.')).not.toBeInTheDocument();
+    for (const path of ['/orders/open', '/orders/add-item']) {
+      expect(fetch.mock.calls.filter(([url]) => String(url).endsWith(path))).toHaveLength(1);
+    }
   });
 
   it('offers discard without replay for legacy drafts whose composer cannot be verified', async () => {
@@ -1259,6 +1548,7 @@ describe('OrderPad transport', () => {
         )
       ).toBe(true);
 
+      fireEvent.click(screen.getByRole('button', { name: 'Start new check' }));
       const channel = screen.getByLabelText('Channel', {
         selector: ':not([data-select-field-native][aria-hidden="true"])',
       });
@@ -1321,16 +1611,18 @@ describe('OrderPad transport', () => {
     await screen.findByText('Order 42');
     fireEvent.click(screen.getByRole('button', { name: /Pinned coffee/ }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order #42' }));
     await screen.findByText('Network request failed. Retry this action.');
-    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order #42' }));
     await waitFor(() =>
       expect(
         fetch.mock.calls.filter(([input]) => String(input).endsWith('/orders/add-item'))
       ).toHaveLength(2)
     );
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add to order' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Add to order #42' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add to order #42' }));
     await waitFor(() =>
       expect(
         fetch.mock.calls.filter(([input]) => String(input).endsWith('/orders/add-item'))
@@ -1364,7 +1656,9 @@ describe('OrderPad transport', () => {
 
     releaseDetail();
     await screen.findByText('Order 42');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start new check' })).toBeEnabled()
+    );
   });
 
   it('exposes pending state for a standalone refresh', async () => {
@@ -1548,7 +1842,7 @@ describe('OrderPad transport', () => {
     expect(await screen.findByText(priced)).toBeVisible();
   });
 
-  it('does not let F9 close the check while a void dialog is open or a field is focused', async () => {
+  it('allows F9 from Menu search but keeps other fields and dialogs in control', async () => {
     const fetch = transport({
       openOrders: [
         {
@@ -1592,14 +1886,16 @@ describe('OrderPad transport', () => {
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Void Steak' })).not.toBeInTheDocument()
     );
-    const covers = screen.getByLabelText('Covers');
-    covers.focus();
-    fireEvent.keyDown(covers, { key: 'F9' });
+    const quantity = screen.getByLabelText('Quantity');
+    quantity.focus();
+    fireEvent.keyDown(quantity, { key: 'F9' });
     expect(click).not.toHaveBeenCalled();
 
-    covers.blur();
-    screen.getByLabelText('Menu search').blur();
-    fireEvent.keyDown(window, { key: 'F9' });
+    const search = screen.getByLabelText('Menu search');
+    search.focus();
+    fireEvent.keyDown(search, { key: 'F9', ctrlKey: true });
+    expect(click).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: 'F9' });
     expect(click).toHaveBeenCalledTimes(1);
   });
 });

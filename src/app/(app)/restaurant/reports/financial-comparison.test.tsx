@@ -163,6 +163,11 @@ describe('Financial comparison contract presentation', () => {
     expect(screen.getByText('2/7 branch-days closed')).toBeInTheDocument();
     expect(screen.getByText('7/7 branch-days closed')).toBeInTheDocument();
     expect(screen.getByText(report.coverageDefinition)).toBeInTheDocument();
+    const source = 'Latest daily close for each branch and business date';
+    expect(screen.getByText(`Source: ${source}`, { exact: false })).toBeVisible();
+    expect(financialComparisonExport(report, props.branchLabel).csv).toContain(
+      `Source,${report.source},,,,${source}`
+    );
     expect(screen.getByText(/Paid-in cash is not sales/)).toBeInTheDocument();
     expect(screen.getByText(/As of: 2026-09-08T00:00:00.000Z/)).toBeInTheDocument();
     expect(screen.getByText(report.consistency.limitation)).toBeInTheDocument();

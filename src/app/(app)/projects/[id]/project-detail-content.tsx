@@ -30,6 +30,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
+import { QueryError } from '@/components/ui/query-error';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -39,6 +40,7 @@ import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
+import { daysUntilProjectDate, projectCalendarDate, projectDateInput } from '@/lib/project-dates';
 import { format } from 'date-fns';
 import { NotesContent } from '@/app/(app)/notes/notes-content';
 import {
@@ -58,15 +60,39 @@ const cardHover =
 const GHOST_WIDTHS = ['90%', '70%', '84%', '64%'];
 const DONE_RE = /done|complete|ship|closed|live|merged/i;
 
+// Project lists and dashboard cards embed both the roster and milestones.
+// A board also holds the roster used to determine eligible task assignees.
+function invalidateProjectViews(
+  utils: ReturnType<typeof trpc.useUtils>,
+  projectId: string,
+  change: 'project' | 'membership' | 'milestone'
+) {
+  utils.projects.getById.invalidate({ id: projectId });
+  utils.projects.getAll.invalidate();
+  utils.dashboard.getProjectCards.invalidate();
+  if (change !== 'milestone') {
+    utils.projects.getBoardWithTasks.invalidate();
+    utils.dashboard.getStats.invalidate();
+    utils.dashboard.getMyTasks.invalidate();
+  }
+  utils.dashboard.getUpcomingDeadlines.invalidate();
+}
+
 export function ProjectDetailContent({ projectId }: { projectId: string }) {
   const router = useRouter();
   const statusId = useId();
+  const editId = useId();
   const utils = trpc.useUtils();
   const { data: session } = useSession();
   const { enabledModules } = useEntitlements();
   const notes = enabledModules.includes('notes');
   const clients = enabledModules.includes('clients');
-  const { data: project, isLoading } = trpc.projects.getById.useQuery({ id: projectId });
+  const {
+    data: project,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.projects.getById.useQuery({ id: projectId });
 
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState('');
@@ -88,7 +114,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
 
   const updateProject = trpc.projects.update.useMutation({
     onSuccess: () => {
-      utils.projects.getById.invalidate({ id: projectId });
+      invalidateProjectViews(utils, projectId, 'project');
       setIsEditing(false);
     },
   });
@@ -100,7 +126,8 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
   useBreadcrumbLabel(projectId, project?.name);
 
   if (isLoading) return <ProjectDetailSkeleton />;
-  if (!project) return <ProjectNotFound />;
+  const loadError = isError && <QueryError subject="the project" onRetry={() => void refetch()} />;
+  if (!project) return loadError || <ProjectNotFound />;
 
   // Delete requires LEAD/ADMIN (server: assertProjectAccess manage:true) — mirror
   // the Team tab's gating so non-managers don't hit a swallowed FORBIDDEN.
@@ -123,6 +150,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
 
   return (
     <div className="space-y-6">
+      {loadError}
       <div>
         <Link
           href="/projects"
@@ -174,12 +202,8 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                   setEditName(project.name);
                   setEditDesc(project.description || '');
                   setEditStatus(project.status);
-                  setEditStart(
-                    project.startDate ? format(new Date(project.startDate), 'yyyy-MM-dd') : ''
-                  );
-                  setEditEnd(
-                    project.endDate ? format(new Date(project.endDate), 'yyyy-MM-dd') : ''
-                  );
+                  setEditStart(project.startDate ? projectDateInput(project.startDate) : '');
+                  setEditEnd(project.endDate ? projectDateInput(project.endDate) : '');
                   setEditTech(project.techStack);
                   setTechInput('');
                 }}
@@ -245,9 +269,11 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
           {(project.startDate || project.endDate) && (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
               <Calendar className="h-3.5 w-3.5" />
-              {project.startDate ? format(new Date(project.startDate), 'MMM d, yyyy') : '—'}
+              {project.startDate
+                ? format(projectCalendarDate(project.startDate), 'MMM d, yyyy')
+                : '—'}
               {' – '}
-              {project.endDate ? format(new Date(project.endDate), 'MMM d, yyyy') : '—'}
+              {project.endDate ? format(projectCalendarDate(project.endDate), 'MMM d, yyyy') : '—'}
             </span>
           )}
         </div>
@@ -266,8 +292,14 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
             <h3 className="font-display text-sm font-semibold text-foreground">Edit Project</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">Name</label>
+                <label
+                  htmlFor={`${editId}-editName`}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  Name
+                </label>
                 <input
+                  id={`${editId}-editName`}
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -295,8 +327,14 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">Description</label>
+              <label
+                htmlFor={`${editId}-editDesc`}
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                Description
+              </label>
               <textarea
+                id={`${editId}-editDesc`}
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
                 rows={3}
@@ -305,8 +343,14 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">Start Date</label>
+                <label
+                  htmlFor={`${editId}-editStart`}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  Start Date
+                </label>
                 <input
+                  id={`${editId}-editStart`}
                   type="date"
                   value={editStart}
                   onChange={(e) => setEditStart(e.target.value)}
@@ -314,8 +358,14 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">End Date</label>
+                <label
+                  htmlFor={`${editId}-editEnd`}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  End Date
+                </label>
                 <input
+                  id={`${editId}-editEnd`}
                   type="date"
                   value={editEnd}
                   onChange={(e) => setEditEnd(e.target.value)}
@@ -324,9 +374,15 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">Tech Stack</label>
+              <label
+                htmlFor={`${editId}-techInput`}
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                Tech Stack
+              </label>
               <div className="flex gap-2">
                 <input
+                  id={`${editId}-techInput`}
                   value={techInput}
                   onChange={(e) => setTechInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -357,6 +413,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                       {tech}
                       <button
                         type="button"
+                        aria-label={`Remove ${tech}`}
                         onClick={() => setEditTech((s) => s.filter((t) => t !== tech))}
                         className="text-muted-foreground hover:text-foreground"
                       >
@@ -465,13 +522,13 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                   {project.startDate && (
                     <Fact
                       label="Started"
-                      value={format(new Date(project.startDate), 'MMM d, yyyy')}
+                      value={format(projectCalendarDate(project.startDate), 'MMM d, yyyy')}
                     />
                   )}
                   {project.endDate && (
                     <Fact
                       label="Deadline"
-                      value={format(new Date(project.endDate), 'MMM d, yyyy')}
+                      value={format(projectCalendarDate(project.endDate), 'MMM d, yyyy')}
                     />
                   )}
                   {budgetLabel && <Fact label="Budget" value={budgetLabel} numeric />}
@@ -956,6 +1013,7 @@ function MilestonesTab({
 }) {
   const utils = trpc.useUtils();
   const [showAdd, setShowAdd] = useState(false);
+  const milestoneId = useId();
   const [msName, setMsName] = useState('');
   const [msDesc, setMsDesc] = useState('');
   const [msDue, setMsDue] = useState('');
@@ -966,7 +1024,7 @@ function MilestonesTab({
 
   const createMilestone = trpc.projects.createMilestone.useMutation({
     onSuccess: () => {
-      utils.projects.getById.invalidate({ id: projectId });
+      invalidateProjectViews(utils, projectId, 'milestone');
       setShowAdd(false);
       setMsName('');
       setMsDesc('');
@@ -974,10 +1032,10 @@ function MilestonesTab({
     },
   });
   const updateMilestone = trpc.projects.updateMilestone.useMutation({
-    onSuccess: () => utils.projects.getById.invalidate({ id: projectId }),
+    onSuccess: () => invalidateProjectViews(utils, projectId, 'milestone'),
   });
   const deleteMilestone = trpc.projects.deleteMilestone.useMutation({
-    onSuccess: () => utils.projects.getById.invalidate({ id: projectId }),
+    onSuccess: () => invalidateProjectViews(utils, projectId, 'milestone'),
   });
 
   return (
@@ -999,8 +1057,14 @@ function MilestonesTab({
           <CardContent className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">Name *</label>
+                <label
+                  htmlFor={`${milestoneId}-msName`}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  Name *
+                </label>
                 <input
+                  id={`${milestoneId}-msName`}
                   autoFocus
                   value={msName}
                   onChange={(e) => setMsName(e.target.value)}
@@ -1018,8 +1082,14 @@ function MilestonesTab({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-foreground">Due Date *</label>
+                <label
+                  htmlFor={`${milestoneId}-msDue`}
+                  className="mb-1 block text-xs font-medium text-foreground"
+                >
+                  Due Date *
+                </label>
                 <input
+                  id={`${milestoneId}-msDue`}
                   type="date"
                   value={msDue}
                   onChange={(e) => setMsDue(e.target.value)}
@@ -1028,8 +1098,14 @@ function MilestonesTab({
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">Description</label>
+              <label
+                htmlFor={`${milestoneId}-msDesc`}
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                Description
+              </label>
               <input
+                id={`${milestoneId}-msDesc`}
                 value={msDesc}
                 onChange={(e) => setMsDesc(e.target.value)}
                 placeholder="Optional details..."
@@ -1077,7 +1153,7 @@ function MilestonesTab({
             <span className="absolute bottom-5 left-5 top-5 w-px bg-border" aria-hidden />
           )}
           {milestones.map((ms) => {
-            const isPast = new Date(ms.dueDate) < new Date();
+            const isPast = daysUntilProjectDate(ms.dueDate) < 0;
             const isCompleted = !!ms.completedAt;
             const isEditingThis = editingId === ms.id;
             const due = deadlineMeta(new Date(ms.dueDate));
@@ -1094,20 +1170,28 @@ function MilestonesTab({
                   <div className="flex-1 space-y-3 rounded-xl border border-primary/20 bg-card p-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[10px] font-medium text-foreground">
+                        <label
+                          htmlFor={`${milestoneId}-editName`}
+                          className="mb-1 block text-[10px] font-medium text-foreground"
+                        >
                           Name
                         </label>
                         <input
+                          id={`${milestoneId}-editName`}
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                           className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[10px] font-medium text-foreground">
+                        <label
+                          htmlFor={`${milestoneId}-editDue`}
+                          className="mb-1 block text-[10px] font-medium text-foreground"
+                        >
                           Due Date
                         </label>
                         <input
+                          id={`${milestoneId}-editDue`}
                           type="date"
                           value={editDue}
                           onChange={(e) => setEditDue(e.target.value)}
@@ -1116,10 +1200,14 @@ function MilestonesTab({
                       </div>
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10px] font-medium text-foreground">
+                      <label
+                        htmlFor={`${milestoneId}-editDesc`}
+                        className="mb-1 block text-[10px] font-medium text-foreground"
+                      >
                         Description
                       </label>
                       <input
+                        id={`${milestoneId}-editDesc`}
                         value={editDesc}
                         onChange={(e) => setEditDesc(e.target.value)}
                         placeholder="Optional..."
@@ -1202,7 +1290,7 @@ function MilestonesTab({
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-xs font-medium text-foreground tabular-nums">
-                      {format(new Date(ms.dueDate), 'MMM d, yyyy')}
+                      {format(projectCalendarDate(ms.dueDate), 'MMM d, yyyy')}
                     </p>
                     {isCompleted && ms.completedAt ? (
                       <p className="mt-0.5 text-[11px] text-emerald-500 tabular-nums">
@@ -1219,7 +1307,7 @@ function MilestonesTab({
                       setEditingId(ms.id);
                       setEditName(ms.name);
                       setEditDesc(ms.description || '');
-                      setEditDue(format(new Date(ms.dueDate), 'yyyy-MM-dd'));
+                      setEditDue(projectDateInput(ms.dueDate));
                     }}
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/0 transition-all hover:!bg-secondary hover:!text-foreground group-hover:text-muted-foreground"
                     title="Edit milestone"
@@ -1467,17 +1555,17 @@ function ProjectTeamTab({
     },
     onSettled: () => {
       // Reconcile the optimistic row with the server's real one.
-      utils.projects.getById.invalidate({ id: projectId });
+      invalidateProjectViews(utils, projectId, 'membership');
     },
   });
   const removeMember = trpc.projects.removeMember.useMutation({
     onSuccess: () => {
-      utils.projects.getById.invalidate({ id: projectId });
+      invalidateProjectViews(utils, projectId, 'membership');
       setRemovingId(null);
     },
   });
   const setRole = trpc.projects.setMemberRole.useMutation({
-    onSuccess: () => utils.projects.getById.invalidate({ id: projectId }),
+    onSuccess: () => invalidateProjectViews(utils, projectId, 'membership'),
   });
 
   const memberIds = new Set(members.map((m) => m.user.id));

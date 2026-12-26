@@ -332,7 +332,7 @@ run('learner account and private documents on PostgreSQL', () => {
         const [row] = await db.$queryRaw<
           { id: string }[]
         >`INSERT INTO university_documents(organization_id,person_id,label,filename,mime,file_hash,byte_size,complete)
-          VALUES('university',${person},${label},'proof.pdf','application/pdf',${hash},20,true) RETURNING id`;
+          VALUES('university',${person},${label},${hash + '.pdf'},'application/pdf',${portalHash(hash)},20,true) RETURNING id`;
         return row.id;
       });
       const inspected = await reviewIdentity(person, { message: '' }, form('open'));
@@ -355,6 +355,41 @@ run('learner account and private documents on PostgreSQL', () => {
     await file('Qualification', 'result', 'correct-document');
     await expect(check()).rejects.toThrow('Qualification');
     await file('Qualification', 'better', 'verify-document');
+    const qualificationHistory = () =>
+      transaction(
+        'university',
+        (db) => db.$queryRaw`
+      SELECT d.filename, v.decision FROM university_documents d JOIN university_document_reviews v
+      ON d.organization_id=v.organization_id AND d.id=v.document_id
+      WHERE d.person_id=${person} AND d.label='Qualification'
+      ORDER BY d.created_at, d.id`
+      );
+    const history = [
+      { filename: 'result.pdf', decision: 'CORRECTION' },
+      { filename: 'better.pdf', decision: 'VERIFIED' },
+    ];
+    expect(await qualificationHistory()).toEqual(history);
+    // Replaying A after verified B cannot silently succeed, change the current file,
+    // or discard either review decision, even when A is renamed.
+    await expect(
+      transaction('university', (db) =>
+        beginDocument(context(db, person), {
+          label: 'Qualification',
+          filename: 'renamed.pdf',
+          mime: 'application/pdf',
+          size: 20,
+          hash: portalHash('result'),
+        })
+      )
+    ).rejects.toMatchObject({
+      status: 409,
+      details: { field: 'file', currentFilename: 'better.pdf' },
+    });
+    const afterReplay = await reviewIdentity(person, { message: '' }, form('open'));
+    expect(afterReplay.review?.documents.filter((d) => d.label === 'Qualification')).toMatchObject([
+      history[1],
+    ]);
+    expect(await qualificationHistory()).toEqual(history);
     await expect(check()).resolves.toBeUndefined();
     const requireEquivalence = () =>
       transaction('university', (db) =>
@@ -525,6 +560,44 @@ run('learner account and private documents on PostgreSQL', () => {
     ).rejects.toThrow('unavailable');
     expect((await own((ctx) => beginDocument(ctx, meta))).complete).toBe(true);
   }, 30_000);
+
+  it('rejects a late finish or retry of an upload replaced while interrupted', async () => {
+    const [p] = await transaction(
+      'university',
+      (db) =>
+        db.$queryRaw<
+          { id: string }[]
+        >`INSERT INTO university_people(organization_id,email) VALUES('university','interrupted@example.org') RETURNING id`
+    );
+    const own = <T>(f: (ctx: UniversityContext) => Promise<T>) =>
+      transaction('university', (db) => f(context(db, p.id)));
+    const upload = async (filename: string) => {
+      const bytes = Buffer.from('%PDF-1.7 ' + filename);
+      const metadata = {
+        label: 'Identity',
+        filename,
+        mime: 'application/pdf',
+        size: bytes.length,
+        hash: portalHash(bytes),
+      };
+      const { id } = await own((ctx) => beginDocument(ctx, metadata));
+      await own((ctx) => storeDocumentPart(ctx, { id, part: 0, base64: bytes.toString('base64') }));
+      return { id, metadata };
+    };
+    const stale = await upload('interrupted.pdf');
+    const current = await upload('latest.pdf');
+    await own((ctx) => finishDocument(ctx, current.id));
+    const conflict = { status: 409, details: { field: 'file', currentFilename: 'latest.pdf' } };
+    await expect(own((ctx) => finishDocument(ctx, stale.id))).rejects.toMatchObject(conflict);
+    await expect(own((ctx) => beginDocument(ctx, stale.metadata))).rejects.toMatchObject(conflict);
+    expect(await own((ctx) => beginDocument(ctx, current.metadata))).toMatchObject({
+      id: current.id,
+      complete: true,
+    });
+    await expect(own((ctx) => downloadDocument(ctx, stale.id, p.id, 'learner'))).rejects.toThrow(
+      'unavailable'
+    );
+  });
 
   it('requires separate approvals and a new one-time code for recovery, preserving the original person', async () => {
     const request = new Request('https://university.example/student');

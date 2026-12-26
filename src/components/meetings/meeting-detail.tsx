@@ -6,6 +6,8 @@
 
 import Link from 'next/link';
 import { ArrowLeft, Video, Calendar, MapPin, Repeat, Users } from 'lucide-react';
+import { OccurrenceJoinLinks } from './occurrence-join-links';
+import { QueryError } from '@/components/ui/query-error';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
@@ -42,6 +44,14 @@ export function MeetingDetail({ meetingId }: { meetingId: string }) {
         Loading meeting…
       </div>
     );
+  }
+
+  if (
+    meetingQ.error &&
+    meetingQ.error.data?.code !== 'FORBIDDEN' &&
+    meetingQ.error.data?.code !== 'NOT_FOUND'
+  ) {
+    return <QueryError subject="meeting details" onRetry={() => void meetingQ.refetch()} />;
   }
 
   if (meetingQ.error || !meetingQ.data) {
@@ -85,7 +95,7 @@ export function MeetingDetail({ meetingId }: { meetingId: string }) {
               render={<Link href="#occurrences" />}
             >
               <Video className="h-4 w-4" />
-              Choose occurrence
+              View schedule
             </Button>
           }
         />
@@ -110,12 +120,14 @@ export function MeetingDetail({ meetingId }: { meetingId: string }) {
         </CardContent>
       </Card>
 
+      <OccurrenceJoinLinks meeting={meeting} />
+
       {/* Attendance report */}
       <div>
         <div className="flex items-center gap-2 mb-3">
           <Users className="h-4 w-4 text-muted-foreground" />
           <h2 className="text-base font-semibold text-foreground">Attendance</h2>
-          {report && (
+          {report && report.heldOccurrences > 0 && (
             <span className="text-xs text-muted-foreground">
               · {report.heldOccurrences} occurrence{report.heldOccurrences === 1 ? '' : 's'} held
             </span>
@@ -124,6 +136,8 @@ export function MeetingDetail({ meetingId }: { meetingId: string }) {
 
         {reportQ.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading attendance…</p>
+        ) : reportQ.isError ? (
+          <QueryError subject="the attendance report" onRetry={() => void reportQ.refetch()} />
         ) : !report || report.attendees.length === 0 ? (
           <Card className="border-border/60">
             <CardContent className="p-6 text-sm text-muted-foreground">

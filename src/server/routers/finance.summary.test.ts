@@ -327,6 +327,7 @@ describe('finance.getFinancialSummary', () => {
     const sql = (mocks.queryRaw.mock.calls[0]?.[0] as { sql: string }).sql;
     expect(sql).toContain("i.status IN ('SENT', 'OVERDUE')");
     expect(sql).toContain('SUM(GREATEST(i.total - COALESCE(p.paid, 0), 0))');
+    expect(sql).toContain('i.total > COALESCE(p.paid, 0)');
     expect(summary.totalOutstanding).toEqual([
       { currency: 'USD', amount: 115.24 },
       { currency: 'PKR', amount: 15_000 },
@@ -334,13 +335,29 @@ describe('finance.getFinancialSummary', () => {
     expect(summary.outstandingCount).toBe(3);
   });
 
-  it('clamps the balance of an anomalously overpaid open invoice to zero', async () => {
-    mocks.queryRaw.mockResolvedValue([{ currency: 'USD', amount: 0, count: BigInt(1) }]);
+  it('counts the same outstanding invoices on Finance and the dashboard across currencies', async () => {
+    mocks.queryRaw.mockResolvedValue([
+      { currency: 'USD', amount: 100, count: BigInt(2) },
+      { currency: 'PKR', amount: 250, count: BigInt(1) },
+    ]);
+    const ctx = context('UTC');
+    const count = vi.fn().mockResolvedValue(0);
+    const dashboard = dashboardRouter.createCaller({
+      ...ctx,
+      db: { ...ctx.db, project: { count }, task: { count }, leaveRequest: { count } },
+    } as unknown as TRPCContext);
+    const { outstandingCount } = await caller('UTC').getFinancialSummary();
+    expect(outstandingCount).toBe(3);
+    expect((await dashboard.getStats()).outstandingInvoices).toBe(outstandingCount);
+  });
+
+  it('omits fully covered invoices from the outstanding count', async () => {
+    mocks.queryRaw.mockResolvedValue([]);
 
     const summary = await caller().getFinancialSummary();
 
-    expect(summary.totalOutstanding).toEqual([{ currency: 'USD', amount: 0 }]);
-    expect(summary.outstandingCount).toBe(1);
+    expect(summary.totalOutstanding).toEqual([]);
+    expect(summary.outstandingCount).toBe(0);
   });
 });
 
