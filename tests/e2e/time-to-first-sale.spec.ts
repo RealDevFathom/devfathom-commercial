@@ -168,11 +168,14 @@ async function restaurantFirstSale(
     kds.getByRole('button', { name: new RegExp(`Mark ready .* for order ${orderNumber}`) }),
     metric
   );
+  // Closing the context immediately after the click can cancel the kitchen write.
+  await expect(kds.getByText('Item marked ready.', { exact: true })).toBeVisible();
   await kdsContext.close();
 
   await page.bringToFront();
   await activate(order, metric);
   await activate(page.getByRole('button', { name: 'Mark served' }), metric);
+  await expect(page.getByText('Item marked served.', { exact: true })).toBeVisible();
   await activate(page.getByRole('button', { name: 'Close order' }), metric);
   const checkout = page.getByRole('dialog', { name: 'Collect payment', exact: true });
   await activate(checkout.getByRole('button', { name: 'Cut single bill', exact: true }), metric);
