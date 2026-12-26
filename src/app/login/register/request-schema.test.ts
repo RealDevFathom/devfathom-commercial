@@ -67,8 +67,9 @@ afterEach(() => vi.useRealTimers());
 
 it('accepts venue requests without rooms or guest times and keeps lodging checks intact', () => {
   const venue = { ...restaurant, vertical: 'hotel', propertyMode: 'Venue', city: 'Lahore' };
-  expect(workspaceRequestSchema.parse(venue).rooms).toBe('0');
-  expect(workspaceRequestSchema.parse({ ...venue, rooms: '0' }).rooms).toBe('0');
+  for (const input of [venue, { ...venue, rooms: '0' }]) {
+    expect(workspaceRequestSchema.parse(input)).toMatchObject({ vertical: 'hotel', rooms: '0' });
+  }
   expect(workspaceRequestSchema.safeParse({ ...venue, rooms: '1' }).success).toBe(false);
   expect(workspaceRequestSchema.safeParse({ ...venue, city: '' }).success).toBe(false);
   expect(
