@@ -28,7 +28,7 @@ describe('AI tiers', () => {
         standard: 'claude-sonnet-5-5',
         deep: 'claude-opus-5-5',
       },
-      openai: { cheap: 'gpt-6-luna', standard: 'gpt-6.1-sol', deep: 'gpt-6.1-sol' },
+      openai: { cheap: 'gpt-6-luna', standard: 'gpt-6.2-sol', deep: 'gpt-6.2-sol' },
       bedrock: {
         cheap: 'global.anthropic.claude-haiku-5-5',
         standard: 'global.anthropic.claude-sonnet-5-5',
@@ -50,6 +50,11 @@ describe('AI tiers', () => {
     expect(DEFAULT_BEDROCK_REGION).toBe('ap-southeast-1');
     expect(bedrockRegion({})).toBe('ap-southeast-1');
     expect(bedrockRegion({ BEDROCK_REGION: 'eu-west-1' })).toBe('eu-west-1');
+  });
+
+  it('uses long-context rates for the whole GPT-6.2 Sol request only above 272k input tokens', () => {
+    expect(listPriceFor('openai', 'gpt-6.2-sol', 272_000)).toEqual({ input: 2, output: 10 });
+    expect(listPriceFor('openai', 'gpt-6.2-sol', 272_001)).toEqual({ input: 4, output: 15 });
   });
 
   it('prices the decided models per million tokens, with no Bedrock premium', () => {

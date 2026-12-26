@@ -33,8 +33,8 @@ export const DEFAULT_MODELS = {
   },
   openai: {
     cheap: 'gpt-6-luna',
-    standard: 'gpt-6.1-sol',
-    deep: 'gpt-6.1-sol',
+    standard: 'gpt-6.2-sol',
+    deep: 'gpt-6.2-sol',
   },
   bedrock: {
     cheap: 'global.anthropic.claude-haiku-5-5',
@@ -73,6 +73,7 @@ export const DEFAULT_MODEL_PRICES_USD_PER_MTOK: Readonly<
   'anthropic:claude-sonnet-5-5': { input: 2, output: 10 },
   'anthropic:claude-opus-5-5': { input: 4, output: 20 },
   'openai:gpt-6-luna': { input: 0.1, output: 0.5 },
+  'openai:gpt-6.2-sol': { input: 2, output: 10 },
   'openai:gpt-6.1-sol': { input: 2, output: 10 },
   'bedrock:global.anthropic.claude-haiku-5-5': { input: 0.1, output: 0.5 },
   'bedrock:global.anthropic.claude-sonnet-5-5': { input: 2, output: 10 },
@@ -91,7 +92,12 @@ export const FALLBACK_PRICE_USD_PER_MTOK: Readonly<
   bedrock: { input: 16.5, output: 82.5 },
 };
 
-export function listPriceFor(provider: TieredAIProviderName, model: string) {
+export function listPriceFor(provider: TieredAIProviderName, model: string, inputTokens = 0) {
+  // Above 272k input tokens OpenAI applies the long-context rates to the whole request.
+  // https://developers.openai.com/api/docs/pricing
+  if (provider === 'openai' && model === 'gpt-6.2-sol' && inputTokens > 272_000) {
+    return { input: 4, output: 15 };
+  }
   return (
     DEFAULT_MODEL_PRICES_USD_PER_MTOK[`${provider}:${model}`] ??
     FALLBACK_PRICE_USD_PER_MTOK[provider]

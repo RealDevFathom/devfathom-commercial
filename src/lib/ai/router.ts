@@ -1483,7 +1483,7 @@ function reservationsOver(deps: RouterDependencies): RouterDependencies {
       const spentUsd =
         (await deps.spend(request.provider, request.from, request.to)) +
         pendingUsd(request.provider);
-      const price = listPriceFor(request.provider, request.model);
+      const price = listPriceFor(request.provider, request.model, request.estimatedInputTokens);
       const estimateUsd = computeAIUsageCost(
         request.estimatedInputTokens,
         request.estimatedOutputTokens,

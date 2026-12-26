@@ -318,7 +318,8 @@ describe('routing policy', () => {
       source: 'environment',
     });
     expect(settings.models.anthropic.standard).toBe('claude-sonnet-5-5');
-    expect(settings.models.openai.standard).toBe('gpt-6.1-sol');
+    expect(settings.models.openai.standard).toBe('gpt-6.2-sol');
+    expect(settings.models.openai.deep).toBe('gpt-6.2-sol');
     expect(settings.models.bedrock.standard).toBe('global.anthropic.claude-sonnet-5-5');
     expect(settings.models.bedrock.deep).toBe('global.anthropic.claude-sonnet-5-5');
   });
@@ -458,7 +459,7 @@ describe('fallback chain', () => {
     expect(calls).toEqual([
       'anthropic:claude-sonnet-5-5:null',
       'anthropic:claude-sonnet-5-5:null',
-      'openai:gpt-6.1-sol:{"store":false}',
+      'openai:gpt-6.2-sol:{"store":false}',
     ]);
     expect(sleeps).toEqual([1250]);
     expect(recorded.map((row) => row.provider)).toEqual(['openai']);

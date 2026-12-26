@@ -109,12 +109,14 @@ describe('every default model list price', () => {
       const model = rest.join(':');
       const cost = await recordProviderUsage({
         ...base,
+        inputTokens: 100_000,
+        outputTokens: 100_000,
         provider: provider as TieredAIProviderName,
         model,
       });
-      expect(cost).toBe(price.input + price.output);
+      expect(cost).toBe((price.input + price.output) / 10);
       const fb = FALLBACK_PRICE_USD_PER_MTOK[provider as TieredAIProviderName];
-      expect(cost).toBeLessThan(fb.input + fb.output);
+      expect(cost).toBeLessThan((fb.input + fb.output) / 10);
     }
   );
 });
@@ -133,6 +135,20 @@ describe('effective-date precedence of price rows', () => {
     effectiveFrom: T(effectiveFrom),
     inputUsdPerMTok: input,
     outputUsdPerMTok: output,
+  });
+
+  it('honors a saved GPT-6.2 Sol price even for long requests', async () => {
+    const usage = {
+      ...base,
+      provider: 'openai' as const,
+      model: 'gpt-6.2-sol',
+      createdAt: T('2026-11-01T00:00:00Z'),
+    };
+    expect(await recordProviderUsage(usage)).toBe(19);
+    store.prices = [
+      { ...row('2026-01-01T00:00:00Z', 3, 9), provider: 'openai', model: usage.model },
+    ];
+    expect(await recordProviderUsage(usage)).toBe(12);
   });
 
   it('uses the latest row effective at the call time', async () => {

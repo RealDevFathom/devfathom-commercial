@@ -115,7 +115,7 @@ function openaiStream(text: string) {
     id: 'resp_e2e',
     object: 'response',
     created_at: 1_793_000_000,
-    model: 'gpt-6.1-sol',
+    model: 'gpt-6.2-sol',
     status: 'completed',
     output: [],
     incomplete_details: null,
@@ -346,8 +346,10 @@ describe('Ask Fathom through the routed providers (offline end to end)', () => {
     ]);
     const openai = calls.at(-1)!;
     expect(openai.headers.get('authorization')).toBe('Bearer test-openai-key-from-secrets-manager');
-    expect(openai.body).toMatchObject({ model: 'gpt-6.1-sol', store: false });
-    expect(recorded.map((row) => row.provider)).toEqual(['openai']);
+    expect(openai.body).toMatchObject({ model: 'gpt-6.2-sol', store: false });
+    expect(recorded).toEqual([
+      expect.objectContaining({ provider: 'openai', model: 'gpt-6.2-sol', feature: 'ask-fathom' }),
+    ]);
   });
 
   it('falls back to the Bedrock global profile from ap-southeast-1, signed by the AWS credential chain, with personal data masked', async () => {

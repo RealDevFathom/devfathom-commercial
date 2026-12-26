@@ -7,7 +7,7 @@ DevFathom sends AI calls (Ask Fathom, growth insights, owner reports, and other 
 through one **routed chain** of three providers, in this order:
 
 1. **Anthropic API**: `claude-sonnet-5-5` for everything by default.
-2. **OpenAI API**: `gpt-6.1-sol` through the Responses API, with `store: false`.
+2. **OpenAI API**: `gpt-6.2-sol` through the Responses API, with `store: false`.
 3. **Amazon Bedrock**: the global cross-Region profiles `global.anthropic.claude-sonnet-5-5`
    and `global.anthropic.claude-haiku-5-5`, called from `ap-southeast-1`, with personal data
    masked before the request is sent.
@@ -128,7 +128,7 @@ Each feature has a tier (`src/lib/ai/tiers.ts`):
 | Provider  | `cheap`                                                                 | `standard`                           | `deep`                                                                   |
 | --------- | ----------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------ |
 | Anthropic | `claude-haiku-5-5` (only with `AF_HAIKU_LOOKUPS=true`)                  | `claude-sonnet-5-5`                  | `claude-opus-5-5` (weekly owner summary and opted-in deep strategy only) |
-| OpenAI    | `gpt-6-luna` (only with `AF_HAIKU_LOOKUPS=true`)                        | `gpt-6.1-sol`                        | `gpt-6.1-sol`                                                            |
+| OpenAI    | `gpt-6-luna` (only with `AF_HAIKU_LOOKUPS=true`)                        | `gpt-6.2-sol`                        | `gpt-6.2-sol`                                                            |
 | Bedrock   | `global.anthropic.claude-haiku-5-5` (only with `AF_HAIKU_LOOKUPS=true`) | `global.anthropic.claude-sonnet-5-5` | `global.anthropic.claude-sonnet-5-5`                                     |
 
 - **The default model.** `claude-sonnet-5-5` answers everything unless a rule below applies.
@@ -300,10 +300,16 @@ turn.` without running.
   | ------------------------------------- | ----------------- | ----------------- |
   | `claude-sonnet-5-5`                   | 2                 | 10                |
   | `claude-opus-5-5`                     | 4                 | 20                |
+  | `gpt-6.2-sol` (≤272,000 input tokens) | 2                 | 10                |
+  | `gpt-6.2-sol` (>272,000 input tokens) | 4                 | 15                |
   | `gpt-6.1-sol`                         | 2                 | 10                |
   | `claude-haiku-5-5`                    | 0.10              | 0.50              |
   | `gpt-6-luna`                          | 0.10              | 0.50              |
   | Bedrock `global.anthropic.*` profiles | first-party price | first-party price |
+
+  [OpenAI's long-context rates](https://developers.openai.com/api/docs/pricing) apply to
+  the entire GPT-6.2 Sol request above 272,000 input tokens. Reservations use the estimated
+  input count and settlement uses the actual count.
 
   The Bedrock global profiles cost the same as the first-party models, with no premium.
 
@@ -608,7 +614,7 @@ Run this on the develop (staging) environment after rollout. You need:
 4. **Forced first-provider failure falls back.** Run `bun run ai:smoke` on the host (see
    "Live check"). Its fallback check gives Anthropic a model id that does not exist **in the
    script's own process**:
-   - The routed answer comes from `openai` with `gpt-6.1-sol`.
+   - The routed answer comes from `openai` with `gpt-6.2-sol`.
    - The script's log shows `[ai-router] provider attempt failed` with
      `provider: 'anthropic'` and `next: 'next'`.
 
