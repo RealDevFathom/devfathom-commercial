@@ -31,7 +31,8 @@ import { Stat } from '@/components/ui/stat';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { financeCsvCell } from './finance-csv';
+import { QueryError } from '@/components/ui/query-error';
+import { financeCsvCell, readTransactionExport } from './finance-csv';
 import { useFinanceLinks } from '@/components/finance/use-finance-links';
 import { CurrencyField, type BillingCurrency } from '@/components/finance/billing-fields';
 import { invoiceRecipientName } from '@/lib/finance/invoice-display';
@@ -75,9 +76,17 @@ const categoryLabels: Record<string, string> = {
   MISCELLANEOUS: 'Miscellaneous',
 };
 
+function invalidateLedger(utils: ReturnType<typeof trpc.useUtils>) {
+  utils.finance.getTransactions.invalidate();
+  utils.finance.getFinancialSummary.invalidate();
+  utils.finance.getPnlReport.invalidate();
+  utils.finance.getBudgetVsActuals.invalidate();
+  utils.dashboard.getStats.invalidate();
+  utils.dashboard.getRevenueChart.invalidate();
+}
+
 export function FinanceContent() {
   const summary = trpc.finance.getFinancialSummary.useQuery();
-  const transactions = trpc.finance.getTransactions.useQuery({});
 
   return (
     <div className="space-y-6">
@@ -87,6 +96,9 @@ export function FinanceContent() {
         description="Totals below cover transactions and invoice payments recorded in Finance."
       />
 
+      {summary.isError && (
+        <QueryError subject="the financial summary" onRetry={() => void summary.refetch()} />
+      )}
       {/* KPI Summary */}
       {summary.isLoading ? (
         <div className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border-subtle bg-border-subtle sm:grid-cols-2 lg:grid-cols-4">
@@ -145,8 +157,8 @@ export function FinanceContent() {
       )}
       <OperationalFinance />
       {/* Tabs */}
-      <Tabs defaultValue="transactions" className="space-y-5">
-        <TabsList>
+      <Tabs defaultValue="transactions" className="min-w-0 space-y-5">
+        <TabsList className="max-w-full justify-start overflow-x-auto">
           <TabsTrigger value="transactions">Transactions</TabsTrigger>
           <TabsTrigger value="invoices">Invoices</TabsTrigger>
           <TabsTrigger value="pnl">P&L Report</TabsTrigger>
@@ -155,7 +167,7 @@ export function FinanceContent() {
 
         {/* TRANSACTIONS */}
         <TabsContent value="transactions">
-          <TransactionsTab transactions={transactions.data} isLoading={transactions.isLoading} />
+          <TransactionsTab />
         </TabsContent>
 
         {/* INVOICES */}
@@ -224,68 +236,76 @@ type TransactionData = {
   client: { id: string; name: string } | null;
 };
 
-function TransactionsTab({
-  transactions,
-  isLoading,
-}: {
-  transactions: TransactionData[] | undefined;
-  isLoading: boolean;
-}) {
+function TransactionsTab() {
   const utils = trpc.useUtils();
   const [showAdd, setShowAdd] = useState(false);
   const addTransactionTrigger = useRef<HTMLButtonElement>(null);
   const timeZone = useWorkspaceTimeZone();
   const [filter, setFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>('ALL');
 
-  const invalidateFinance = useCallback(() => {
-    utils.finance.getTransactions.invalidate();
-    utils.finance.getFinancialSummary.invalidate();
-  }, [utils]);
+  const type = filter === 'ALL' ? undefined : filter;
+  const {
+    data: filtered = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = trpc.finance.getTransactions.useQuery({ type });
+  const [exporting, setExporting] = useState(false);
+  const [exportFailed, setExportFailed] = useState(false);
 
-  const filtered = useMemo(
-    () => transactions?.filter((t) => filter === 'ALL' || t.type === filter) ?? [],
-    [transactions, filter]
-  );
+  const invalidateFinance = useCallback(() => invalidateLedger(utils), [utils]);
 
-  // IMP-FIN-06: export the currently-filtered transactions to CSV.
-  const exportCsv = useCallback(() => {
-    const header = [
-      'Date',
-      'Type',
-      'Amount',
-      'Currency',
-      'Category',
-      'Description',
-      'Project',
-      'Client',
-    ];
-    const rows = filtered.map((t) => [
-      workspaceToday(timeZone, new Date(t.date)),
-      t.type,
-      Number(t.amount),
-      t.currency,
-      t.category ?? '',
-      t.description,
-      t.project?.name ?? '',
-      t.client?.name ?? '',
-    ]);
-    const csv = [header, ...rows].map((r) => r.map(financeCsvCell).join(',')).join('\r\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `transactions-${workspaceToday(timeZone)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [filtered, timeZone]);
+  async function exportCsv() {
+    setExporting(true);
+    setExportFailed(false);
+    try {
+      const transactions = await readTransactionExport((cursor, limit) =>
+        utils.client.finance.getTransactions.query({ type, cursor, limit })
+      );
+      const header = [
+        'Date',
+        'Type',
+        'Amount',
+        'Currency',
+        'Category',
+        'Description',
+        'Project',
+        'Client',
+      ];
+      const rows = transactions.map((t) => [
+        workspaceToday(timeZone, new Date(t.date)),
+        t.type,
+        Number(t.amount),
+        t.currency,
+        t.category ?? '',
+        t.description,
+        t.project?.name ?? '',
+        t.client?.name ?? '',
+      ]);
+      const csv = [header, ...rows].map((r) => r.map(financeCsvCell).join(',')).join('\r\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `transactions-${workspaceToday(timeZone)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setExportFailed(true);
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">
           {(['ALL', 'INCOME', 'EXPENSE'] as const).map((f) => (
             <button
               key={f}
               onClick={() => setFilter(f)}
+              disabled={exporting}
               className={cn(
                 'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
                 filter === f
@@ -297,15 +317,15 @@ function TransactionsTab({
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={exportCsv}
-            disabled={filtered.length === 0}
+            disabled={isError || isFetching || exporting || filtered.length === 0}
             className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40"
             title="Export the filtered transactions to CSV"
           >
             <FileText className="h-3.5 w-3.5" />
-            Export CSV
+            {exporting ? 'Exporting…' : 'Export CSV'}
           </button>
           <button
             ref={addTransactionTrigger}
@@ -318,6 +338,13 @@ function TransactionsTab({
         </div>
       </div>
 
+      {exportFailed && (
+        <p role="alert" className="text-sm text-destructive">
+          Couldn’t export all transactions. Try exporting again.
+        </p>
+      )}
+      {isError && <QueryError subject="transactions" onRetry={() => void refetch()} />}
+
       {showAdd && (
         <AddTransactionForm
           onDismiss={() => {
@@ -328,28 +355,30 @@ function TransactionsTab({
         />
       )}
 
-      <Card className="border-border/60">
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="p-6 space-y-3">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-12 w-full" />
-              ))}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="py-16 text-center">
-              <Receipt className="mx-auto h-10 w-10 text-muted-foreground/20" />
-              <p className="mt-3 text-sm text-muted-foreground">No transactions found</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-border/60">
-              {filtered.map((t) => (
-                <TransactionRow key={t.id} t={t} onInvalidate={invalidateFinance} />
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      {(!isError || filtered.length > 0) && (
+        <Card className="border-border/60">
+          <CardContent className="p-0">
+            {isLoading ? (
+              <div className="p-6 space-y-3">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <Skeleton key={i} className="h-12 w-full" />
+                ))}
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="py-16 text-center">
+                <Receipt className="mx-auto h-10 w-10 text-muted-foreground/20" />
+                <p className="mt-3 text-sm text-muted-foreground">No transactions found</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-border/60">
+                {filtered.map((t) => (
+                  <TransactionRow key={t.id} t={t} onInvalidate={invalidateFinance} />
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -467,21 +496,21 @@ const TransactionRow = memo(function TransactionRow({
   }
 
   return (
-    <div className="flex items-center gap-4 px-6 py-3.5 group hover:bg-secondary/30 transition-colors">
+    <div className="flex flex-wrap items-center gap-2 px-4 py-3.5 sm:gap-4 sm:px-6 group hover:bg-secondary/30 transition-colors">
       <div
         className={cn(
           'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
-          t.type === 'INCOME' ? 'bg-emerald-500/10' : 'bg-red-500/10'
+          t.type === 'INCOME' ? 'bg-success/10' : 'bg-destructive/10'
         )}
       >
         {t.type === 'INCOME' ? (
-          <ArrowDownLeft className="h-4 w-4 text-emerald-500" />
+          <ArrowDownLeft className="h-4 w-4 text-success" />
         ) : (
-          <ArrowUpRight className="h-4 w-4 text-red-500" />
+          <ArrowUpRight className="h-4 w-4 text-destructive" />
         )}
       </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-foreground truncate">{t.description}</p>
+      <div className="min-w-0 flex-1 basis-2/3 break-words sm:basis-0">
+        <p className="text-sm font-medium text-foreground sm:truncate">{t.description}</p>
         <p className="text-xs text-muted-foreground">
           {t.category ? categoryLabels[t.category] || t.category : ''}
           {t.project ? ` · ${t.project.name}` : ''}
@@ -495,7 +524,7 @@ const TransactionRow = memo(function TransactionRow({
       <span
         className={cn(
           'text-sm font-semibold tabular-nums shrink-0',
-          t.type === 'INCOME' ? 'text-emerald-500' : 'text-foreground'
+          t.type === 'INCOME' ? 'text-success' : 'text-foreground'
         )}
       >
         {t.type === 'INCOME' ? '+' : '-'}
@@ -511,7 +540,7 @@ const TransactionRow = memo(function TransactionRow({
               setECategory(t.category || '');
               setIsEditing(true);
             }}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!bg-secondary hover:!text-foreground transition-all shrink-0"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:!bg-secondary hover:!text-foreground transition-all shrink-0"
             title="Edit"
           >
             <Pencil className="h-3.5 w-3.5" />
@@ -519,7 +548,7 @@ const TransactionRow = memo(function TransactionRow({
           <button
             aria-label={`Delete transaction: ${t.description}`}
             onClick={() => deleteTransaction.mutate({ id: t.id })}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground focus-visible:text-destructive hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground focus-visible:text-destructive hover:!text-destructive hover:!bg-destructive/10 transition-all shrink-0"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -551,8 +580,7 @@ function AddTransactionForm({
 
   const createTransaction = trpc.finance.createTransaction.useMutation({
     onSuccess: () => {
-      utils.finance.getTransactions.invalidate();
-      utils.finance.getFinancialSummary.invalidate();
+      invalidateLedger(utils);
       onSaved();
     },
   });
@@ -645,7 +673,7 @@ function AddTransactionForm({
               )}
             />
             {amountTooLarge && (
-              <p className="mt-1 text-xs text-red-500">Max amount is 9,999,999,999.99</p>
+              <p className="mt-1 text-xs text-destructive">Max amount is 9,999,999,999.99</p>
             )}
           </div>
           <div>
@@ -755,7 +783,7 @@ function AddTransactionForm({
         </div>
 
         {createTransaction.error && (
-          <p className="text-xs text-red-500">{createTransaction.error.message}</p>
+          <p className="text-xs text-destructive">{createTransaction.error.message}</p>
         )}
 
         <div className="flex justify-end gap-2 pt-1">
@@ -795,7 +823,7 @@ function RecurringTab() {
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   // Query lives here so it only fires when the Recurring tab mounts.
-  const { data, isLoading } = trpc.finance.getRecurringExpenses.useQuery();
+  const { data, isLoading, isError, refetch } = trpc.finance.getRecurringExpenses.useQuery();
   const [showAdd, setShowAdd] = useState(false);
 
   const deleteRecurring = trpc.finance.deleteRecurringExpense.useMutation({
@@ -817,8 +845,7 @@ function RecurringTab() {
   const postDue = trpc.finance.postDueRecurringExpenses.useMutation({
     onSuccess: (r) => {
       utils.finance.getRecurringExpenses.invalidate();
-      utils.finance.getBudgetVsActuals.invalidate();
-      utils.finance.getTransactions.invalidate();
+      invalidateLedger(utils);
       setPostResult(
         r.posted > 0
           ? `Posted ${r.posted} transaction${r.posted === 1 ? '' : 's'} from due cycles.`
@@ -854,12 +881,15 @@ function RecurringTab() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{data?.length ?? 0} active subscriptions</p>
-        <div className="flex items-center gap-2">
+      {isError && <QueryError subject="recurring expenses" onRetry={() => void refetch()} />}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {data && (
+          <p className="text-sm text-muted-foreground">{data.length} active subscriptions</p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => postDue.mutate()}
-            disabled={postDue.isPending}
+            disabled={postDue.isPending || isError}
             className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
             title="Post any due billing cycles as expense transactions"
           >
@@ -900,6 +930,9 @@ function RecurringTab() {
         </Card>
       )}
       {/* IMP-FIN-03: budget vs. actuals rollup for budgeted projects. */}
+      {canReadBudgets && budgetQ.isError && (
+        <QueryError subject="project budgets" onRetry={() => void budgetQ.refetch()} />
+      )}
       {canReadBudgets && budgetQ.data && budgetQ.data.length > 0 && (
         <Card className="border-border/60">
           <CardContent className="p-5 space-y-3">
@@ -912,7 +945,7 @@ function RecurringTab() {
                     <span
                       className={cn(
                         'tabular-nums',
-                        b.overBudget ? 'text-red-500 font-semibold' : 'text-muted-foreground'
+                        b.overBudget ? 'text-destructive font-semibold' : 'text-muted-foreground'
                       )}
                     >
                       {/* Spend stays per currency; currencies are never added (N9.4). */}
@@ -928,7 +961,7 @@ function RecurringTab() {
                     <div
                       className={cn(
                         'h-full rounded-full',
-                        b.overBudget ? 'bg-red-500' : 'bg-primary'
+                        b.overBudget ? 'bg-destructive' : 'bg-primary'
                       )}
                       style={{
                         width: `${Math.min(100, b.pct ?? Math.max(0, ...b.spent.map((s) => s.pct)))}%`,
@@ -1086,69 +1119,71 @@ function RecurringTab() {
         </Card>
       )}
 
-      <Card className="border-border/60">
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="p-6 space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-14 w-full rounded-xl" />
-              ))}
-            </div>
-          ) : data?.length ? (
-            <div className="divide-y divide-border/60">
-              {data.map((exp) => (
-                <div
-                  key={exp.id}
-                  className="flex items-center justify-between px-6 py-3.5 group hover:bg-secondary/30 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/10">
-                      <RefreshCw className="h-4 w-4 text-blue-500" />
+      {(!isError || !!data?.length) && (
+        <Card className="border-border/60">
+          <CardContent className="p-0">
+            {isLoading ? (
+              <div className="p-6 space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-14 w-full rounded-xl" />
+                ))}
+              </div>
+            ) : data?.length ? (
+              <div className="divide-y divide-border/60">
+                {data.map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 break-words px-4 sm:px-6 py-3.5 group hover:bg-secondary/30 transition-colors"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10">
+                        <RefreshCw className="h-4 w-4 text-primary" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium text-foreground">{exp.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {exp.vendorName ? `${exp.vendorName} · ` : ''}
+                          {exp.intervalLabel === 'Interval not supported' ? (
+                            <StatusPill status={exp.intervalLabel} tone="warning" />
+                          ) : (
+                            exp.intervalLabel
+                          )}{' '}
+                          &middot; {categoryLabels[exp.category] || exp.category}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{exp.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {exp.vendorName ? `${exp.vendorName} · ` : ''}
-                        {exp.intervalLabel === 'Interval not supported' ? (
-                          <StatusPill status={exp.intervalLabel} tone="warning" />
-                        ) : (
-                          exp.intervalLabel
-                        )}{' '}
-                        &middot; {categoryLabels[exp.category] || exp.category}
-                      </p>
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <p className="text-sm font-semibold text-foreground tabular-nums">
+                          {moneyLabel(Number(exp.amount), exp.currency)}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Next: {formatWorkspaceDate(exp.nextDueDate, timeZone)}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => deleteRecurring.mutate({ id: exp.id })}
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:!text-destructive hover:!bg-destructive/10 transition-all shrink-0"
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <div className="text-right">
-                      <p className="text-sm font-semibold text-foreground tabular-nums">
-                        {moneyLabel(Number(exp.amount), exp.currency)}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        Next: {formatWorkspaceDate(exp.nextDueDate, timeZone)}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => deleteRecurring.mutate({ id: exp.id })}
-                      className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
-                      title="Remove"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="py-16 text-center">
-              <RefreshCw className="mx-auto h-10 w-10 text-muted-foreground/20" />
-              <p className="mt-3 text-sm text-muted-foreground">No recurring expenses</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Add subscriptions and recurring costs to track them
-              </p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                ))}
+              </div>
+            ) : (
+              <div className="py-16 text-center">
+                <RefreshCw className="mx-auto h-10 w-10 text-muted-foreground/20" />
+                <p className="mt-3 text-sm text-muted-foreground">No recurring expenses</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Add subscriptions and recurring costs to track them
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -1189,22 +1224,25 @@ type PayableInvoice = {
 
 function InvoicePaymentsPanel() {
   const utils = trpc.useUtils();
-  const { data: invoices, isLoading } = trpc.finance.getInvoices.useQuery();
+  const { data: invoices, isLoading, isError } = trpc.finance.getInvoices.useQuery();
 
   const invalidate = useCallback(() => {
     utils.finance.getInvoices.invalidate();
-    utils.finance.getFinancialSummary.invalidate();
+    utils.finance.getInvoiceById.invalidate();
+    utils.clients.getById.invalidate();
+    utils.clients.getAll.invalidate();
   }, [utils]);
 
   const invalidatePayment = useCallback(() => {
     invalidate();
-    utils.finance.getTransactions.invalidate();
+    invalidateLedger(utils);
   }, [invalidate, utils]);
 
   const [overdueMsg, setOverdueMsg] = useState<string | null>(null);
   const markOverdue = trpc.finance.markOverdueInvoices.useMutation({
     onSuccess: (r) => {
       invalidate();
+      utils.finance.getFinancialSummary.invalidate();
       setOverdueMsg(
         r.count > 0
           ? `Flagged ${r.count} invoice${r.count === 1 ? '' : 's'} as overdue.`
@@ -1222,10 +1260,11 @@ function InvoicePaymentsPanel() {
     [invoices]
   );
 
+  if (isError && !invoices?.length) return null;
   return (
     <Card className="border-border/60">
       <CardContent className="p-0">
-        <div className="flex items-center justify-between gap-3 border-b border-border/60 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10">
               <Wallet className="h-4 w-4 text-primary" />
@@ -1297,7 +1336,8 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
     <div className={cn('bg-card transition-colors', expanded && 'bg-secondary/20')}>
       <button
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-4 px-6 py-3.5 text-left transition-colors hover:bg-secondary/30"
+        aria-expanded={expanded}
+        className="flex w-full flex-wrap items-center gap-3 px-4 sm:px-6 py-3.5 text-left transition-colors hover:bg-secondary/30"
       >
         <ChevronDown
           className={cn(
@@ -1306,7 +1346,9 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           )}
         />
         <div className="min-w-0 flex-1">
-          <p className="font-mono text-sm font-semibold text-foreground">{inv.invoiceNumber}</p>
+          <p className="font-mono text-sm font-semibold text-foreground break-all">
+            {inv.invoiceNumber}
+          </p>
           <p className="truncate text-xs text-muted-foreground">{invoiceRecipientName(inv)}</p>
         </div>
         <span
@@ -1322,7 +1364,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           {isOverdue && <AlertTriangle className="h-3 w-3" />}
           {isOverdue ? 'Overdue' : isPaid ? 'Paid' : 'Sent'}
         </span>
-        <div className="hidden shrink-0 text-right sm:block">
+        <div className="ml-auto shrink-0 text-right">
           <p className="text-xs text-muted-foreground">
             Paid {moneyLabel(inv.amountPaid, inv.currency)}
           </p>
@@ -1332,14 +1374,18 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
               fullyPaid ? 'text-success' : isOverdue ? 'text-destructive' : 'text-foreground'
             )}
           >
-            {fullyPaid ? 'Paid in full' : `${moneyLabel(inv.balance, inv.currency)} due`}
+            {total === 0
+              ? 'No payment due'
+              : fullyPaid
+                ? 'Paid in full'
+                : `${moneyLabel(inv.balance, inv.currency)} due`}
           </p>
         </div>
       </button>
 
       {expanded && (
         <div className="space-y-4 border-t border-border/60 px-6 py-4">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <PaymentStat label="Invoice total" value={moneyLabel(total, inv.currency)} />
             <PaymentStat
               label="Paid"
@@ -1363,7 +1409,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
             <p className="text-xs text-muted-foreground">No payments recorded yet.</p>
           )}
 
-          {!isPaid && (
+          {!isPaid && !fullyPaid && (
             <AddPaymentForm
               invoiceId={inv.id}
               currency={inv.currency}

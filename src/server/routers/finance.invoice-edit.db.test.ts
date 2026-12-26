@@ -118,6 +118,31 @@ run('agency invoice edits with recorded payments', () => {
     }
   });
 
+  it('excludes a covered invoice from manual and bulk overdue flags until the payment is reversed', async () => {
+    const { id } = await sentInvoice();
+    const api = caller();
+    const receipt = await api.addPayment({
+      invoiceId: id,
+      amount: 100,
+      idempotencyKey: randomUUID(),
+    });
+    const updated = await api.updateInvoice({
+      id,
+      items: items(1500),
+      discount: 1400,
+      dueDate: new Date('2020-01-01T00:00:00Z'),
+    });
+    expect(updated.balance).toBe(0);
+    await expect(api.updateInvoiceStatus({ id, status: 'OVERDUE' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(await api.markOverdueInvoices()).toEqual({ count: 0 });
+    expect((await api.getInvoiceById({ id }))?.status).toBe('SENT');
+    await api.deletePayment({ id: receipt.payment.id });
+    expect(await api.markOverdueInvoices()).toEqual({ count: 1 });
+    expect((await api.getInvoiceById({ id }))?.status).toBe('OVERDUE');
+  });
+
   it.each(['payment', 'edit'])('serializes a competing %s first', async (first) => {
     const { id } = await sentInvoice();
     const pay = (api: ReturnType<typeof caller>) =>

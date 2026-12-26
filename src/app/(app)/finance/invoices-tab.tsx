@@ -34,7 +34,8 @@ import {
   invoiceTotalLabel,
   type InvoiceTotal,
 } from '@/lib/finance/invoice-display';
-import { format } from 'date-fns';
+import { formatWorkspaceDate } from '@/lib/timezone';
+import { QueryError } from '@/components/ui/query-error';
 
 const statusConfig: Record<string, { bg: string; label: string }> = {
   DRAFT: { bg: 'bg-muted text-muted-foreground', label: 'Draft' },
@@ -55,6 +56,7 @@ type InvoiceRowData = InvoiceTotal & {
   id: string;
   invoiceNumber: string;
   status: InvoiceStatusValue;
+  balance: number;
   dueDate: Date | string;
   client?: { name: string } | null;
   billingName: string | null;
@@ -64,7 +66,7 @@ type InvoiceRowData = InvoiceTotal & {
 export function InvoicesTab() {
   const showProject = useEntitlements().enabledModules.includes('projects');
   const utils = trpc.useUtils();
-  const { data: invoices, isLoading } = trpc.finance.getInvoices.useQuery();
+  const { data: invoices, isLoading, isError, refetch } = trpc.finance.getInvoices.useQuery();
   const [showCreate, setShowCreate] = useState(false);
   const newInvoiceButton = useRef<HTMLButtonElement>(null);
 
@@ -85,6 +87,10 @@ export function InvoicesTab() {
     },
     onSettled: () => {
       utils.finance.getFinancialSummary.invalidate();
+      utils.finance.getInvoiceById.invalidate();
+      utils.dashboard.getStats.invalidate();
+      utils.clients.getById.invalidate();
+      utils.clients.getAll.invalidate();
     },
   });
 
@@ -130,7 +136,9 @@ export function InvoicesTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{invoices?.length ?? 0} invoices</p>
+        <p className="text-sm text-muted-foreground">
+          {invoices && `${invoices.length} invoice${invoices.length === 1 ? '' : 's'}`}
+        </p>
         <button
           ref={newInvoiceButton}
           onClick={() => setShowCreate(true)}
@@ -150,79 +158,82 @@ export function InvoicesTab() {
         />
       )}
 
-      <Card className="border-border/60">
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="p-6 space-y-3">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-14 w-full" />
-              ))}
-            </div>
-          ) : !invoices?.length ? (
-            <div className="py-16 text-center">
-              <FileText className="mx-auto h-10 w-10 text-muted-foreground/20" />
-              <p className="mt-3 text-sm text-muted-foreground">No invoices yet</p>
-            </div>
-          ) : (
-            <div
-              role="table"
-              aria-label="Invoices"
-              aria-rowcount={invoices.length + 1}
-              className="divide-y divide-border/60"
-            >
+      {isError && <QueryError subject="invoices" onRetry={() => void refetch()} />}
+      {(!isError || !!invoices?.length) && (
+        <Card className="border-border/60">
+          <CardContent className="p-0">
+            {isLoading ? (
+              <div className="p-6 space-y-3">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Skeleton key={i} className="h-14 w-full" />
+                ))}
+              </div>
+            ) : !invoices?.length ? (
+              <div className="py-16 text-center">
+                <FileText className="mx-auto h-10 w-10 text-muted-foreground/20" />
+                <p className="mt-3 text-sm text-muted-foreground">No invoices yet</p>
+              </div>
+            ) : (
               <div
-                role="row"
-                aria-rowindex={1}
-                className={cn(
-                  'sr-only gap-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground md:not-sr-only md:grid md:px-6 md:py-3',
-                  invoiceColumns(showProject)
-                )}
+                role="table"
+                aria-label="Invoices"
+                aria-rowcount={invoices.length + 1}
+                className="divide-y divide-border/60"
               >
-                <div role="columnheader">Invoice</div>
-                <div role="columnheader">Bill to</div>
-                {showProject && <div role="columnheader">Project</div>}
-                <div role="columnheader" className="text-right">
-                  Amount
+                <div
+                  role="row"
+                  aria-rowindex={1}
+                  className={cn(
+                    'sr-only gap-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground md:not-sr-only md:grid md:px-6 md:py-3',
+                    invoiceColumns(showProject)
+                  )}
+                >
+                  <div role="columnheader">Invoice</div>
+                  <div role="columnheader">Bill to</div>
+                  {showProject && <div role="columnheader">Project</div>}
+                  <div role="columnheader" className="text-right">
+                    Amount
+                  </div>
+                  <div role="columnheader" className="text-center">
+                    Status
+                  </div>
+                  <div role="columnheader" className="text-right">
+                    Due Date
+                  </div>
                 </div>
-                <div role="columnheader" className="text-center">
-                  Status
-                </div>
-                <div role="columnheader" className="text-right">
-                  Due Date
+                {/* Virtualized rows */}
+                <div
+                  ref={listRef}
+                  role="rowgroup"
+                  className="relative"
+                  style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((vi) => {
+                    const inv = invoices[vi.index];
+                    return (
+                      <div
+                        key={inv.id}
+                        role="presentation"
+                        data-index={vi.index}
+                        ref={rowVirtualizer.measureElement}
+                        className="absolute left-0 top-0 w-full"
+                        style={{ transform: `translateY(${vi.start - scrollMargin}px)` }}
+                      >
+                        <InvoiceRow
+                          inv={inv}
+                          showProject={showProject}
+                          rowIndex={vi.index + 2}
+                          onUpdateStatus={handleUpdateStatus}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-              {/* Virtualized rows */}
-              <div
-                ref={listRef}
-                role="rowgroup"
-                className="relative"
-                style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
-              >
-                {rowVirtualizer.getVirtualItems().map((vi) => {
-                  const inv = invoices[vi.index];
-                  return (
-                    <div
-                      key={inv.id}
-                      role="presentation"
-                      data-index={vi.index}
-                      ref={rowVirtualizer.measureElement}
-                      className="absolute left-0 top-0 w-full"
-                      style={{ transform: `translateY(${vi.start - scrollMargin}px)` }}
-                    >
-                      <InvoiceRow
-                        inv={inv}
-                        showProject={showProject}
-                        rowIndex={vi.index + 2}
-                        onUpdateStatus={handleUpdateStatus}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -286,29 +297,31 @@ const InvoiceRow = memo(function InvoiceRow({
             <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" className="w-32">
-            {allowedInvoiceStatuses(inv.status).map((status) => (
-              <DropdownMenuItem
-                key={status}
-                onClick={() => onUpdateStatus(inv.id, status)}
-                className={cn(
-                  'gap-2 px-2 py-1.5 text-xs',
-                  inv.status === status && 'bg-secondary font-medium'
-                )}
-              >
-                <span
-                  aria-hidden
+            {allowedInvoiceStatuses(inv.status)
+              .filter((status) => status !== 'OVERDUE' || inv.balance > 0)
+              .map((status) => (
+                <DropdownMenuItem
+                  key={status}
+                  onClick={() => onUpdateStatus(inv.id, status)}
                   className={cn(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    status === 'PAID'
-                      ? 'bg-success'
-                      : status === 'OVERDUE'
-                        ? 'bg-destructive'
-                        : 'bg-muted-foreground'
+                    'gap-2 px-2 py-1.5 text-xs',
+                    inv.status === status && 'bg-secondary font-medium'
                   )}
-                />
-                {statusConfig[status].label}
-              </DropdownMenuItem>
-            ))}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      status === 'PAID'
+                        ? 'bg-success'
+                        : status === 'OVERDUE'
+                          ? 'bg-destructive'
+                          : 'bg-muted-foreground'
+                    )}
+                  />
+                  {statusConfig[status].label}
+                </DropdownMenuItem>
+              ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -322,7 +335,7 @@ const InvoiceRow = memo(function InvoiceRow({
             inv.status === 'OVERDUE' ? 'font-medium text-destructive' : 'text-muted-foreground'
           )}
         >
-          {format(new Date(inv.dueDate), 'MMM d, yyyy')}
+          {formatWorkspaceDate(inv.dueDate, 'UTC')}
         </p>
       </div>
     </div>
@@ -340,6 +353,8 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
   const createInvoice = trpc.finance.createInvoice.useMutation({
     onSuccess: () => {
       utils.finance.getInvoices.invalidate();
+      utils.clients.getById.invalidate();
+      utils.clients.getAll.invalidate();
       onClose();
     },
   });
@@ -356,6 +371,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
   const [notes, setNotes] = useState('');
   const [tax, setTax] = useState('0');
   const [discount, setDiscount] = useState('0');
+  const [showLineErrors, setShowLineErrors] = useState(false);
   const [items, setItems] = useState([{ description: '', quantity: 1, rate: 0 }]);
 
   const addItem = () => setItems([...items, { description: '', quantity: 1, rate: 0 }]);
@@ -377,15 +393,20 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
       ? 'Tax and discount must be between 0 and 9,999,999,999.99'
       : invoiceTotalsError(totals);
 
+  const lineErrors = items.map((item) => {
+    if (!item.description.trim()) return { field: 'description', message: 'Enter a description.' };
+    if (item.quantity <= 0) return { field: 'quantity', message: 'Enter a quantity above zero.' };
+    if (item.rate <= 0) return { field: 'rate', message: 'Enter a rate above zero.' };
+  });
+
   const handleSubmit = () => {
-    if (
-      !hasRecipient ||
-      !dueDate ||
-      items.length === 0 ||
-      items.some((i) => !i.description) ||
-      adjustmentError
-    )
+    if (!hasRecipient || !dueDate || items.length === 0 || adjustmentError) return;
+    const first = lineErrors.findIndex(Boolean);
+    if (first >= 0) {
+      setShowLineErrors(true);
+      document.getElementById(`${fieldId}-${first}-${lineErrors[first]?.field}`)?.focus();
       return;
+    }
     createInvoice.mutate({
       ...(clientId
         ? { clientId }
@@ -395,7 +416,11 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           }),
       currency,
       projectId: (canLinkProjects && projectId) || undefined,
-      items: items.map((item, index) => ({ ...item, amount: amounts[index] })),
+      items: items.map((item, index) => ({
+        ...item,
+        description: item.description.trim(),
+        amount: amounts[index],
+      })),
       subtotal,
       tax: totals.tax,
       discount: totals.discount,
@@ -496,47 +521,65 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
         <div>
           <label className="block text-xs font-medium text-foreground mb-2">Line Items</label>
           <div className="space-y-2">
-            {items.map((item, i) => (
-              <div key={i} className="grid grid-cols-12 gap-2 items-center">
-                <input
-                  value={item.description}
-                  onChange={(e) => updateItem(i, 'description', e.target.value)}
-                  placeholder="Description"
-                  className="col-span-12 sm:col-span-5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-                />
-                <input
-                  type="number"
-                  value={item.quantity}
-                  onChange={(e) => updateItem(i, 'quantity', parseInt(e.target.value) || 0)}
-                  placeholder="Qty"
-                  className="col-span-3 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-center focus:border-primary focus:outline-none"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={item.rate || ''}
-                  onChange={(e) => updateItem(i, 'rate', parseFloat(e.target.value) || 0)}
-                  placeholder="Rate"
-                  className="col-span-4 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-right focus:border-primary focus:outline-none"
-                />
-                <span className="col-span-3 sm:col-span-2 text-sm font-medium text-foreground text-right tabular-nums">
-                  {moneyLabel(amounts[i], currency)}
-                </span>
-                <button
-                  onClick={() => removeItem(i)}
-                  disabled={items.length === 1}
-                  aria-label="Remove line item"
-                  title={
-                    items.length === 1
-                      ? 'An invoice needs at least one line item'
-                      : 'Remove line item'
-                  }
-                  className="col-span-2 sm:col-span-1 flex justify-center text-muted-foreground hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:text-muted-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
+            {items.map((item, i) => {
+              const error = showLineErrors ? lineErrors[i] : undefined;
+              const errorId = `${fieldId}-${i}-error`;
+              const inputProps = (field: string, label: string) => ({
+                id: `${fieldId}-${i}-${field}`,
+                'aria-label': `${label} for line ${i + 1}`,
+                'aria-invalid': error?.field === field,
+                'aria-describedby': error?.field === field ? errorId : undefined,
+              });
+              return (
+                <div key={i} className="grid grid-cols-12 gap-2 items-center">
+                  <input
+                    value={item.description}
+                    onChange={(e) => updateItem(i, 'description', e.target.value)}
+                    {...inputProps('description', 'Description')}
+                    placeholder="Description"
+                    className="col-span-12 sm:col-span-5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    value={item.quantity}
+                    onChange={(e) => updateItem(i, 'quantity', parseInt(e.target.value) || 0)}
+                    {...inputProps('quantity', 'Qty')}
+                    placeholder="Qty"
+                    className="col-span-3 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-center focus:border-primary focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={item.rate || ''}
+                    onChange={(e) => updateItem(i, 'rate', parseFloat(e.target.value) || 0)}
+                    {...inputProps('rate', 'Rate')}
+                    placeholder="Rate"
+                    className="col-span-4 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-right focus:border-primary focus:outline-none"
+                  />
+                  <span className="col-span-3 sm:col-span-2 text-sm font-medium text-foreground text-right tabular-nums">
+                    {moneyLabel(amounts[i], currency)}
+                  </span>
+                  <button
+                    onClick={() => removeItem(i)}
+                    disabled={items.length === 1}
+                    aria-label="Remove line item"
+                    title={
+                      items.length === 1
+                        ? 'An invoice needs at least one line item'
+                        : 'Remove line item'
+                    }
+                    className="col-span-2 sm:col-span-1 flex justify-center text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:text-muted-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                  {error && (
+                    <p id={errorId} role="alert" className="col-span-full text-xs text-destructive">
+                      Line {i + 1}. {error.message}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <button
             onClick={addItem}

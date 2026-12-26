@@ -66,3 +66,37 @@ describe('clientInvoiceTotals', () => {
     });
   });
 });
+
+it('uses current receipts through partial payment, settlement and reversal', () => {
+  const invoice = {
+    currency: 'USD',
+    status: 'SENT',
+    total: 2500,
+    payments: [{ amount: '99.99' }, { amount: '0.01' }],
+  };
+  expect(clientInvoiceTotals([invoice])).toEqual({
+    revenue: [{ currency: 'USD', amount: 100 }],
+    outstanding: [{ currency: 'USD', amount: 2400 }],
+  });
+  expect(
+    clientInvoiceTotals([
+      { ...invoice, status: 'PAID', payments: [...invoice.payments, { amount: '2400.00' }] },
+    ])
+  ).toEqual({
+    revenue: [{ currency: 'USD', amount: 2500 }],
+    outstanding: [],
+  });
+  expect(clientInvoiceTotals([{ ...invoice, status: 'OVERDUE', payments: [] }])).toEqual({
+    revenue: [],
+    outstanding: [{ currency: 'USD', amount: 2500 }],
+  });
+  expect(
+    clientInvoiceTotals([
+      { ...invoice, status: 'CANCELLED' },
+      { ...invoice, total: 0, payments: [] },
+    ])
+  ).toEqual({
+    revenue: [],
+    outstanding: [],
+  });
+});

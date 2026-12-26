@@ -18,7 +18,8 @@ import { dashboardRouter } from './dashboard';
 function caller(role: 'ADMIN' | 'MEMBER') {
   const findMany = vi.fn(async () => []);
   const api = dashboardRouter.createCaller({
-    db: { task: { findMany } },
+    db: { task: { findMany }, milestone: { findMany } },
+    organization: { timezone: 'America/Los_Angeles' },
     session: { user: { id: 'viewer', role, status: 'ACTIVE' } },
     entitlements: { enabledModules: [] },
     requestMeta: { ip: null, userAgent: null },
@@ -61,4 +62,31 @@ describe('dashboard.getMyTasks', () => {
       })
     );
   });
+});
+
+it('keeps today’s milestones until the workspace reaches the next calendar day', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const { api, findMany } = caller('MEMBER');
+    vi.setSystemTime(new Date('2027-01-29T07:59:59Z'));
+    await api.getUpcomingDeadlines();
+    expect(findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          completedAt: null,
+          dueDate: { gte: new Date('2027-01-28') },
+          project: { members: { some: { userId: 'viewer' } } },
+        },
+      })
+    );
+    vi.setSystemTime(new Date('2027-01-29T08:00:00Z'));
+    await api.getUpcomingDeadlines();
+    expect(findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ dueDate: { gte: new Date('2027-01-29') } }),
+      })
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

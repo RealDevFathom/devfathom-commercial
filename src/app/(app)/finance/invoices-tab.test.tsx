@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CreateInvoiceForm, InvoicesTab } from './invoices-tab';
 import type { InvoiceStatusValue } from '@/lib/finance/invoice-status';
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   enabledModules: ['finance', 'clients', 'projects'],
   mutate: vi.fn(),
   invalidate: vi.fn(),
+  balance: 100,
   status: 'PAID' as InvoiceStatusValue,
 }));
 
@@ -38,6 +39,7 @@ vi.mock('@/lib/trpc', () => ({
               status: mocks.status,
               currency: 'USD',
               total: 100,
+              balance: mocks.balance,
               dueDate: '2026-11-01',
               client: { name: 'Acme' },
               project: null,
@@ -55,6 +57,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 afterEach(() => {
+  mocks.balance = 100;
   mocks.enabledModules = ['finance', 'clients', 'projects'];
   cleanup();
   vi.restoreAllMocks();
@@ -62,6 +65,20 @@ afterEach(() => {
 });
 
 describe('invoice status menu', () => {
+  it('dismisses on Escape, restores focus, and excludes overdue after the balance reaches zero', async () => {
+    mocks.status = 'SENT';
+    mocks.balance = 0;
+    render(<InvoicesTab />);
+    const trigger = screen.getByRole('button', { name: 'Status for INV-1: Sent' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu');
+    expect(screen.queryByRole('menuitem', { name: 'Overdue' })).not.toBeInTheDocument();
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
   it('shows allowed statuses and applies the chosen status to the matching invoice', async () => {
     mocks.status = 'SENT';
     render(<InvoicesTab />);
@@ -164,6 +181,20 @@ describe('invoice create adjustments', () => {
     });
     fireEvent.change(screen.getByPlaceholderText('Rate'), { target: { value: '1.005' } });
   }
+  it('focuses the first incomplete line and describes its missing value', () => {
+    fillForm();
+    const description = screen.getByPlaceholderText('Description');
+    fireEvent.change(description, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    expect(mocks.mutate).not.toHaveBeenCalled();
+    expect(description).toHaveFocus();
+    expect(description).toHaveAccessibleDescription('Line 1. Enter a description.');
+    fireEvent.change(description, { target: { value: ' Design ' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    expect(mocks.mutate.mock.calls[0][0].items[0].description).toBe('Design');
+  });
+
   it('previews and submits nonzero tax and discount with rounded amounts', () => {
     fillForm();
     fireEvent.change(screen.getByLabelText('Tax (USD)'), { target: { value: '0.005' } });

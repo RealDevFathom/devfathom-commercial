@@ -33,6 +33,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { StatusPill } from '@/components/ui/status-pill';
+import { QueryError } from '@/components/ui/query-error';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -42,7 +44,8 @@ import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
-import { format, formatDistanceToNow } from 'date-fns';
+import { formatWorkspaceDate, workspaceToday } from '@/lib/timezone';
+import { formatDistanceToNow } from 'date-fns';
 import { NotesContent } from '@/app/(app)/notes/notes-content';
 import { uploadAttachment } from '@/lib/chat/upload-client';
 import type { inferRouterOutputs } from '@trpc/server';
@@ -54,30 +57,20 @@ import { clientInvoiceTotals } from '@/lib/finance/client-invoice-totals';
 type ClientDetail = NonNullable<inferRouterOutputs<AppRouter>['clients']['getById']>;
 type ContractItem = ClientDetail['contracts'][number];
 
-const statusConfig: Record<string, { bg: string; dot: string; label: string }> = {
-  ACTIVE: {
-    bg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-    dot: 'bg-emerald-500',
-    label: 'Active',
-  },
-  INACTIVE: { bg: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground', label: 'Inactive' },
-  PROSPECT: { bg: 'bg-blue-500/10 text-blue-500', dot: 'bg-blue-500', label: 'Prospect' },
-};
-
 const invoiceStatusConfig: Record<string, { bg: string; label: string }> = {
   DRAFT: { bg: 'bg-muted text-muted-foreground', label: 'Draft' },
-  SENT: { bg: 'bg-blue-500/10 text-blue-500', label: 'Sent' },
-  PAID: { bg: 'bg-emerald-500/10 text-emerald-500', label: 'Paid' },
-  OVERDUE: { bg: 'bg-red-500/10 text-red-500', label: 'Overdue' },
+  SENT: { bg: 'bg-muted text-foreground', label: 'Sent' },
+  PAID: { bg: 'bg-success/10 text-success', label: 'Paid' },
+  OVERDUE: { bg: 'bg-destructive/10 text-destructive', label: 'Overdue' },
   CANCELLED: { bg: 'bg-muted text-muted-foreground', label: 'Cancelled' },
 };
 
 const contractStatusConfig: Record<string, { bg: string; label: string }> = {
   DRAFT: { bg: 'bg-muted text-muted-foreground', label: 'Draft' },
-  SENT: { bg: 'bg-blue-500/10 text-blue-500', label: 'Sent' },
-  SIGNED: { bg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', label: 'Signed' },
-  EXPIRED: { bg: 'bg-amber-500/10 text-amber-500', label: 'Expired' },
-  TERMINATED: { bg: 'bg-red-500/10 text-red-500', label: 'Terminated' },
+  SENT: { bg: 'bg-muted text-foreground', label: 'Sent' },
+  SIGNED: { bg: 'bg-success/10 text-success', label: 'Signed' },
+  EXPIRED: { bg: 'bg-warning/10 text-warning', label: 'Expired' },
+  TERMINATED: { bg: 'bg-destructive/10 text-destructive', label: 'Terminated' },
 };
 
 const CONTRACT_STATUSES = ['DRAFT', 'SENT', 'SIGNED', 'EXPIRED', 'TERMINATED'] as const;
@@ -123,7 +116,12 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
   const finance = isAdmin && enabledModules.includes('finance');
   const projects = enabledModules.includes('projects');
   const notes = enabledModules.includes('notes');
-  const { data: client, isLoading } = trpc.clients.getById.useQuery({ id: clientId });
+  const {
+    data: client,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.clients.getById.useQuery({ id: clientId });
 
   const statusSelectId = useId();
   const [isEditing, setIsEditing] = useState(false);
@@ -174,7 +172,9 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
     );
   }
 
+  const loadError = isError && <QueryError subject="the client" onRetry={() => void refetch()} />;
   if (!client) {
+    if (loadError) return loadError;
     return (
       <div className="flex flex-col items-center justify-center py-32">
         <Briefcase className="h-16 w-16 text-muted-foreground/20" />
@@ -188,13 +188,13 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
     );
   }
 
-  const config = statusConfig[client.status] || statusConfig.ACTIVE;
   const { revenue: totalRevenue, outstanding: outstandingAmount } = clientInvoiceTotals(
     client.invoices
   );
 
   return (
     <div className="space-y-6">
+      {loadError}
       <div>
         <Link
           href="/clients"
@@ -209,20 +209,16 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
           heading={
             <span className="flex min-w-0 flex-wrap items-center gap-3">
               <span className="min-w-0 break-words">{client.name}</span>
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
-                  config.bg
-                )}
-              >
-                <span className={cn('h-1.5 w-1.5 rounded-full', config.dot)} aria-hidden />
-                {config.label}
-              </span>
+              <StatusPill
+                className="shrink-0"
+                status={client.status}
+                label={client.status[0] + client.status.slice(1).toLowerCase()}
+              />
             </span>
           }
           description={
             client.industry || client.location || client.website ? (
-              <span className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="flex flex-wrap items-center gap-x-4 gap-y-1.5 [overflow-wrap:anywhere]">
                 {client.industry && <span>{client.industry}</span>}
                 {client.location && (
                   <span className="inline-flex items-center gap-1">
@@ -245,63 +241,65 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
             ) : undefined
           }
           actions={
-            <>
-              <Button
-                variant="outline"
-                size="lg"
-                onClick={() => {
-                  if (!isEditing) {
-                    setEditName(client.name);
-                    setEditWebsite(client.website || '');
-                    setEditIndustry(client.industry || '');
-                    setEditLocation(client.location || '');
-                    setEditNotes(client.notes || '');
-                    setEditStatus(client.status);
-                    setEditLogo(client.logo ?? null);
-                  }
-                  setIsEditing(!isEditing);
-                }}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit
-              </Button>
-              {!showDeleteConfirm ? (
+            isAdmin && (
+              <>
                 <Button
-                  variant="destructive"
-                  size="icon-lg"
-                  onClick={() => setShowDeleteConfirm(true)}
-                  aria-label="Delete client"
-                  title="Delete client"
+                  variant="outline"
+                  size="lg"
+                  onClick={() => {
+                    if (!isEditing) {
+                      setEditName(client.name);
+                      setEditWebsite(client.website || '');
+                      setEditIndustry(client.industry || '');
+                      setEditLocation(client.location || '');
+                      setEditNotes(client.notes || '');
+                      setEditStatus(client.status);
+                      setEditLogo(client.logo ?? null);
+                    }
+                    setIsEditing(!isEditing);
+                  }}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit
                 </Button>
-              ) : (
-                <>
+                {!showDeleteConfirm ? (
                   <Button
                     variant="destructive"
-                    size="lg"
-                    onClick={() => deleteClient.mutate({ id: clientId })}
-                    disabled={deleteClient.isPending}
+                    size="icon-lg"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    aria-label="Delete client"
+                    title="Delete client"
                   >
-                    {deleteClient.isPending ? 'Deleting...' : 'Confirm Delete'}
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="lg" onClick={() => setShowDeleteConfirm(false)}>
-                    Cancel
-                  </Button>
-                </>
-              )}
-            </>
+                ) : (
+                  <>
+                    <Button
+                      variant="destructive"
+                      size="lg"
+                      onClick={() => deleteClient.mutate({ id: clientId })}
+                      disabled={deleteClient.isPending}
+                    >
+                      {deleteClient.isPending ? 'Deleting...' : 'Confirm Delete'}
+                    </Button>
+                    <Button variant="ghost" size="lg" onClick={() => setShowDeleteConfirm(false)}>
+                      Cancel
+                    </Button>
+                  </>
+                )}
+              </>
+            )
           }
         />
 
         {/* CLI-01: surface a friendly delete error (e.g. client has invoices). */}
         {deleteClient.error && (
-          <p className="mt-2 text-right text-xs text-red-500">{deleteClient.error.message}</p>
+          <p className="mt-2 text-right text-xs text-destructive">{deleteClient.error.message}</p>
         )}
       </div>
 
       {/* Edit form */}
-      {isEditing && (
+      {isAdmin && isEditing && (
         <Card className="border-primary/20">
           <CardContent className="p-5 space-y-4">
             <h3 className="text-sm font-semibold text-foreground">Edit Client</h3>
@@ -398,7 +396,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                   {editLogo && (
                     <button
                       onClick={() => setEditLogo(null)}
-                      className="text-xs text-muted-foreground hover:text-red-500"
+                      className="text-xs text-muted-foreground hover:text-destructive"
                     >
                       Remove
                     </button>
@@ -417,7 +415,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
             </div>
             {/* UX-01: surface validation/mutation errors (e.g. invalid website URL). */}
             {updateClient.error && (
-              <p className="mb-2 text-xs text-red-500">{updateClient.error.message}</p>
+              <p className="mb-2 text-xs text-destructive">{updateClient.error.message}</p>
             )}
             <div className="flex justify-end gap-2">
               <button
@@ -510,7 +508,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                         <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
                           Total Revenue
                         </p>
-                        <p className="text-sm font-bold text-emerald-500">
+                        <p className="text-sm font-bold text-success">
                           {moneyListLabel(totalRevenue)}
                         </p>
                       </div>
@@ -522,7 +520,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                           className={cn(
                             'text-sm font-bold',
                             outstandingAmount.some(({ amount }) => amount > 0)
-                              ? 'text-amber-500'
+                              ? 'text-warning'
                               : 'text-muted-foreground'
                           )}
                         >
@@ -552,13 +550,13 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                       <p className="text-sm text-muted-foreground">{client.contacts[0].role}</p>
                     )}
                     {client.contacts[0].email && (
-                      <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+                      <p className="text-sm text-muted-foreground flex items-center gap-1.5 [overflow-wrap:anywhere]">
                         <Mail className="h-3.5 w-3.5" />
                         {client.contacts[0].email}
                       </p>
                     )}
                     {client.contacts[0].phone && (
-                      <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+                      <p className="text-sm text-muted-foreground flex items-center gap-1.5 [overflow-wrap:anywhere]">
                         <Phone className="h-3.5 w-3.5" />
                         {client.contacts[0].phone}
                       </p>
@@ -600,17 +598,20 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                     {client.invoices.map((inv) => {
                       const ic = invoiceStatusConfig[inv.status] || invoiceStatusConfig.DRAFT;
                       return (
-                        <div key={inv.id} className="flex items-center justify-between px-6 py-3.5">
+                        <div
+                          key={inv.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-6 py-3.5 [overflow-wrap:anywhere]"
+                        >
                           <div>
                             <p className="text-sm font-semibold text-foreground font-mono">
                               {inv.invoiceNumber}
                             </p>
                             <p className="text-xs text-muted-foreground">
                               {inv.project?.name || '—'} &middot;{' '}
-                              {format(new Date(inv.dueDate), 'MMM d, yyyy')}
+                              {formatWorkspaceDate(inv.dueDate, 'UTC')}
                             </p>
                           </div>
-                          <div className="flex items-center gap-4">
+                          <div className="flex flex-wrap items-center gap-4">
                             <span className="text-sm font-semibold text-foreground tabular-nums">
                               {invoiceTotalLabel(inv)}
                             </span>
@@ -654,7 +655,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
 
         {/* CONTACTS */}
         <TabsContent value="contacts">
-          <ContactsTab clientId={clientId} contacts={client.contacts} />
+          <ContactsTab canManage={isAdmin} clientId={clientId} contacts={client.contacts} />
         </TabsContent>
 
         {/* IMP-CLI-02: client activity timeline */}
@@ -770,7 +771,15 @@ function ContactForm({
   );
 }
 
-function ContactsTab({ clientId, contacts }: { clientId: string; contacts: ClientContact[] }) {
+function ContactsTab({
+  clientId,
+  contacts,
+  canManage,
+}: {
+  clientId: string;
+  contacts: ClientContact[];
+  canManage: boolean;
+}) {
   const utils = trpc.useUtils();
   const invalidate = () => utils.clients.getById.invalidate({ id: clientId });
   const [showAdd, setShowAdd] = useState(false);
@@ -792,7 +801,7 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
   return (
     <div className="space-y-4">
       <div className="flex justify-end">
-        {!showAdd && (
+        {canManage && !showAdd && (
           <button
             onClick={() => setShowAdd(true)}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover transition-colors"
@@ -801,14 +810,14 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
           </button>
         )}
       </div>
-      {showAdd && (
+      {canManage && showAdd && (
         <ContactForm
           onSubmit={(d) => addContact.mutate({ clientId, ...d })}
           onCancel={() => setShowAdd(false)}
           pending={addContact.isPending}
         />
       )}
-      {contacts.length === 0 && !showAdd ? (
+      {contacts.length === 0 && !(canManage && showAdd) ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-16">
           <User className="h-10 w-10 text-muted-foreground/20" />
           <p className="mt-3 text-sm text-muted-foreground">No contacts yet</p>
@@ -816,7 +825,7 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {contacts.map((contact) =>
-            editingId === contact.id ? (
+            canManage && editingId === contact.id ? (
               <ContactForm
                 key={contact.id}
                 initial={contact}
@@ -850,39 +859,43 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
                     )}
                   </div>
                   {contact.email && (
-                    <p className="text-xs text-muted-foreground flex items-center gap-1.5 mb-1">
+                    <p className="text-xs text-muted-foreground flex items-center gap-1.5 [overflow-wrap:anywhere] mb-1">
                       <Mail className="h-3 w-3" /> {contact.email}
                     </p>
                   )}
                   {contact.phone && (
-                    <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                    <p className="text-xs text-muted-foreground flex items-center gap-1.5 [overflow-wrap:anywhere]">
                       <Phone className="h-3 w-3" /> {contact.phone}
                     </p>
                   )}
-                  <div className="mt-3 flex items-center gap-1 opacity-0 group-hover/contact:opacity-100 transition-opacity">
-                    {!contact.isPrimary && (
+                  {canManage && (
+                    <div className="mt-3 flex items-center gap-1 transition-opacity sm:opacity-0 sm:group-hover/contact:opacity-100 sm:focus-within:opacity-100">
+                      {!contact.isPrimary && (
+                        <button
+                          onClick={() => updateContact.mutate({ id: contact.id, isPrimary: true })}
+                          className="rounded-md px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-primary"
+                        >
+                          Set primary
+                        </button>
+                      )}
                       <button
-                        onClick={() => updateContact.mutate({ id: contact.id, isPrimary: true })}
-                        className="rounded-md px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-primary"
+                        onClick={() => setEditingId(contact.id)}
+                        className="ml-auto text-muted-foreground/60 hover:text-foreground"
+                        aria-label={`Edit ${contact.name}`}
+                        title="Edit"
                       >
-                        Set primary
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                    <button
-                      onClick={() => setEditingId(contact.id)}
-                      className="ml-auto text-muted-foreground/60 hover:text-foreground"
-                      title="Edit"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => deleteContact.mutate({ id: contact.id })}
-                      className="text-muted-foreground/60 hover:text-red-500"
-                      title="Delete"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                      <button
+                        onClick={() => deleteContact.mutate({ id: contact.id })}
+                        className="text-muted-foreground/60 hover:text-destructive"
+                        aria-label={`Delete ${contact.name}`}
+                        title="Delete"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )
@@ -897,7 +910,7 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
    IMP-CLI-02: Client activity timeline tab
    ============================================ */
 function ClientActivityTab({ clientId }: { clientId: string }) {
-  const { data, isLoading } = trpc.clients.getActivity.useQuery({ id: clientId });
+  const { data, isLoading, isError, refetch } = trpc.clients.getActivity.useQuery({ id: clientId });
   if (isLoading) {
     return (
       <div className="space-y-2">
@@ -907,7 +920,11 @@ function ClientActivityTab({ clientId }: { clientId: string }) {
       </div>
     );
   }
+  const loadError = isError && (
+    <QueryError subject="client activity" onRetry={() => void refetch()} />
+  );
   if (!data || data.length === 0) {
+    if (loadError) return loadError;
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-16">
         <ClockIcon className="h-10 w-10 text-muted-foreground/20" />
@@ -917,15 +934,16 @@ function ClientActivityTab({ clientId }: { clientId: string }) {
   }
   return (
     <Card className="border-border/60">
+      {loadError}
       <CardContent className="p-0 divide-y divide-border/60">
         {data.map((a) => (
-          <div key={a.id} className="flex items-center gap-3 px-5 py-3">
+          <div key={a.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
             <div className="h-2 w-2 rounded-full bg-primary/50 shrink-0" />
-            <p className="flex-1 text-sm text-muted-foreground">
-              <span className="font-medium text-foreground/80">{a.user?.name ?? 'Someone'}</span>{' '}
+            <p className="min-w-0 flex-1 basis-48 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+              <span className="font-medium text-foreground">{a.user?.name ?? 'Someone'}</span>{' '}
               {a.message}
             </p>
-            <span className="text-xs text-muted-foreground/50 shrink-0">
+            <span className="text-xs text-muted-foreground shrink-0">
               {formatDistanceToNow(new Date(a.createdAt), { addSuffix: true })}
             </span>
           </div>
@@ -983,11 +1001,11 @@ function ClientProjectsTab({
 
   const pStatusConfig: Record<string, { bg: string; dot: string }> = {
     ACTIVE: {
-      bg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-      dot: 'bg-emerald-500',
+      bg: 'bg-success/10 text-success',
+      dot: 'bg-success',
     },
-    IN_DEVELOPMENT: { bg: 'bg-blue-500/10 text-blue-500', dot: 'bg-blue-500' },
-    ON_HOLD: { bg: 'bg-amber-500/10 text-amber-500', dot: 'bg-amber-500' },
+    IN_DEVELOPMENT: { bg: 'bg-muted text-foreground', dot: 'bg-primary' },
+    ON_HOLD: { bg: 'bg-warning/10 text-warning', dot: 'bg-warning' },
     COMPLETED: { bg: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground' },
   };
 
@@ -1323,9 +1341,9 @@ function ClientContractsTab({
     setValue(c.value != null ? String(Number(c.value)) : '');
     setCurrency(c.currency as 'USD' | 'PKR');
     setProjectId(c.projectId ?? '');
-    setStartDate(c.startDate ? format(new Date(c.startDate), 'yyyy-MM-dd') : '');
-    setEndDate(c.endDate ? format(new Date(c.endDate), 'yyyy-MM-dd') : '');
-    setSignedAt(c.signedAt ? format(new Date(c.signedAt), 'yyyy-MM-dd') : '');
+    setStartDate(c.startDate ? workspaceToday('UTC', new Date(c.startDate)) : '');
+    setEndDate(c.endDate ? workspaceToday('UTC', new Date(c.endDate)) : '');
+    setSignedAt(c.signedAt ? workspaceToday('UTC', new Date(c.signedAt)) : '');
     setFileUrl(c.fileUrl ?? '');
     setFileName(c.fileUrl ? (c.fileUrl.split('/').pop() ?? 'Document') : '');
     setNotes(c.notes ?? '');
@@ -1377,7 +1395,7 @@ function ClientContractsTab({
         <p className="text-sm text-muted-foreground">
           {contracts.length} contract{contracts.length !== 1 ? 's' : ''} for {clientName}
           {expiringSoon > 0 && (
-            <span className="ml-2 text-amber-500">· {expiringSoon} expiring soon</span>
+            <span className="ml-2 text-warning">· {expiringSoon} expiring soon</span>
           )}
         </p>
         {!showForm && (
@@ -1409,7 +1427,9 @@ function ClientContractsTab({
           </div>
         )}
       </div>
-      {sweepExpired.error && <p className="text-xs text-red-500">{sweepExpired.error.message}</p>}
+      {sweepExpired.error && (
+        <p className="text-xs text-destructive">{sweepExpired.error.message}</p>
+      )}
 
       {/* IMP-CLI-05: per-client total contracted value, grouped by currency. */}
       {contractedValue && contractedValue.length > 0 && (
@@ -1595,7 +1615,7 @@ function ClientContractsTab({
                   <input type="file" className="hidden" onChange={handleFileSelect} />
                 </label>
               )}
-              {uploadError && <p className="mt-1 text-xs text-red-500">{uploadError}</p>}
+              {uploadError && <p className="mt-1 text-xs text-destructive">{uploadError}</p>}
             </div>
 
             <div>
@@ -1610,7 +1630,7 @@ function ClientContractsTab({
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              {saveError && <p className="mr-auto text-xs text-red-500">{saveError}</p>}
+              {saveError && <p className="mr-auto text-xs text-destructive">{saveError}</p>}
               <button
                 onClick={closeForm}
                 className="rounded-xl px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
@@ -1697,8 +1717,8 @@ function ClientContractsTab({
                                   className={cn(
                                     'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium',
                                     chip.tone === 'expired'
-                                      ? 'bg-red-500/10 text-red-500'
-                                      : 'bg-amber-500/10 text-amber-500'
+                                      ? 'bg-destructive/10 text-destructive'
+                                      : 'bg-warning/10 text-warning'
                                   )}
                                 >
                                   <AlertTriangle className="h-3 w-3" />
@@ -1708,7 +1728,7 @@ function ClientContractsTab({
                             })()}
                           </div>
                           {setContractStatus.error && setContractStatus.variables?.id === c.id && (
-                            <p className="mt-1 text-xs text-red-500">
+                            <p className="mt-1 text-xs text-destructive">
                               {setContractStatus.error.message}
                             </p>
                           )}
@@ -1730,15 +1750,15 @@ function ClientContractsTab({
                             {(c.startDate || c.endDate) && (
                               <span className="flex items-center gap-1">
                                 <Calendar className="h-3 w-3" />
-                                {c.startDate ? format(new Date(c.startDate), 'MMM d, yyyy') : '—'}
+                                {c.startDate ? formatWorkspaceDate(c.startDate, 'UTC') : '—'}
                                 {' – '}
-                                {c.endDate ? format(new Date(c.endDate), 'MMM d, yyyy') : '—'}
+                                {c.endDate ? formatWorkspaceDate(c.endDate, 'UTC') : '—'}
                               </span>
                             )}
                             {c.signedAt && (
                               <span className="flex items-center gap-1">
-                                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                                Signed {format(new Date(c.signedAt), 'MMM d, yyyy')}
+                                <CheckCircle2 className="h-3 w-3 text-success" />
+                                Signed {formatWorkspaceDate(c.signedAt, 'UTC')}
                               </span>
                             )}
                             {c.fileUrl && (
@@ -1810,7 +1830,7 @@ function ClientContractsTab({
                               <button
                                 onClick={() => setDeletingId(c.id)}
                                 title="Delete"
-                                className="rounded-lg border border-border bg-card p-1.5 text-muted-foreground hover:bg-red-500/10 hover:text-red-500 hover:border-red-500/20 transition-colors"
+                                className="rounded-lg border border-border bg-card p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive hover:border-red-500/20 transition-colors"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1821,12 +1841,12 @@ function ClientContractsTab({
                       {deletingId === c.id &&
                         deleteContract.error &&
                         deleteContract.variables?.id === c.id && (
-                          <p className="mt-2 text-xs text-red-500 text-right">
+                          <p className="mt-2 text-xs text-destructive text-right">
                             {deleteContract.error.message}
                           </p>
                         )}
                       {generateInvoice.error && generateInvoice.variables?.contractId === c.id && (
-                        <p className="mt-2 text-xs text-red-500 text-right">
+                        <p className="mt-2 text-xs text-destructive text-right">
                           {generateInvoice.error.message}
                         </p>
                       )}

@@ -1,9 +1,11 @@
+import { sumMoney } from './money';
 import { sumByCurrency, type CurrencyAmount } from './currency';
 
 type ClientInvoice = {
   status: string;
   currency: string;
   total: number | string | { toString(): string };
+  payments?: { amount: number | string | { toString(): string } }[];
 };
 
 export function clientInvoiceTotals(invoices: ClientInvoice[]): {
@@ -14,9 +16,14 @@ export function clientInvoiceTotals(invoices: ClientInvoice[]): {
   const outstanding: CurrencyAmount[] = [];
 
   for (const invoice of invoices) {
-    const amount = { currency: invoice.currency, amount: Number(invoice.total) };
-    if (invoice.status === 'PAID') revenue.push(amount);
-    if (invoice.status === 'SENT' || invoice.status === 'OVERDUE') outstanding.push(amount);
+    const { currency, status } = invoice;
+    const total = Number(invoice.total);
+    // Historical PAID invoices may predate individual payment records.
+    if (status === 'PAID') revenue.push({ currency, amount: total });
+    if (status !== 'SENT' && status !== 'OVERDUE') continue;
+    const paid = sumMoney((invoice.payments ?? []).map((payment) => Number(payment.amount)));
+    if (paid > 0) revenue.push({ currency, amount: paid });
+    if (total > paid) outstanding.push({ currency, amount: sumMoney([total, -paid]) });
   }
 
   return {

@@ -1,5 +1,7 @@
 'use client';
 
+import { QueryError } from '@/components/ui/query-error';
+
 import { useState } from 'react';
 import {
   BarChart,
@@ -64,7 +66,12 @@ function ChartTooltip({
 }
 
 export function PnlReport() {
-  const { data: result, isLoading } = trpc.finance.getPnlReport.useQuery({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.finance.getPnlReport.useQuery({
     period: 'monthly',
     months: 12,
   });
@@ -88,7 +95,10 @@ export function PnlReport() {
     );
   }
 
-  if (!result || result.currencies.length === 0) return null;
+  const error = isError ? (
+    <QueryError subject="the P&L report" onRetry={() => void refetch()} />
+  ) : null;
+  if (!result || result.currencies.length === 0) return error;
 
   const selected = currency && result.byCurrency[currency] ? currency : result.currencies[0];
   const view = result.byCurrency[selected];
@@ -103,6 +113,7 @@ export function PnlReport() {
 
   return (
     <div className="space-y-5">
+      {error}
       {multiCurrency && (
         <div className="flex w-fit items-center gap-1 rounded-lg border border-border p-0.5">
           {result.currencies.map((c) => (
@@ -126,17 +137,17 @@ export function PnlReport() {
         <SummaryCard
           label="Total Income"
           value={moneyLabel(totalIncome, selected)}
-          color="text-emerald-500"
+          color="text-success"
         />
         <SummaryCard
           label="Total Expenses"
           value={moneyLabel(totalExpense, selected)}
-          color="text-red-500"
+          color="text-destructive"
         />
         <SummaryCard
           label="Net Profit"
           value={moneyLabel(totalProfit, selected)}
-          color={totalProfit >= 0 ? 'text-emerald-500' : 'text-red-500'}
+          color={totalProfit >= 0 ? 'text-success' : 'text-destructive'}
         />
         <SummaryCard label="Avg Margin" value={`${avgMargin.toFixed(1)}%`} color="text-primary" />
       </div>
@@ -199,7 +210,7 @@ export function PnlReport() {
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
               <div className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-500/10">
-                <PieIcon className="h-3.5 w-3.5 text-violet-500" />
+                <PieIcon className="h-3.5 w-3.5 text-primary" />
               </div>
               Expense Breakdown
             </CardTitle>

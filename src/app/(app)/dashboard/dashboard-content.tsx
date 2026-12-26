@@ -1,5 +1,7 @@
 'use client';
 
+import { workspaceToday } from '@/lib/timezone';
+import { daysUntilProjectDate, projectCalendarDate } from '@/lib/project-dates';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
@@ -29,7 +31,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MeetingTimeFields, useMeetingTimes } from '@/components/meetings/meeting-time-fields';
 import { Stat } from '@/components/ui/stat';
-import { useEntitlements } from '@/components/entitlements-provider';
+import { useEntitlements, useWorkspaceTimeZone } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { formatDistanceToNow, format } from 'date-fns';
@@ -523,7 +525,7 @@ function TaskItem({
           </span>
           {task.dueDate && (
             <span className="text-[11px] text-muted-foreground">
-              {format(new Date(task.dueDate), 'MMM d')}
+              {format(projectCalendarDate(task.dueDate), 'MMM d')}
             </span>
           )}
           {task._count.comments > 0 && (
@@ -691,16 +693,14 @@ function DeadlineItem({
     project: { id: string; name: string; status: string };
   };
 }) {
-  const [nowMs] = useState(() => Date.now());
-  const daysUntil = Math.ceil(
-    (new Date(milestone.dueDate).getTime() - nowMs) / (1000 * 60 * 60 * 24)
-  );
+  const today = workspaceToday(useWorkspaceTimeZone());
+  const daysUntil = daysUntilProjectDate(milestone.dueDate, projectCalendarDate(today));
   const urgencyConfig =
     daysUntil <= 3
-      ? { bg: 'bg-red-500/10 text-red-500' }
+      ? { bg: 'bg-destructive/10 text-destructive' }
       : daysUntil <= 7
-        ? { bg: 'bg-amber-500/10 text-amber-500' }
-        : { bg: 'bg-emerald-500/10 text-emerald-500' };
+        ? { bg: 'bg-warning/10 text-warning' }
+        : { bg: 'bg-success/10 text-success' };
 
   return (
     <Link

@@ -39,6 +39,7 @@ run('finance outstanding summary database isolation', () => {
       VALUES ('${orgA}_client', '${orgA}', 'A', now()), ('${orgB}_client', '${orgB}', 'B', now());
       INSERT INTO invoices (id, "organizationId", "invoiceNumber", "clientId", items, subtotal, total, currency, status, "dueDate", "updatedAt")
       VALUES ('${orgA}_invoice', '${orgA}', '${orgA}', '${orgA}_client', '[]', 100, 100, 'USD', 'SENT', now(), now()),
+             ('${orgA}_free', '${orgA}', '${orgA}_free', '${orgA}_client', '[]', 200, 0, 'USD', 'SENT', now(), now()),
              ('${orgB}_invoice', '${orgB}', '${orgB}', '${orgB}_client', '[]', 900, 900, 'USD', 'SENT', now(), now());
       INSERT INTO payments (id, "organizationId", "invoiceId", amount, currency)
       VALUES ('${orgA}_payment', '${orgA}', '${orgA}_invoice', 25, 'USD'),

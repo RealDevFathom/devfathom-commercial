@@ -17,33 +17,24 @@ import {
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusPill } from '@/components/ui/status-pill';
+import { QueryError } from '@/components/ui/query-error';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
-import { cn } from '@/lib/utils';
 import { moneyListLabel } from '@/lib/finance/currency';
 
 type Client = inferRouterOutputs<AppRouter>['clients']['getAll'][number];
-
-const statusConfig: Record<string, { bg: string; dot: string; label: string }> = {
-  ACTIVE: {
-    bg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-    dot: 'bg-emerald-500',
-    label: 'Active',
-  },
-  INACTIVE: { bg: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground', label: 'Inactive' },
-  PROSPECT: { bg: 'bg-blue-500/10 text-blue-500', dot: 'bg-blue-500', label: 'Prospect' },
-};
 
 export function ClientsContent() {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'ADMIN';
   const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
-  const { data: clients, isLoading } = trpc.clients.getAll.useQuery();
+  const { data: clients, isLoading, isError, refetch } = trpc.clients.getAll.useQuery();
 
   // IMP-CLI-08: richer search — match name, industry, location and contact name,
   // not just the client name.
@@ -67,13 +58,18 @@ export function ClientsContent() {
         eyebrow="WORKSPACE"
         heading="Clients"
         description={
-          <>{clients?.length ?? 0} clients &middot; Manage relationships and contacts.</>
+          <>
+            {clients && (!isError || clients.length > 0) && <>{clients.length} clients &middot; </>}
+            {isAdmin ? 'Manage relationships and contacts.' : 'View relationships and contacts.'}
+          </>
         }
         actions={
-          <Button size="lg" className="h-10 px-4" onClick={() => setShowCreate(true)}>
-            <Plus className="h-4 w-4" />
-            Add Client
-          </Button>
+          isAdmin && (
+            <Button size="lg" className="h-10 px-4" onClick={() => setShowCreate(true)}>
+              <Plus className="h-4 w-4" />
+              Add Client
+            </Button>
+          )
         }
       />
 
@@ -82,6 +78,7 @@ export function ClientsContent() {
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
         <input
           type="text"
+          aria-label="Search clients"
           placeholder="Search clients..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -89,7 +86,8 @@ export function ClientsContent() {
         />
       </div>
 
-      {showCreate && <CreateClientForm onClose={() => setShowCreate(false)} />}
+      {isError && <QueryError subject="clients" onRetry={() => void refetch()} />}
+      {isAdmin && showCreate && <CreateClientForm onClose={() => setShowCreate(false)} />}
 
       {/* Client cards */}
       {isLoading ? (
@@ -105,14 +103,18 @@ export function ClientsContent() {
             </Card>
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : !clients || (isError && filtered.length === 0) ? null : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-20">
           <Briefcase className="h-12 w-12 text-muted-foreground/20" />
           <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
             {search ? 'No clients found' : 'No clients yet'}
           </h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {search ? 'Try a different search' : 'Add your first client to get started'}
+            {search
+              ? 'Try a different search'
+              : isAdmin
+                ? 'Add your first client to get started'
+                : 'Clients will appear here when an admin adds them.'}
           </p>
         </div>
       ) : (
@@ -137,7 +139,6 @@ const ClientCard = memo(function ClientCard({
   const { enabledModules } = useEntitlements();
   const finance = isAdmin && enabledModules.includes('finance');
   const prefetch = () => utils.clients.getById.prefetch({ id: client.id });
-  const config = statusConfig[client.status] || statusConfig.ACTIVE;
   const primaryContact = client.contacts[0];
 
   return (
@@ -153,15 +154,11 @@ const ClientCard = memo(function ClientCard({
                 <p className="text-xs text-muted-foreground mt-0.5">{client.industry}</p>
               )}
             </div>
-            <div
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0',
-                config.bg
-              )}
-            >
-              <div className={cn('h-1.5 w-1.5 rounded-full', config.dot)} />
-              {config.label}
-            </div>
+            <StatusPill
+              className="shrink-0"
+              status={client.status}
+              label={client.status[0] + client.status.slice(1).toLowerCase()}
+            />
           </div>
 
           {/* Contact & location */}
@@ -199,7 +196,7 @@ const ClientCard = memo(function ClientCard({
                 </span>
               )}
               {finance && client.totalRevenue.some(({ amount }) => amount > 0) && (
-                <span className="font-semibold text-emerald-500">
+                <span className="font-semibold text-success">
                   {moneyListLabel(client.totalRevenue)}
                 </span>
               )}
@@ -266,7 +263,11 @@ function CreateClientForm({ onClose }: { onClose: () => void }) {
       <CardContent className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-foreground">New Client</h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            aria-label="Close new client"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -347,7 +348,11 @@ function CreateClientForm({ onClose }: { onClose: () => void }) {
         </div>
 
         {/* UX-01: surface validation/mutation errors (e.g. invalid website URL). */}
-        {createClient.error && <p className="text-xs text-red-500">{createClient.error.message}</p>}
+        {createClient.error && (
+          <p role="alert" className="text-xs text-destructive">
+            {createClient.error.message}
+          </p>
+        )}
 
         <div className="flex justify-end gap-2">
           <button
