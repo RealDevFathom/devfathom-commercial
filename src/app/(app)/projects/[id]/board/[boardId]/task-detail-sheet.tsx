@@ -36,6 +36,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { browserUuid } from '@/lib/browser-uuid';
+import { daysUntilProjectDate, projectDateInput } from '@/lib/project-dates';
+import { useProjectAssignees } from './use-project-assignees';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -1474,7 +1476,6 @@ export function TaskDetailSheet({
     { boardId: taskBoardId ?? '' },
     { enabled: !!taskBoardId }
   );
-  const { data: teamMembers } = trpc.projects.memberOptions.useQuery();
 
   // IMP-PROJ-06: the board's tasks power the subtask/blocker pickers. Shares the
   // same query key as the kanban board, so this is normally a cache hit.
@@ -1482,6 +1483,7 @@ export function TaskDetailSheet({
     { boardId },
     { enabled: !!boardId }
   );
+  const teamMembers = useProjectAssignees(boardForPickers?.project?.members);
   const boardTasks = useMemo<PickerTask[]>(() => {
     if (!boardForPickers) return [];
     return boardForPickers.columns.flatMap((c) =>
@@ -1648,13 +1650,13 @@ export function TaskDetailSheet({
                   <input
                     id={dueDateId}
                     type="date"
-                    value={task.dueDate ? format(new Date(task.dueDate), 'yyyy-MM-dd') : ''}
+                    value={task.dueDate ? projectDateInput(task.dueDate) : ''}
                     onChange={(e) => handleDueDateChange(e.target.value)}
                     className={cn(
                       'w-full rounded-xl border border-border bg-card pl-9 pr-3 py-2 text-sm font-medium text-foreground transition-colors hover:border-primary/30 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20',
                       task.dueDate &&
-                        new Date(task.dueDate) < new Date() &&
-                        'text-red-500 border-red-500/30'
+                        daysUntilProjectDate(task.dueDate) < 0 &&
+                        'text-destructive border-destructive/30'
                     )}
                   />
                 </div>
@@ -1889,6 +1891,7 @@ export function TaskDetailSheet({
                     return (
                       <button
                         key={member.id}
+                        aria-pressed={isAssigned}
                         onClick={() => {
                           const currentIds = task.assignees.map((a) => a.user.id);
                           const newIds = isAssigned
