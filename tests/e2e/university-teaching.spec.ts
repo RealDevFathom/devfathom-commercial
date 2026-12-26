@@ -79,6 +79,10 @@ test('assigned instructor reviews their registers and saves attendance', async (
   const next = page.getByRole('link', { name: 'Next', exact: true });
   await next.click();
   await page.getByRole('link', { name: 'Previous', exact: true }).click();
+  // The previous sheet stays visible while Next loads the requested page.
+  // Wait for both history and the new roster before taking a URL snapshot.
+  await expect(page).toHaveURL(/[?&]page=1(?:&|$)/, { timeout: 60_000 });
+  await expect(page.getByRole('navigation', { name: 'Roster pages' })).toContainText('Page 1');
   await expect(field).toBeVisible();
   const rosterUrl = page.url();
   await field.focus();
