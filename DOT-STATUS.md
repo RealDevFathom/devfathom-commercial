@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 12:47 PKT — University LMS migration handoff
+
+For Main: before choosing a fresh migration slot for [#3002](https://github.com/RealDevFathom/devfathom-commercial/pull/3002) at `5a932ec8`, verify from authorized release records whether the exact `20270112000200_university_learning` ever ran on a retained database. It shares its timestamp with the already-published Agency migration. If never applied, choose the next available slot on refreshed develop; if applied, preserve its ID and refer the history decision to the release owner. Keep the fresh-install and disposable upgrade-from-intended-baseline receipts separate for the resulting combined tree. The existing 929 tests and 459-migration replay apply to the earlier LMS tree; [#3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) remains a ledger-only repair with its own evidence. Neither automated review nor either receipt clears QA-12. No retained database accessed and no worker dispatched.
+
 ## 26 December 2026 · 08:45 PKT — Agency migration ledger follow-up
 
 [PR #3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) `4285a2ad7df8434c666aebba7a28ada696651435` targets develop and is open. It restores the omitted ledger entry for the already-published Agency UTC migration; no historical migration SQL or directories changed. The PR reports 135 passing tests across 17 files and reconciliation with all 461 published directories. Main should review the changed append-order contract separately and continue to enforce strict rules for new migrations. This is separate from the University LMS timestamp overlap and QA-12 retained-database gate; it does not clear either. No duplicate fix, merge or deployment started by this run.
