@@ -5,7 +5,15 @@ import { Input } from '@/components/ui/input';
 import { SelectField } from '@/components/ui/select-field';
 import { saveDelegation, type DelegationState } from './actions';
 
-export function ConsentForm({ challans, urdu }: { challans: string[]; urdu: boolean }) {
+export function ConsentForm({
+  challans,
+  urdu,
+  activeGrantIds,
+}: {
+  challans: string[];
+  urdu: boolean;
+  activeGrantIds: string[];
+}) {
   const t = (a: string, b: string) => (urdu ? b : a);
   const [permission, setPermission] = useState('FINANCIAL_SUMMARY');
   const form = useRef<HTMLFormElement>(null);
@@ -27,6 +35,8 @@ export function ConsentForm({ challans, urdu }: { challans: string[]; urdu: bool
     const input = form.current?.elements.namedItem(state.field);
     if (input instanceof HTMLElement) input.focus();
   }, [state]);
+  // Revalidation can revoke the last saved grant while a new draft is in progress.
+  const showFeedback = !state.ok || (state.grantId && activeGrantIds.includes(state.grantId));
   const feedback = (name: string) =>
     state.field === name ? { 'aria-invalid': true, 'aria-describedby': description } : {};
   return (
@@ -121,7 +131,7 @@ export function ConsentForm({ challans, urdu }: { challans: string[]; urdu: bool
       <Button type="submit" size="touch" disabled={pending} className="w-fit">
         {t('Grant access', 'رسائی دیں')}
       </Button>
-      {state.message && (
+      {showFeedback && state.message && (
         <p
           id={description}
           className={state.ok ? undefined : 'text-destructive'}

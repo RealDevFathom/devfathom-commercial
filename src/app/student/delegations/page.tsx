@@ -38,7 +38,13 @@ export default async function DelegationPage({
       />
       {data.canConsent && (
         <SectionCard title={t('Authorize a recipient', 'وصول کنندہ کو اجازت دیں')}>
-          <ConsentForm urdu={urdu} challans={data.challans.map((c) => c.reference)} />
+          <ConsentForm
+            urdu={urdu}
+            challans={data.challans.map((c) => c.reference)}
+            activeGrantIds={data.outgoing
+              .filter((grant) => grant.status === 'ACTIVE')
+              .map((grant) => grant.id)}
+          />
         </SectionCard>
       )}
       {(data.canConsent || data.outgoing.length > 0) && (

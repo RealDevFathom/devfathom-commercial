@@ -10,7 +10,7 @@ import { portalNotice } from '@/lib/university/portal-labels';
 import { PortalError } from '@/lib/university/portal';
 import { withDelegationSession } from './access';
 
-export type DelegationState = { ok: boolean; message: string; field?: string };
+export type DelegationState = { ok: boolean; message: string; field?: string; grantId?: string };
 
 export async function saveDelegation(
   operation: 'consent' | 'revoke',
@@ -20,7 +20,7 @@ export async function saveDelegation(
 ): Promise<DelegationState> {
   const t = (en: string, ur: string) => (urdu ? ur : en);
   try {
-    await withDelegationSession(async (ctx) => {
+    const grant = await withDelegationSession(async (ctx) => {
       if (operation === 'revoke')
         return revokeFeeDelegation(ctx, z.string().min(1).max(150).parse(data.get('id')));
       if (operation !== 'consent') throw new DelegationError('Unknown delegation action.');
@@ -36,6 +36,7 @@ export async function saveDelegation(
     revalidatePath('/student/delegations');
     return {
       ok: true,
+      grantId: grant.id,
       message:
         operation === 'revoke'
           ? t('Access revoked.', 'رسائی ختم کر دی گئی۔')

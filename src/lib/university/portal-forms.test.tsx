@@ -65,8 +65,8 @@ it('preserves Urdu consent after a rejected date, then resets on success', async
   const message = portalNotice('Choose today or a later date (Pakistan time).', 'ur');
   vi.mocked(saveDelegation)
     .mockResolvedValueOnce({ ok: false, message, field: 'endsOn' })
-    .mockResolvedValueOnce({ ok: true, message: 'رضامندی محفوظ ہو گئی۔' });
-  const { container } = render(<ConsentForm urdu challans={['A1']} />);
+    .mockResolvedValueOnce({ ok: true, grantId: 'saved', message: 'رضامندی محفوظ ہو گئی۔' });
+  const { container } = render(<ConsentForm urdu challans={['A1']} activeGrantIds={['saved']} />);
   const email = screen.getByRole('textbox');
   const date = container.querySelector('input[type=date]')!;
   const consent = screen.getByRole('checkbox');
@@ -88,6 +88,37 @@ it('preserves Urdu consent after a rejected date, then resets on success', async
   expect(email).toHaveValue('');
   expect(date).toHaveValue('');
   expect(consent).not.toBeChecked();
+});
+
+it('hides a revoked consent receipt without resetting an in-progress grant', async () => {
+  vi.mocked(saveDelegation).mockResolvedValueOnce({
+    ok: true,
+    grantId: 'saved',
+    message: 'Consent recorded.',
+  });
+  const form = (activeGrantIds: string[]) => (
+    <ConsentForm urdu={false} challans={[]} activeGrantIds={activeGrantIds} />
+  );
+  const { container, rerender } = render(form(['other']));
+  const email = screen.getByRole('textbox');
+  const date = container.querySelector('input[type=date]')!;
+  const consent = screen.getByRole('checkbox');
+  fireEvent.input(email, { target: { value: 'guardian@example.org' } });
+  fireEvent.input(date, { target: { value: '2099-01-01' } });
+  fireEvent.click(consent);
+  fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
+  await waitFor(() => expect(email).toHaveValue(''));
+  rerender(form(['other', 'saved']));
+  expect(screen.getByRole('status')).toHaveTextContent('Consent recorded.');
+
+  fireEvent.input(email, { target: { value: 'next@example.org' } });
+  fireEvent.input(date, { target: { value: '2099-02-02' } });
+  fireEvent.click(consent);
+  rerender(form(['other']));
+  expect(screen.queryByText('Consent recorded.')).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toHaveValue('next@example.org');
+  expect(container.querySelector('input[type=date]')).toHaveValue('2099-02-02');
+  expect(screen.getByRole('checkbox')).toBeChecked();
 });
 
 it('translates all hold scopes in Urdu', () => {
