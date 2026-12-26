@@ -60,7 +60,7 @@ export function Walkthrough({
   summary,
   blocked,
 }: WalkthroughProps) {
-  const [guided, setGuided] = useState(false);
+  const [guided, setGuided] = useState(true);
   const demo = demos[vertical];
   const current = steps[step];
   const finished = step === steps.length - 1;
@@ -77,7 +77,7 @@ export function Walkthrough({
   return (
     <>
       <PageHeader
-        eyebrow={`${demo.name} / Interactive demo`}
+        eyebrow={`${demo.name} / Practice`}
         media={
           <div className="hidden w-32 lg:block">
             <Storefront vertical={vertical} />
@@ -103,7 +103,7 @@ export function Walkthrough({
             onClick={() => setGuided(!guided)}
           >
             <Lightbulb aria-hidden className="text-accent-brand" />
-            {guided ? 'Hide tour tips' : 'Take the tour'}
+            {guided ? 'Hide tour tips' : 'Show tour tips'}
           </Button>
         }
       />

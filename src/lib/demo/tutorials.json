@@ -1,0 +1,1210 @@
+[
+  {
+    "vertical": "pharmacy",
+    "id": "drawer",
+    "title": "Open the cash drawer",
+    "description": "Start a shift by checking the counter and recording the cash already in the till.",
+    "steps": [
+      {
+        "heading": "Check the opening float",
+        "instruction": "Confirm the branch and business day, then select Opening cash to record the PKR 1,000 in the till.",
+        "box": [377, 329, 539, 44],
+        "start": 0
+      },
+      {
+        "heading": "Start the shift",
+        "instruction": "Select Open cash drawer to record the opening balance before the first bill.",
+        "box": [924, 329, 139, 44],
+        "start": 6
+      },
+      {
+        "heading": "The counter is ready",
+        "instruction": "The Drawer open status confirms the counter is ready to scan a barcode or look up a product.",
+        "box": null,
+        "start": 11
+      }
+    ],
+    "resultFocus": [450, 470],
+    "duration": 17
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "strip-sale",
+    "title": "Sell two strips at the counter",
+    "description": "Look up a medicine, change the sale unit and check the amount owed before taking cash.",
+    "steps": [
+      {
+        "heading": "Search by brand",
+        "instruction": "Select Scan or search to look up Fathomol by brand name.",
+        "box": [47, 268, 965, 56],
+        "start": 0
+      },
+      {
+        "heading": "Check the pack options",
+        "instruction": "Choose the sliders next to Fathomol to check the sale unit, quantity and batch.",
+        "box": [962, 489, 48, 94],
+        "start": 4
+      },
+      {
+        "heading": "Sell by the strip",
+        "instruction": "Choose Strip of 10 to price this sale by the strip.",
+        "box": [285, 538, 206, 44],
+        "start": 9
+      },
+      {
+        "heading": "Set the quantity",
+        "instruction": "Select the quantity field to enter 2 for two strips.",
+        "box": [734, 538, 64, 44],
+        "start": 13
+      },
+      {
+        "heading": "Check the stock allocation",
+        "instruction": "Confirm the 20 units and batch before choosing Add to cart.",
+        "box": [60, 658, 939, 48],
+        "start": 17
+      },
+      {
+        "heading": "Two strips on the bill",
+        "instruction": "The cart shows two strips at PKR 25 each, with a balance of PKR 50.",
+        "box": null,
+        "start": 21
+      }
+    ],
+    "resultFocus": [1220, 520],
+    "duration": 26
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "cash",
+    "title": "Collect cash and make change",
+    "description": "Enter the note received, verify the change and check the paid receipt.",
+    "steps": [
+      {
+        "heading": "Open payment",
+        "instruction": "Select Take payment on the right to collect the balance for the two strips.",
+        "box": [1057, 552, 340, 56],
+        "start": 0
+      },
+      {
+        "heading": "Count the cash",
+        "instruction": "Select Cash received to enter the PKR 100 note while keeping the bill amount at PKR 50.",
+        "box": [493, 459, 418, 44],
+        "start": 5
+      },
+      {
+        "heading": "Return the change",
+        "instruction": "Check the PKR 50 change due, then choose Take payment to settle the bill.",
+        "box": [493, 642, 418, 48],
+        "start": 11
+      },
+      {
+        "heading": "The sale is paid",
+        "instruction": "The receipt shows a PKR 50 total for two strips, PKR 100 received and PKR 50 in change.",
+        "box": null,
+        "start": 16
+      }
+    ],
+    "resultFocus": [1170, 420],
+    "duration": 22
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "refund",
+    "title": "Refund a returned strip",
+    "description": "Find a paid receipt, refund one strip and set stock with an unreadable batch aside for review.",
+    "steps": [
+      {
+        "heading": "Find the original sale",
+        "instruction": "Open Returns & refunds to look up the paid bill at this branch.",
+        "box": [946, 105, 139, 44],
+        "start": 0
+      },
+      {
+        "heading": "Look up the receipt",
+        "instruction": "Select Receipt number to enter 220024 from the customer’s receipt.",
+        "box": [361, 469, 204, 44],
+        "start": 5
+      },
+      {
+        "heading": "Check the purchase",
+        "instruction": "Choose Find receipt to retrieve the two strips sold for PKR 50.",
+        "box": [573, 469, 100, 44],
+        "start": 9
+      },
+      {
+        "heading": "Record a one-strip return",
+        "instruction": "Check that one strip is selected, then choose Wrong item / strip as the reason for the return.",
+        "box": [378, 475, 338, 46],
+        "start": 13
+      },
+      {
+        "heading": "Separate stock for review",
+        "instruction": "Confirm the quarantine shelf for this return because the batch marking is unreadable.",
+        "box": [378, 476, 684, 44],
+        "start": 19
+      },
+      {
+        "heading": "Document the inspection",
+        "instruction": "Select the inspection field to record why the returned strip needs pharmacist review.",
+        "box": [378, 476, 684, 44],
+        "start": 24
+      },
+      {
+        "heading": "Check the cash refund",
+        "instruction": "Select the manager approval field to authorize the PKR 25 refund calculated for one strip.",
+        "box": [378, 476, 684, 44],
+        "start": 29
+      },
+      {
+        "heading": "Confirm the refund",
+        "instruction": "Choose Keep aside to refund PKR 25 in cash and flag the ten returned tablets for pharmacist review.",
+        "box": [724, 642, 338, 66],
+        "start": 34
+      },
+      {
+        "heading": "The refund is in the history",
+        "instruction": "The history records a PKR 25 cash refund and shows the returned strip is in quarantine for pharmacist review.",
+        "box": null,
+        "start": 40
+      }
+    ],
+    "resultFocus": [590, 684],
+    "duration": 47
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "hold",
+    "title": "Hold and resume a bill",
+    "description": "Pause a walk-in sale, check the stock reserved for it and bring the same bill back to the counter.",
+    "steps": [
+      {
+        "heading": "Prepare a pack sale",
+        "instruction": "Choose Pack to add the next product as a whole box.",
+        "box": [794, 387, 74, 44],
+        "start": 0
+      },
+      {
+        "heading": "Look up the product",
+        "instruction": "Select Scan or search to find Fathomol for this walk-in customer.",
+        "box": [47, 268, 965, 56],
+        "start": 4
+      },
+      {
+        "heading": "Add one box",
+        "instruction": "Choose the Fathomol result to add one pack of 100 tablets to the bill.",
+        "box": [49, 489, 913, 94],
+        "start": 8
+      },
+      {
+        "heading": "Put the bill on hold",
+        "instruction": "If the customer steps away, select Hold to free the counter and save this bill.",
+        "box": [1057, 652, 108, 44],
+        "start": 13
+      },
+      {
+        "heading": "Find the held sale",
+        "instruction": "Select Open bills to see the bills still in progress at this branch.",
+        "box": [831, 105, 108, 44],
+        "start": 18
+      },
+      {
+        "heading": "Resume the right bill",
+        "instruction": "Check the held bill for 100 units and PKR 250, then choose Resume.",
+        "box": [448, 663, 75, 44],
+        "start": 23
+      },
+      {
+        "heading": "The original bill is back",
+        "instruction": "The same box, batch and PKR 250 balance are ready for payment without scanning again.",
+        "box": null,
+        "start": 28
+      }
+    ],
+    "resultFocus": [1220, 450],
+    "duration": 33
+  },
+  {
+    "vertical": "restaurant",
+    "id": "table-order",
+    "title": "Take a dine-in order",
+    "description": "Open a check for two guests, choose the spice level and confirm the total at the till.",
+    "steps": [
+      {
+        "heading": "Seat the guests",
+        "instruction": "Choose Table 12 to tie the ticket to the right table.",
+        "box": [1092, 376, 13, 13],
+        "start": 0
+      },
+      {
+        "heading": "Count the guests",
+        "instruction": "Enter two covers so the kitchen and floor staff know how many people are dining.",
+        "box": [1066, 446, 163, 44],
+        "start": 4
+      },
+      {
+        "heading": "Pick a menu item",
+        "instruction": "Choose Chicken Tikka Bun to set the portions and spice level.",
+        "box": [40, 359, 247, 44],
+        "start": 9
+      },
+      {
+        "heading": "Set two portions",
+        "instruction": "Set Quantity to 2 to order the same bun for both guests.",
+        "box": [88, 581, 904, 44],
+        "start": 13
+      },
+      {
+        "heading": "Include the modifier",
+        "instruction": "Choose Spicy to add 1.50 per portion.",
+        "box": [58, 771, 13, 13],
+        "start": 17
+      },
+      {
+        "heading": "Review the portions",
+        "instruction": "Select Add to order to put both portions on the check.",
+        "box": [40, 816, 1000, 44],
+        "start": 21
+      },
+      {
+        "heading": "Send the order",
+        "instruction": "Check the estimated total, then select Send order to open the ticket for Table 12.",
+        "box": [1066, 532, 334, 44],
+        "start": 25
+      },
+      {
+        "heading": "The table has an open check",
+        "instruction": "The ticket lists both spicy buns together, ready to send to the kitchen.",
+        "box": null,
+        "start": 30
+      }
+    ],
+    "resultFocus": [1210, 480],
+    "duration": 35
+  },
+  {
+    "vertical": "restaurant",
+    "id": "kitchen",
+    "title": "Run a kitchen ticket",
+    "description": "Send the full order to the kitchen, start cooking and mark it ready for collection.",
+    "steps": [
+      {
+        "heading": "Send both portions",
+        "instruction": "Choose Send whole order to put both portions on the kitchen display.",
+        "box": [1264, 452, 136, 44],
+        "start": 0
+      },
+      {
+        "heading": "Start cooking",
+        "instruction": "Select Start on the kitchen display to tell the team both spicy buns are in progress.",
+        "box": [85, 771, 261, 44],
+        "start": 4
+      },
+      {
+        "heading": "Call for pickup",
+        "instruction": "Select Mark ready once the buns are plated for the server.",
+        "box": [422, 771, 261, 44],
+        "start": 10
+      },
+      {
+        "heading": "The order is ready",
+        "instruction": "The kitchen ticket now shows Ready so the server can collect both portions.",
+        "box": null,
+        "start": 14
+      }
+    ],
+    "resultFocus": [890, 670],
+    "duration": 19
+  },
+  {
+    "vertical": "restaurant",
+    "id": "split",
+    "title": "Split a table’s check",
+    "description": "Mark the meal served and divide a 28.00 check equally between two guests.",
+    "steps": [
+      {
+        "heading": "Resume the open order",
+        "instruction": "Choose the two-item order to check whether the kitchen has finished both buns.",
+        "box": [1066, 505, 334, 44],
+        "start": 0
+      },
+      {
+        "heading": "Confirm table service",
+        "instruction": "After delivering the prepared food to Table 12, select Mark served.",
+        "box": [1075, 452, 102, 44],
+        "start": 5
+      },
+      {
+        "heading": "Open checkout",
+        "instruction": "Choose Close order to review the balance and collect payment.",
+        "box": [1303, 825, 97, 44],
+        "start": 9
+      },
+      {
+        "heading": "Give each guest a bill",
+        "instruction": "Select Split bill so the guests can pay separately.",
+        "box": [426, 575, 74, 44],
+        "start": 13
+      },
+      {
+        "heading": "Choose how to divide the check",
+        "instruction": "Open Split method to see ways to share the total across guests.",
+        "box": [480, 353, 480, 44],
+        "start": 17
+      },
+      {
+        "heading": "Split by proportion",
+        "instruction": "Choose Fractional to divide one order line into two equal shares.",
+        "box": [487, 441, 480, 44],
+        "start": 21
+      },
+      {
+        "heading": "Confirm equal shares",
+        "instruction": "Keep the weights at 1, 1 and select Create split bills to give each guest half.",
+        "box": [835, 558, 125, 44],
+        "start": 25
+      },
+      {
+        "heading": "Each guest owes 14.00",
+        "instruction": "The first bill shows 14.00 and the full 28.00 is now accounted for across both bills.",
+        "box": null,
+        "start": 31
+      }
+    ],
+    "resultFocus": [620, 380],
+    "duration": 37
+  },
+  {
+    "vertical": "restaurant",
+    "id": "payment",
+    "title": "Collect two cash payments",
+    "description": "Give change on the first bill, take exact cash on the second and check the receipts.",
+    "steps": [
+      {
+        "heading": "Enter the cash received",
+        "instruction": "The first guest offers 20.00, so enter that in Cash received and keep the bill amount at 14.00.",
+        "box": [309, 428, 822, 44],
+        "start": 0
+      },
+      {
+        "heading": "Take the first payment",
+        "instruction": "Select Apply tender to settle the first bill and calculate change.",
+        "box": [309, 428, 822, 44],
+        "start": 6
+      },
+      {
+        "heading": "Check the change",
+        "instruction": "Confirm the first receipt shows 6.00 in change before moving to the second guest.",
+        "box": [1077, 849, 42, 20],
+        "start": 10
+      },
+      {
+        "heading": "Settle the second bill",
+        "instruction": "The second guest pays exactly 14.00, so select Apply tender with the suggested cash amount.",
+        "box": [309, 609, 822, 44],
+        "start": 15
+      },
+      {
+        "heading": "Both guests have paid",
+        "instruction": "The order is settled with two receipts covering the full 28.00.",
+        "box": null,
+        "start": 20
+      }
+    ],
+    "resultFocus": [520, 350],
+    "duration": 24
+  },
+  {
+    "vertical": "hotel",
+    "id": "direct-booking",
+    "title": "Book a stay online",
+    "description": "Choose a room, see the tax-inclusive rate and turn a temporary hold into a confirmed stay.",
+    "steps": [
+      {
+        "heading": "Compare room rates",
+        "instruction": "Open the rate list to compare the room types guests can book directly.",
+        "box": [229, 347, 277, 44],
+        "start": 0
+      },
+      {
+        "heading": "Choose the Deluxe Twin",
+        "instruction": "Select the Deluxe Twin to see its nightly terms and the hotel’s arrival and departure times.",
+        "box": [234, 347, 277, 44],
+        "start": 5
+      },
+      {
+        "heading": "Plan a two-night visit",
+        "instruction": "Select Arrival to enter the sample dates for two adults staying two nights.",
+        "box": [229, 431, 222, 44],
+        "start": 11
+      },
+      {
+        "heading": "Check availability",
+        "instruction": "Check whether the hotel has a room for both nights and get a total that includes tax.",
+        "box": [229, 575, 460, 44],
+        "start": 16
+      },
+      {
+        "heading": "Review the quote",
+        "instruction": "Check the stay total and select the first name field to fill in the sample guest details.",
+        "box": [751, 636, 460, 44],
+        "start": 22
+      },
+      {
+        "heading": "Hold the room",
+        "instruction": "Hold this stay at no charge while the guest reviews the reservation.",
+        "box": [751, 787, 460, 44],
+        "start": 28
+      },
+      {
+        "heading": "Confirm the reservation",
+        "instruction": "Check the dates and amount, then confirm before the 15-minute hold expires.",
+        "box": [751, 374, 152, 44],
+        "start": 32
+      },
+      {
+        "heading": "The stay is confirmed",
+        "instruction": "The guest can use the confirmation number at check-in and a private link to manage the stay.",
+        "box": null,
+        "start": 36
+      }
+    ],
+    "resultFocus": [970, 465],
+    "duration": 42
+  },
+  {
+    "vertical": "hotel",
+    "id": "check-in",
+    "title": "Check in an arrival",
+    "description": "Find a reservation, review the rate and choose a clean room for the guest.",
+    "steps": [
+      {
+        "heading": "Find the arriving guest",
+        "instruction": "Select the search field to look up Ayla Khan by name.",
+        "box": [76, 527, 596, 44],
+        "start": 0
+      },
+      {
+        "heading": "Narrow the arrivals list",
+        "instruction": "Search for Ayla to narrow the list to her two-night stay.",
+        "box": [1228, 527, 68, 44],
+        "start": 4
+      },
+      {
+        "heading": "Open Ayla’s booking",
+        "instruction": "Open the confirmed stay to verify its dates, assigned room and rate plan.",
+        "box": [76, 756, 1288, 68],
+        "start": 8
+      },
+      {
+        "heading": "Start check-in",
+        "instruction": "Review the room type and booked total, then select Check in to see which rooms are ready.",
+        "box": [76, 780, 79, 44],
+        "start": 13
+      },
+      {
+        "heading": "Check room readiness",
+        "instruction": "Open the selector to compare the clean rooms available for this reservation.",
+        "box": [76, 720, 576, 44],
+        "start": 19
+      },
+      {
+        "heading": "Keep room 101",
+        "instruction": "Select the original room so the guest keeps the assignment on her booking.",
+        "box": [81, 720, 576, 44],
+        "start": 23
+      },
+      {
+        "heading": "Confirm check-in",
+        "instruction": "Confirm the room assignment to move Ayla from the arrival list to in-house guests.",
+        "box": [76, 780, 79, 44],
+        "start": 28
+      },
+      {
+        "heading": "Ayla is in house",
+        "instruction": "Ayla’s booking now shows In house, and the front desk confirms her room number.",
+        "box": null,
+        "start": 33
+      }
+    ],
+    "resultFocus": [245, 560],
+    "duration": 38
+  },
+  {
+    "vertical": "hotel",
+    "id": "folio",
+    "title": "Settle a guest folio",
+    "description": "Post the first night and an airport transfer, then record a cash payment and check the receipt.",
+    "steps": [
+      {
+        "heading": "Find room 101",
+        "instruction": "Open Ayla Khan’s stay to review the bill for her Standard Queen.",
+        "box": [76, 618, 1288, 68],
+        "start": 0
+      },
+      {
+        "heading": "Open the guest folio",
+        "instruction": "Choose Open folio to see what Ayla owes for the first night of her two-night stay.",
+        "box": [76, 693, 89, 44],
+        "start": 4
+      },
+      {
+        "heading": "Post the first night",
+        "instruction": "Post the pending PKR 19,800 room charge so it appears on Ayla’s statement.",
+        "box": [1258, 558, 106, 44],
+        "start": 10
+      },
+      {
+        "heading": "Review the balance",
+        "instruction": "Check the balance after tax, then continue to add the guest’s airport transfer.",
+        "box": [945, 496, 419, 49],
+        "start": 15
+      },
+      {
+        "heading": "Find an extra",
+        "instruction": "Open the catalog to compare the prices of one-time services.",
+        "box": [76, 546, 613, 44],
+        "start": 20
+      },
+      {
+        "heading": "Choose airport transfer",
+        "instruction": "Select the airport transfer for PKR 3,500 before tax.",
+        "box": [81, 546, 613, 44],
+        "start": 24
+      },
+      {
+        "heading": "Post the transfer",
+        "instruction": "Post one journey to add the fare and tax to Ayla’s bill.",
+        "box": [76, 694, 613, 44],
+        "start": 28
+      },
+      {
+        "heading": "Record the cash received",
+        "instruction": "Ayla has paid the PKR 23,650 balance in cash, so record the prefilled amount.",
+        "box": [751, 716, 613, 44],
+        "start": 32
+      },
+      {
+        "heading": "Check the receipt",
+        "instruction": "Confirm the cash receipt covers the first night and transfer, then return to the totals.",
+        "box": [76, 510, 1288, 116],
+        "start": 37
+      },
+      {
+        "heading": "First night and transfer paid",
+        "instruction": "The PKR 23,650 receipt covers both charges. The next night has yet to post.",
+        "box": null,
+        "start": 42
+      }
+    ],
+    "resultFocus": [600, 610],
+    "duration": 47
+  },
+  {
+    "vertical": "hotel",
+    "id": "check-out",
+    "title": "Check out a guest",
+    "description": "Verify the guest’s balance, close the stay and review the final invoice.",
+    "steps": [
+      {
+        "heading": "Open the departing stay",
+        "instruction": "Select Malik Shah in room 202 to review the stay that ends today.",
+        "box": [76, 534, 1288, 68],
+        "start": 0
+      },
+      {
+        "heading": "Inspect the guest bill",
+        "instruction": "Open the folio to check how much Malik has paid against his room charges.",
+        "box": [76, 693, 89, 44],
+        "start": 5
+      },
+      {
+        "heading": "Verify the balance",
+        "instruction": "Check that the PKR 27,500 payment covers the posted charges and leaves no balance due.",
+        "box": [945, 496, 419, 49],
+        "start": 10
+      },
+      {
+        "heading": "Return to the stay",
+        "instruction": "Return to the front desk with the same booking selected.",
+        "box": [55, 801, 151, 44],
+        "start": 15
+      },
+      {
+        "heading": "Start checkout",
+        "instruction": "Choose Check out to review both posted and pending charges.",
+        "box": [76, 780, 89, 44],
+        "start": 19
+      },
+      {
+        "heading": "Close the stay",
+        "instruction": "With nothing left to collect or refund, confirm checkout to close the folio and notify housekeeping.",
+        "box": [76, 780, 89, 44],
+        "start": 23
+      },
+      {
+        "heading": "View the closed folio",
+        "instruction": "Housekeeping can now clean room 202. Open the folio to see the final invoice.",
+        "box": [76, 729, 89, 44],
+        "start": 29
+      },
+      {
+        "heading": "The final invoice is ready",
+        "instruction": "The closed folio keeps the room charges and receipt together for the guest’s records.",
+        "box": null,
+        "start": 34
+      }
+    ],
+    "resultFocus": [270, 660],
+    "duration": 39
+  },
+  {
+    "vertical": "hotel",
+    "id": "housekeeping",
+    "title": "Prepare a room after checkout",
+    "description": "Follow the cleaning task for room 202 from departure through final inspection.",
+    "steps": [
+      {
+        "heading": "Find the checkout task",
+        "instruction": "Check the cleaning queue for the task created when the guest left room 202.",
+        "box": [76, 629, 128, 22],
+        "start": 0
+      },
+      {
+        "heading": "Start cleaning",
+        "instruction": "Start the task so the team can see that work on the room is underway.",
+        "box": [1279, 679, 85, 44],
+        "start": 5
+      },
+      {
+        "heading": "Finish the task",
+        "instruction": "Once the work is done, mark the cleaning task complete.",
+        "box": [1247, 679, 117, 44],
+        "start": 10
+      },
+      {
+        "heading": "Check the room board",
+        "instruction": "The cleaning task is complete. Open Room status to update the room itself.",
+        "box": [76, 826, 102, 22],
+        "start": 14
+      },
+      {
+        "heading": "Mark room 202 clean",
+        "instruction": "Change the room from vacant and dirty to vacant and clean so an inspector can review it.",
+        "box": [1271, 630, 93, 44],
+        "start": 19
+      },
+      {
+        "heading": "Pass inspection",
+        "instruction": "Choose Pass inspection once room 202 meets the hotel’s standards.",
+        "box": [1240, 597, 124, 44],
+        "start": 25
+      },
+      {
+        "heading": "Room 202 is inspected",
+        "instruction": "The front desk can now see that room 202 has passed inspection.",
+        "box": null,
+        "start": 29
+      }
+    ],
+    "resultFocus": [220, 342],
+    "duration": 33
+  },
+  {
+    "vertical": "university",
+    "id": "register",
+    "title": "Register for a course",
+    "description": "Use the bilingual student portal to add a class and check the updated timetable.",
+    "steps": [
+      {
+        "heading": "Open the student portal",
+        "instruction": "Select Student portal to move from admissions to your degree and course records.",
+        "box": [348, 48, 119, 44],
+        "start": 0
+      },
+      {
+        "heading": "View your timetable in Urdu",
+        "instruction": "Select اردو to read registration dates and course details in Urdu.",
+        "box": [1151, 48, 45, 44],
+        "start": 5
+      },
+      {
+        "heading": "Switch back to English",
+        "instruction": "Select English to continue in the same student account.",
+        "box": [244, 48, 72, 44],
+        "start": 9
+      },
+      {
+        "heading": "Add Discrete mathematics",
+        "instruction": "Select Register for the Wednesday class in Lab 1, which fits around Monday’s Programming class.",
+        "box": [265, 428, 76, 44],
+        "start": 13
+      },
+      {
+        "heading": "Both classes are on the timetable",
+        "instruction": "The enrolled status confirms your seat in CS102 and the timetable shows both meeting times and drop deadlines.",
+        "box": null,
+        "start": 18
+      }
+    ],
+    "resultFocus": [456, 330],
+    "duration": 24
+  },
+  {
+    "vertical": "university",
+    "id": "attendance",
+    "title": "Take class attendance",
+    "description": "Open a teaching register, choose the right section and save a student’s attendance.",
+    "steps": [
+      {
+        "heading": "Open current sections",
+        "instruction": "Choose Current sections to see the classes assigned to this instructor.",
+        "box": [76, 458, 158, 63],
+        "start": 0
+      },
+      {
+        "heading": "Find the right register",
+        "instruction": "Open the section list to switch from Programming to Discrete mathematics.",
+        "box": [601, 451, 697, 44],
+        "start": 4
+      },
+      {
+        "heading": "Choose CS102 A",
+        "instruction": "Select the Spring section of Discrete mathematics to see its enrolled students.",
+        "box": [602, 495, 697, 44],
+        "start": 8
+      },
+      {
+        "heading": "Load the class roster",
+        "instruction": "Choose Open to load the attendance register for the selected section.",
+        "box": [1306, 451, 58, 44],
+        "start": 12
+      },
+      {
+        "heading": "Record attendance",
+        "instruction": "Check the meeting date in Pakistan time and open the student’s attendance list.",
+        "box": [1172, 712, 192, 44],
+        "start": 16
+      },
+      {
+        "heading": "Mark the student present",
+        "instruction": "Choose Present to count the student as attending this meeting.",
+        "box": [1177, 756, 192, 44],
+        "start": 21
+      },
+      {
+        "heading": "Save the register",
+        "instruction": "Select Save attendance to record the change for this meeting.",
+        "box": [76, 780, 131, 44],
+        "start": 25
+      },
+      {
+        "heading": "Attendance saved",
+        "instruction": "The saved register shows Present for this student, and the student can now see the meeting in the portal.",
+        "box": null,
+        "start": 29
+      }
+    ],
+    "resultFocus": [305, 680],
+    "duration": 36
+  },
+  {
+    "vertical": "university",
+    "id": "grades",
+    "title": "Score a final project",
+    "description": "Set the project weight, record points and submit a calculated grade for independent review.",
+    "steps": [
+      {
+        "heading": "Open assessments",
+        "instruction": "Choose Assessments to set up the final project for Discrete mathematics.",
+        "box": [169, 624, 87, 44],
+        "start": 0
+      },
+      {
+        "heading": "Set the grading rules",
+        "instruction": "Select Assessment name to enter a final project worth 50 points and 100% of the course grade.",
+        "box": [76, 748, 204, 44],
+        "start": 4
+      },
+      {
+        "heading": "Create the project",
+        "instruction": "Choose Add assessment to open a score field for each enrolled student.",
+        "box": [506, 748, 130, 44],
+        "start": 10
+      },
+      {
+        "heading": "Enter the project score",
+        "instruction": "Select the points field to record 44 out of 50 for Sample student 1.",
+        "box": [1172, 712, 158, 44],
+        "start": 14
+      },
+      {
+        "heading": "Save the score",
+        "instruction": "Choose Save scores to include these points in the weighted grade.",
+        "box": [76, 780, 99, 44],
+        "start": 19
+      },
+      {
+        "heading": "Check the calculation",
+        "instruction": "Open Gradebook to see how the score translates into a mark out of 100.",
+        "box": [272, 479, 73, 44],
+        "start": 23
+      },
+      {
+        "heading": "Send 88 out of 100 for review",
+        "instruction": "Choose Submit grade to lock the score and send it to an independent reviewer.",
+        "box": [1204, 737, 160, 44],
+        "start": 28
+      },
+      {
+        "heading": "The grade is awaiting approval",
+        "instruction": "The draft preserves the 44-point score and the weighted mark of 88 until a reviewer approves or returns it.",
+        "box": null,
+        "start": 33
+      }
+    ],
+    "resultFocus": [315, 650],
+    "duration": 40
+  },
+  {
+    "vertical": "university",
+    "id": "publish",
+    "title": "Publish a course result",
+    "description": "Review a draft as the registrar, publish the mark and check what the student can see.",
+    "steps": [
+      {
+        "heading": "Start an independent review",
+        "instruction": "As registrar, open Current sections to review a grade submitted by the instructor.",
+        "box": [832, 458, 158, 63],
+        "start": 0
+      },
+      {
+        "heading": "Look up the course",
+        "instruction": "Select the course search field to enter CS102, the code for Discrete mathematics.",
+        "box": [76, 451, 450, 44],
+        "start": 5
+      },
+      {
+        "heading": "Find the matching section",
+        "instruction": "Choose Find to load the Spring section for CS102.",
+        "box": [534, 451, 51, 44],
+        "start": 10
+      },
+      {
+        "heading": "Open the gradebook",
+        "instruction": "Choose Gradebook to compare the draft mark with the instructor’s project score.",
+        "box": [272, 624, 73, 44],
+        "start": 14
+      },
+      {
+        "heading": "Approve the mark",
+        "instruction": "The project score of 44 out of 50 matches the draft mark of 88, so choose Approve & publish.",
+        "box": [1204, 704, 160, 44],
+        "start": 18
+      },
+      {
+        "heading": "Check the student’s view",
+        "instruction": "Expand Discrete mathematics in the student portal to check how the published mark of 88 was calculated.",
+        "box": [265, 425, 910, 50],
+        "start": 25
+      },
+      {
+        "heading": "The student can verify the mark",
+        "instruction": "The portal shows the student attended one class and earned 44 of 50 points on the final project, for a weighted result of 88%.",
+        "box": null,
+        "start": 31
+      }
+    ],
+    "resultFocus": [450, 550],
+    "duration": 39
+  },
+  {
+    "vertical": "university",
+    "id": "fees",
+    "title": "Issue a tuition challan",
+    "description": "Prepare a fee request as the bursar and open the printable challan in the student portal.",
+    "steps": [
+      {
+        "heading": "Open student finance",
+        "instruction": "Choose Student finance to view the bursar’s records and billing tools.",
+        "box": [76, 587, 154, 44],
+        "start": 0
+      },
+      {
+        "heading": "Find billing tools",
+        "instruction": "Select Choose an action to see which operations the bursar can perform.",
+        "box": [55, 319, 143, 44],
+        "start": 4
+      },
+      {
+        "heading": "Start a fee challan",
+        "instruction": "Choose Issue a fee challan to bill an individual student.",
+        "box": [508, 624, 424, 44],
+        "start": 8
+      },
+      {
+        "heading": "Find the student",
+        "instruction": "Select the search field to look up Sample student 1 by name.",
+        "box": [93, 548, 768, 32],
+        "start": 12
+      },
+      {
+        "heading": "Check the matching record",
+        "instruction": "Select Sample student 1 from the matches to associate the new challan with this account.",
+        "box": [98, 632, 209, 44],
+        "start": 16
+      },
+      {
+        "heading": "Assign a reference",
+        "instruction": "Select Challan reference to enter SPRING-001 for matching a future receipt to this charge.",
+        "box": [93, 680, 768, 32],
+        "start": 21
+      },
+      {
+        "heading": "Choose a fee category",
+        "instruction": "Open Fee head to classify the new charge.",
+        "box": [93, 542, 154, 44],
+        "start": 26
+      },
+      {
+        "heading": "Select tuition",
+        "instruction": "Choose Tuition to identify the charge on the student’s bill.",
+        "box": [98, 586, 154, 44],
+        "start": 30
+      },
+      {
+        "heading": "Set the amount and dates",
+        "instruction": "Select Amount in PKR to enter 60,000 rupees, the start of classes and a payment deadline of 15 January.",
+        "box": [93, 583, 768, 32],
+        "start": 34
+      },
+      {
+        "heading": "Issue the charge",
+        "instruction": "Check the reference, amount and due date, then choose Issue a fee challan.",
+        "box": [93, 775, 139, 32],
+        "start": 41
+      },
+      {
+        "heading": "Open the student’s copy",
+        "instruction": "The student can now choose View printable challan to see the full balance and payment details.",
+        "box": [265, 731, 159, 20],
+        "start": 46
+      },
+      {
+        "heading": "The challan is ready to print",
+        "instruction": "The student can verify the PKR 60,000 balance, reference SPRING-001 and due date before printing.",
+        "box": null,
+        "start": 52
+      }
+    ],
+    "resultFocus": [800, 430],
+    "duration": 57
+  },
+  {
+    "vertical": "agency",
+    "id": "review",
+    "title": "Review a software task",
+    "description": "Open the booking redesign board, check the final screen and see the task card update.",
+    "steps": [
+      {
+        "heading": "Find the redesign",
+        "instruction": "Open Booking redesign to see Bluepeak’s delivery plan and the people assigned to it.",
+        "box": [55, 557, 433, 321],
+        "start": 0
+      },
+      {
+        "heading": "Find the project boards",
+        "instruction": "Select Board to see the work grouped by stage.",
+        "box": [132, 488, 52, 25],
+        "start": 5
+      },
+      {
+        "heading": "Open the team’s board",
+        "instruction": "Open Booking experience to see which tasks need review.",
+        "box": [76, 670, 1288, 92],
+        "start": 9
+      },
+      {
+        "heading": "Inspect the booking flow",
+        "instruction": "Open the task with two of its three checklist items complete.",
+        "box": [382, 397, 242, 17],
+        "start": 13
+      },
+      {
+        "heading": "Complete the handoff checklist",
+        "instruction": "Check “Confirm the booking” to record that the last screen has passed review.",
+        "box": [897, 707, 16, 16],
+        "start": 17
+      },
+      {
+        "heading": "Return to the board",
+        "instruction": "Close the task details to see the updated checklist count on its card.",
+        "box": [1384, 16, 32, 32],
+        "start": 22
+      },
+      {
+        "heading": "The checklist is complete",
+        "instruction": "The card now shows 3/3, so the team knows the booking flow is ready for review.",
+        "box": null,
+        "start": 27
+      }
+    ],
+    "resultFocus": [1010, 420],
+    "duration": 33
+  },
+  {
+    "vertical": "agency",
+    "id": "campaign",
+    "title": "Track a marketing campaign",
+    "description": "Find the client’s active projects and update a campaign milestone after approval.",
+    "steps": [
+      {
+        "heading": "Find the client",
+        "instruction": "Open Bluepeak to review the projects and contracts tied to this client.",
+        "box": [55, 492, 433, 231],
+        "start": 0
+      },
+      {
+        "heading": "Compare the client’s projects",
+        "instruction": "Select Projects to see which work is under way for Bluepeak.",
+        "box": [132, 451, 88, 44],
+        "start": 4
+      },
+      {
+        "heading": "Open the summer campaign",
+        "instruction": "Choose Summer campaign to check the team’s delivery schedule.",
+        "box": [55, 578, 433, 142],
+        "start": 8
+      },
+      {
+        "heading": "Review the campaign schedule",
+        "instruction": "Open Milestones to see what has been approved and what comes next.",
+        "box": [234, 488, 84, 25],
+        "start": 12
+      },
+      {
+        "heading": "Record the client’s approval",
+        "instruction": "Mark Email approval complete now that the client has signed off on the message.",
+        "box": [55, 677, 40, 40],
+        "start": 16
+      },
+      {
+        "heading": "Two milestones are complete",
+        "instruction": "With the creative brief and email approved, the only remaining milestone is Campaign launch.",
+        "box": null,
+        "start": 21
+      }
+    ],
+    "resultFocus": [258, 615],
+    "duration": 26
+  },
+  {
+    "vertical": "agency",
+    "id": "time",
+    "title": "Log time on client work",
+    "description": "Add a design review to the task’s time log and see how the total changes for the team.",
+    "steps": [
+      {
+        "heading": "Open the design task",
+        "instruction": "Open “Polish the booking flow” to see the work the team has already recorded.",
+        "box": [382, 397, 242, 17],
+        "start": 0
+      },
+      {
+        "heading": "Record review time",
+        "instruction": "Select Hrs to record another 1.5 hours on this task.",
+        "box": [889, 501, 64, 34],
+        "start": 5
+      },
+      {
+        "heading": "Describe the work",
+        "instruction": "Select the description field to add a short note about the mobile design review.",
+        "box": [1117, 501, 263, 34],
+        "start": 9
+      },
+      {
+        "heading": "Save the entry",
+        "instruction": "Select the plus button to add the review to the previous 2.5 hours of design work.",
+        "box": [1388, 504, 28, 28],
+        "start": 14
+      },
+      {
+        "heading": "Four hours logged",
+        "instruction": "The original prototype and today’s review are listed separately, with four hours logged in total.",
+        "box": null,
+        "start": 20
+      }
+    ],
+    "resultFocus": [1140, 306],
+    "duration": 25
+  },
+  {
+    "vertical": "agency",
+    "id": "invoice",
+    "title": "Draft a client invoice",
+    "description": "Link an invoice to a saved client and project, add the fee and verify the draft in Finance.",
+    "steps": [
+      {
+        "heading": "Find client billing",
+        "instruction": "Open Invoices to see which bills are still drafts and which have been sent.",
+        "box": [154, 516, 66, 25],
+        "start": 0
+      },
+      {
+        "heading": "Start an invoice",
+        "instruction": "Select New Invoice to prepare a bill for completed design work.",
+        "box": [1271, 573, 114, 32],
+        "start": 5
+      },
+      {
+        "heading": "Use a saved client",
+        "instruction": "Open Saved client to choose a billing contact from your client list.",
+        "box": [76, 543, 313, 44],
+        "start": 9
+      },
+      {
+        "heading": "Choose Bluepeak",
+        "instruction": "Choose Bluepeak to link the bill to the client record.",
+        "box": [83, 587, 313, 44],
+        "start": 13
+      },
+      {
+        "heading": "Link the project",
+        "instruction": "Open Project to show which piece of work this bill covers.",
+        "box": [401, 543, 313, 44],
+        "start": 17
+      },
+      {
+        "heading": "Choose the redesign",
+        "instruction": "Select Booking redesign to keep this invoice separate from the summer campaign.",
+        "box": [408, 587, 313, 44],
+        "start": 21
+      },
+      {
+        "heading": "Set payment terms",
+        "instruction": "Select Due Date to set payment for January 8.",
+        "box": [1051, 543, 313, 38],
+        "start": 25
+      },
+      {
+        "heading": "Add the design fee",
+        "instruction": "Select Description to add one mobile booking prototype at the agreed price of $3,000.",
+        "box": [76, 548, 532, 34],
+        "start": 29
+      },
+      {
+        "heading": "Check the invoice total",
+        "instruction": "Review the $3,000 total and select Create Invoice to save a draft.",
+        "box": [1253, 549, 111, 32],
+        "start": 34
+      },
+      {
+        "heading": "The draft is in Finance",
+        "instruction": "The new Bluepeak invoice appears under Booking redesign with its amount, due date and Draft status.",
+        "box": null,
+        "start": 38
+      }
+    ],
+    "resultFocus": [283, 612],
+    "duration": 44
+  }
+]
