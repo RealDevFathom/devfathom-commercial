@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 08:25 PKT — Restaurant QA fixes opened
+
+[PR #3010](https://github.com/RealDevFathom/devfathom-commercial/pull/3010) `07bd5927ac73ec9eafeb91f0480c8286889b7d0e` is open against develop. PR addresses 25 Restaurant findings and reports passing evidence for all 112 Playwright scenarios across initial runs and targeted reruns, 448 layouts, and passing full TypeScript and production build. Five-seat provisioning, repeated browser-driven resets and physical printers are unverified. The PR also changes shared overflow behavior used by the Pharmacy Counter; Main must reconcile that with existing Counter ownership before integration. No parallel Restaurant implementation or merge was started.
+
+Snapshot: 36 issues and 39 PRs open; 65 merges into develop and nine issue closures since Dec 19. No new merge or closure; 0 tracked turns running or queued.
+
 ## 26 December 2026 · 08:15 PKT — Pharmacy QA candidate opened
 
 [PR #3009](https://github.com/RealDevFathom/devfathom-commercial/pull/3009) `7699a9421ed60dd9d8030b9b3391473348111084` is open against develop. PR covers ten prior QA findings and two user stories: Finance report scope and dates, pharmacist review, controlled register references, payment self-approval notices and checkout/receipt reconciliation. Two protections already on develop were retested. PR reports 562 focused tests, 72 PostgreSQL tests, passing build and TypeScript, and 192 synthetic layout combinations. No live money movement, physical printing, or human screen-reader verification. Main should reconcile Finance, Counter and clinical ownership and verify exact current-base evidence before integration. No duplicate work or merge started.
