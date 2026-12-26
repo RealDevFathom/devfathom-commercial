@@ -64,18 +64,22 @@ beforeEach(() => {
 });
 
 describe('shop checkout HTTP boundaries', () => {
-  it.each([
+  const invalidHeaders: Record<string, string>[] = [
     { origin: 'https://other.example.test' },
     { origin: 'null' },
     { origin: '' },
     { [TENANT_HOST_HEADER]: 'other.example.test' },
-  ])('refuses cross-origin and tenant confusion before uploads %o', async (headers) => {
-    const read = vi.fn();
-    expect((await storeCheckout(request(headers), read)).status).toBe(403);
-    expect((await storeSession(request(headers, '{}'))).status).toBe(403);
-    expect(mocks.resolve).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-  });
+  ];
+  it.each(invalidHeaders)(
+    'refuses cross-origin and tenant confusion before uploads %o',
+    async (headers) => {
+      const read = vi.fn();
+      expect((await storeCheckout(request(headers), read)).status).toBe(403);
+      expect((await storeSession(request(headers, '{}'))).status).toBe(403);
+      expect(mocks.resolve).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    }
+  );
   it('does not read uploads for a missing session, private store, expired sign-in or rate refusal', async () => {
     const read = vi.fn();
     expect(
