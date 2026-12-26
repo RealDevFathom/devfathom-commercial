@@ -10,6 +10,9 @@ import {
   withUniversityStaff,
 } from '@/lib/university/access';
 
+import { previewProgramWithdrawal } from '@/lib/university/academics';
+import { parsePkr } from '@/lib/university/finance';
+import { AllocationConflict } from '@/lib/university/services';
 import { findRecordOptions } from '@/lib/university/record-options';
 import { recordSource } from '@/lib/university/record-fields';
 import { columnLabel, fieldLabel, fieldValue, visibleColumn } from '@/lib/university/presentation';
@@ -35,12 +38,37 @@ export async function searchOfficeRecords(
     return findRecordOptions(ctx, source, query);
   });
 }
+export async function reviewWithdrawal(studentProgramId: string) {
+  const office = universityOffices.get('academics')!;
+  const action = office.actions.find((a) => a.key === 'withdraw-program')!;
+  if (typeof studentProgramId !== 'string' || !studentProgramId || studentProgramId.length > 2000)
+    throw new UniversityAccessError();
+  return withUniversityStaff(async (ctx) => {
+    if (!canPerformOfficeAction(ctx, office, action)) throw new UniversityAccessError();
+    await bindOfficeScope(ctx, office);
+    return previewProgramWithdrawal(ctx, studentProgramId);
+  });
+}
+
 export type OfficeResult = {
+  field?: string;
+  previewToken?: string;
+  table?: { caption: string; columns: string[]; numeric: boolean[]; rows: string[][] };
   ok: boolean;
   message: string;
   result?: { label: string; value: string }[];
   download?: { name: string; content: string; mimeType: string };
 };
+
+function resultTable(caption: string, rows: Record<string, unknown>[]) {
+  const keys = Array.from(new Set(rows.flatMap(Object.keys))).filter(visibleColumn);
+  return {
+    caption,
+    columns: keys.map(columnLabel),
+    numeric: keys.map((key) => /paisa$/i.test(key) || key === 'credits' || key === 'installment'),
+    rows: rows.map((row) => keys.map((key) => fieldValue(key, row[key]))),
+  };
+}
 
 export async function performOfficeAction(
   officeKey: string,
@@ -54,6 +82,7 @@ export async function performOfficeAction(
       ? sheetAction
       : office?.actions.find((item) => item.key === actionKey);
   if (!office || !action) return { ok: false, message: 'Unknown university operation.' };
+  let invalidField: string | undefined;
   const attempt: { actor?: { organizationId: string; actorId: string } } = {};
   const audit = {
     actorType: 'USER',
@@ -73,6 +102,7 @@ export async function performOfficeAction(
       if (action.unavailableReason) throw new Error(action.unavailableReason);
       const input: Record<string, string> = {};
       for (const field of action.fields) {
+        invalidField = field.name;
         const value = form.get(field.name);
         if (value !== null && typeof value !== 'string') throw new Error('Invalid field value.');
         const text =
@@ -85,7 +115,19 @@ export async function performOfficeAction(
           throw new Error(`Choose a valid ${fieldLabel(field.label).toLowerCase()}.`);
         if (text.length > (field.type === 'textarea' ? 250_000 : 2_000))
           throw new Error(`${field.label} exceeds its size limit.`);
+        if (officeKey === 'finance' && field.name === 'amount' && text) parsePkr(text);
         input[field.name] = text;
+        invalidField = undefined;
+      }
+      if (officeKey === 'academics' && actionKey === 'withdraw-program') {
+        input.confirmed = form.get('confirmed') === 'yes' ? 'yes' : '';
+        input.withdrawalToken = String(form.get('withdrawalToken') ?? '');
+      }
+      if (officeKey === 'finance' && actionKey === 'statement') {
+        const token = form.get('previewToken');
+        if (typeof token !== 'string' || !token)
+          throw new Error('Preview this statement before importing it.');
+        input.previewToken = token;
       }
       const value = await action.run(ctx, input);
       await recordAudit(
@@ -112,7 +154,27 @@ export async function performOfficeAction(
             mimeType: 'application/json',
           },
         };
-      const rows = Array.isArray(value) ? value : [value];
+      if (officeKey === 'finance' && actionKey === 'preview-statement' && Array.isArray(value)) {
+        return {
+          previewToken: value[0]?.previewToken,
+          table: resultTable('Bank statement preview', value),
+        };
+      }
+      let table: OfficeResult['table'];
+      let summary = value;
+      if (
+        officeKey === 'finance' &&
+        actionKey === 'preview-assessment' &&
+        value &&
+        typeof value === 'object' &&
+        'changes' in value &&
+        Array.isArray(value.changes)
+      ) {
+        const { changes, ...totals } = value;
+        summary = totals;
+        if (changes.length) table = resultTable('Tuition changes in this batch', changes);
+      }
+      const rows = Array.isArray(summary) ? summary : [summary];
       const result = rows.flatMap((row) =>
         row && typeof row === 'object'
           ? Object.entries(row)
@@ -121,7 +183,7 @@ export async function performOfficeAction(
               .filter((entry) => entry.value !== '—')
           : []
       );
-      return { result };
+      return { result, table };
     });
     // A failed refresh cannot roll back an operation that already committed.
     try {
@@ -136,6 +198,7 @@ export async function performOfficeAction(
       error instanceof Error &&
       (error.constructor === Error ||
         error instanceof UniversityAccessError ||
+        error instanceof AllocationConflict ||
         (error instanceof TRPCError &&
           ['BAD_REQUEST', 'CONFLICT', 'FORBIDDEN', 'NOT_FOUND'].includes(error.code))) &&
       error.message.length <= 240
@@ -166,6 +229,6 @@ export async function performOfficeAction(
         };
       }
     }
-    return { ok: false, message };
+    return { ok: false, message, field: invalidField };
   }
 }

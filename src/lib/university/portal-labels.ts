@@ -1,5 +1,8 @@
 // Institutional names and user-supplied content keep their original spelling.
 const urduLabels: Record<string, string> = {
+  REGISTRATION: 'کورس میں اندراج',
+  CONFERRAL: 'ڈگری کا اجرا',
+  BOTH: 'کورس میں اندراج اور ڈگری کا اجرا',
   TUITION: 'تعلیمی فیس',
   ADMISSION: 'داخلہ فیس',
   APPLICATION: 'درخواست فیس',
@@ -96,6 +99,14 @@ export function portalLabel(key: string, lang: 'en' | 'ur') {
   return lang === 'ur' ? (urduLabels[key] ?? key.replaceAll('_', ' ')) : key.replaceAll('_', ' ');
 }
 const urduNotices: Record<string, string> = {
+  'Use an active student account.': 'طالب علم کا فعال اکاؤنٹ استعمال کریں۔',
+  'Use a different recipient email.': 'وصول کنندہ کا ای میل آپ کے ای میل سے مختلف ہونا چاہیے۔',
+  'Select the challan to share.': 'شیئر کرنے کے لیے چالان منتخب کریں۔',
+  'Select your own challan.': 'اپنا چالان منتخب کریں۔',
+  'Choose today or a later date (Pakistan time).':
+    'پاکستانی وقت کے مطابق آج یا اس کے بعد کی تاریخ منتخب کریں۔',
+  'This access grant is unavailable.': 'رسائی کی یہ اجازت دستیاب نہیں ہے۔',
+  'Sign in to the university portal.': 'یونیورسٹی پورٹل میں داخل ہوں۔',
   'Registration requires an active program, open registration dates, room in your credit allowance, satisfied prerequisites, resolved holds and a conflict-free timetable.':
     'اندراج کے لیے پروگرام فعال ہونا چاہیے، اندراج کی تاریخیں اور کریڈٹ کی حد چیک کریں۔ ضروری کورسز مکمل ہوں، کوئی پابندی نہ ہو اور اوقات میں ٹکراؤ نہ ہو۔',
   'Resolve the registration hold before adding this section.':
@@ -120,7 +131,12 @@ const urduNotices: Record<string, string> = {
     'درخواست جمع کرنے سے پہلے شناخت اور تعلیمی اہلیت کی تفصیلات مکمل کریں۔',
   'Contact admissions to correct a verified student identity.':
     'تصدیق شدہ طالب علم کی شناخت میں اصلاح کے لیے دفتر داخلہ سے رابطہ کریں۔',
-  'Check the identification number.': 'شناختی نمبر چیک کریں۔',
+  'Enter the 13 digits of your identification number.':
+    'اپنے شناختی نمبر کے تمام ۱۳ ہندسے درج کریں۔',
+  'Enter a passport number with 5 to 20 letters or digits.':
+    'پاسپورٹ نمبر میں ۵ سے ۲۰ حروف یا ہندسے درج کریں۔',
+  'This service requires an active student registration.':
+    'اس سہولت کے لیے طالب علم کا اندراج فعال ہونا ضروری ہے۔',
   'Enter the identification number for this document.': 'اس دستاویز کا شناختی نمبر درج کریں۔',
   'This intake is closed.': 'اس پروگرام میں داخلے بند ہیں۔',
   'This intake is closed to applications.': 'اس پروگرام میں درخواستیں قبول نہیں کی جا رہیں۔',

@@ -14,6 +14,8 @@ import {
   readStudentFinance,
 } from './finance';
 import type { UniversityContext } from './office-types';
+import { findRecordOptions } from './record-options';
+import { receiptKey, rowSelection } from './register';
 
 describe('Pakistan university fees', () => {
   it.each([
@@ -77,7 +79,7 @@ describe('student finance database contract', () => {
       CREATE TABLE users("organizationId" text,id text, PRIMARY KEY("organizationId",id));
       CREATE TABLE university_people(organization_id text NOT NULL,id text NOT NULL,nationality text NOT NULL,full_name text DEFAULT 'Student',PRIMARY KEY(organization_id,id));
       INSERT INTO organizations VALUES ('uni-pk'),('other');
-      INSERT INTO university_people VALUES ('uni-pk','student','Pakistan'),('other','student','Pakistan');`);
+      INSERT INTO university_people VALUES ('uni-pk','student','Pakistan'),('uni-pk','receipt-student','Pakistan'),('other','student','Pakistan');`);
     for (const folder of [
       '20270111000100_university_events',
       '20270111000500_university_academics',
@@ -144,6 +146,155 @@ describe('student finance database contract', () => {
       user
     );
   }
+
+  it('keeps the selected bank identity through register, picker, matching and settlement', async () => {
+    const shared = {
+      reference: 'MISSING',
+      transactionId: '000219',
+      amount: '180.25',
+      valueDate: '2025-09-01',
+    };
+    const first = 'Atlas / Demo',
+      second = 'Beacon "Demo"';
+    for (const provider of [first, second]) await action('receipt', { ...shared, provider });
+    const rows = await tenant((ctx) => financeOffice.read(ctx));
+    const receipts = rows.filter(
+      (r) => r.category === 'Bank receipt' && r.transaction_id === shared.transactionId
+    );
+    const options = await tenant((ctx) => findRecordOptions(ctx, 'receipt', shared.transactionId));
+    expect(receipts).toHaveLength(2);
+    expect(options.map((o) => o.value)).toEqual([
+      receiptKey(first, shared.transactionId),
+      receiptKey(second, shared.transactionId),
+    ]);
+    for (const row of receipts) {
+      const choice = options.find((o) => o.label.startsWith(String(row.provider)))!;
+      expect(rowSelection('finance', row)).toEqual({ receiptKey: choice.value });
+    }
+    const selection = { receiptKey: options[1].value };
+    await expect(
+      action('return-unmatched', { ...selection, provider: first, payout: 'P' }, true)
+    ).rejects.toThrow('matching bank');
+    await expect(
+      action('match-receipt', { receiptKey: '000219', reference: 'FEE-A' })
+    ).rejects.toThrow('Choose');
+    await tenant((ctx) =>
+      issueStudentCharge(ctx, {
+        personId: 'receipt-student',
+        feeHead: 'EXAM',
+        reference: 'FEE-A',
+        amountPaisa: 18025,
+        commencementDate: '2025-09-01',
+        dueDate: '2025-09-02',
+      })
+    );
+    await action('match-receipt', { ...selection, reference: 'FEE-A' });
+    await action('settle', {
+      ...selection,
+      amount: shared.amount,
+      date: shared.valueDate,
+      settlement: 'P-1',
+    });
+    const result = await tenant(
+      (ctx) =>
+        ctx.db
+          .$queryRaw`SELECT provider,status FROM university_bank_receipts WHERE transaction_id='000219' ORDER BY provider`
+    );
+    expect(result).toEqual([
+      { provider: first, status: 'UNMATCHED' },
+      { provider: second, status: 'SETTLED' },
+    ]);
+    await action('return-unmatched', { receiptKey: options[0].value, payout: 'P-2' }, true);
+  });
+
+  it.each([false, true])(
+    'simulates accepted bank lines in file order, including replays (reverse=%s)',
+    async (reverse) => {
+      const reference = reverse ? 'B-REV' : 'B-NORM';
+      const provider = 'Bank ' + reference;
+      const lines = [
+        'large,' + reference + ',1500.00,2025-09-01',
+        'exact,' + reference + ',1200.25,2025-09-01',
+      ];
+      if (reverse) lines.reverse();
+      const batch = {
+        provider,
+        lines: ['transactionId,reference,amount,valueDate', ...lines].join('\n'),
+      };
+      await tenant((ctx) =>
+        issueStudentCharge(ctx, {
+          personId: 'receipt-student',
+          reference,
+          feeHead: 'EXAM',
+          amountPaisa: 120025,
+          commencementDate: '2025-09-01',
+          dueDate: '2025-09-02',
+        })
+      );
+      const preview = () =>
+        action('preview-statement', batch) as Promise<{ previewToken?: string; status: string }[]>;
+      const rows = await preview();
+      expect(rows.map((r) => r.status)).toEqual(
+        reverse ? ['READY', 'REVIEW'] : ['REVIEW', 'READY']
+      );
+      const previewToken = rows[0].previewToken!;
+      expect(previewToken).toHaveLength(64);
+      expect(await action('statement', { ...batch, previewToken })).toMatchObject({
+        count: 2,
+        unmatched: 1,
+      });
+      const replay = await preview();
+      expect(replay.map((r) => r.status)).toEqual(
+        reverse ? ['POSTED', 'REVIEW'] : ['REVIEW', 'POSTED']
+      );
+      await action('statement', { ...batch, previewToken: replay[0].previewToken! });
+      const balances = await tenant((ctx) =>
+        readStudentFinance(ctx.db, ctx.organizationId, 'receipt-student')
+      );
+      expect(balances.find((a) => a.reference === reference)).toMatchObject({
+        paidPaisa: 120025,
+        balancePaisa: 0,
+      });
+    }
+  );
+  it('rechecks unmatched receipts and rejects stale previews even if the line still fits', async () => {
+    const ref = 'LATE-CHARGE';
+    const batch = {
+      provider: 'Bank late',
+      lines:
+        'transactionId,reference,amount,valueDate\n001,LATE-CHARGE,4,2025-10-01\n002,LATE-CHARGE,7,2025-10-01',
+    };
+    await action('statement', batch);
+    await tenant((ctx) =>
+      issueStudentCharge(ctx, {
+        personId: 'receipt-student',
+        reference: ref,
+        feeHead: 'EXAM',
+        amountPaisa: 1000,
+        commencementDate: '2025-10-01',
+        dueDate: '2025-10-02',
+      })
+    );
+    const rows = (await action('preview-statement', batch)) as {
+      previewToken: string;
+      status: string;
+    }[];
+    expect(rows.map((r) => r.status)).toEqual(['READY', 'REVIEW']);
+    await action('scholarship', { reference: ref, amount: '1', award: 'CHANGE' });
+    await expect(
+      action('statement', { ...batch, previewToken: rows[0].previewToken })
+    ).rejects.toThrow('Preview again');
+    const balances = await tenant((ctx) =>
+      readStudentFinance(ctx.db, ctx.organizationId, 'receipt-student')
+    );
+    expect(balances.find((a) => a.reference === ref)).toMatchObject({
+      balancePaisa: 900,
+      paidPaisa: 0,
+    });
+    await expect(
+      action('preview-statement', { ...batch, lines: batch.lines.replace(',4,', ',5,') })
+    ).resolves.toMatchObject([{ status: 'CONFLICT' }, { status: 'READY' }]);
+  });
   it('reconciles a replayed tuition receipt and a separately approved refund', async () => {
     const charge = {
       personId: 'student',
@@ -393,7 +544,29 @@ describe('student finance database contract', () => {
       { ...base, fixed: '0.01', perCredit: '100', dates: '2024-03-01,2024-04-01' },
       true
     );
-    expect(await action('preview-assessment', base)).toMatchObject({ pending: 2 });
+    expect(await action('preview-assessment', base)).toMatchObject({
+      pending: 2,
+      batchCount: 2,
+      priorPaisa: 0,
+      assessedPaisa: 30001,
+      differencePaisa: 30001,
+      changes: [
+        {
+          installment: 1,
+          priorPaisa: 0,
+          assessedPaisa: 15001,
+          differencePaisa: 15001,
+          due: '2024-03-01',
+        },
+        {
+          installment: 2,
+          priorPaisa: 0,
+          assessedPaisa: 15000,
+          differencePaisa: 15000,
+          due: '2024-04-01',
+        },
+      ],
+    });
     expect(await action('assess-term', base)).toMatchObject({ posted: 2, remaining: 0 });
     expect(await action('assess-term', base)).toMatchObject({ posted: 0 });
     const balances = () =>

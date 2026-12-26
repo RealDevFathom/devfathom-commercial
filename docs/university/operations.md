@@ -19,7 +19,7 @@ transactionId,reference,amount,valueDate
 000720,CHALLAN-00024,4500.00,2026-02-15
 ```
 
-Preview writes nothing. Investigate conflicting transactions and closed months before importing. Keep the provider and transaction identifier stable on retries. Identical repeats are safe. A duplicate identifier within a file, a changed payment under an existing identifier or a new line in a closed month rejects the batch.
+In **Import statement lines**, preview the file first. Each row uses the balance left by earlier rows in the file. Check the provider and transaction ID together when selecting a receipt. Editing the provider or file requires a fresh preview. If a balance or decision changes before posting, review the new preview and retry. Preview writes nothing. Investigate conflicting transactions and closed months before importing. Keep the provider and transaction identifier stable on retries. Identical repeats are safe. A duplicate identifier within a file, a changed payment under an existing identifier or a new line in a closed month rejects the batch.
 
 Use the **Bank** queue to match unknown references or overpayments to the correct challan, or record a confirmed bank return. Confirm settlement separately with the amount, date and bank reference. Review **Receivables** for overdue balances and credits and **Refund** for pending approvals or disbursements. Reconcile each **Ledger** entry to its external journal and amount. An approver can close an elapsed month after settling bank exceptions and acknowledging every ledger posting.
 
@@ -27,7 +27,7 @@ Use the **Bank** queue to match unknown references or overpayments to the correc
 
 - Enable finance before allocating paid housing, transport or dining. Check residents into an available bed and issue route passes with their stop. Release the allocation at checkout or cancellation. Reprocess the hostel waitlist after re-enabling finance. Use a unique redemption reference per meal.
 - Catalogue each library copy by barcode. An active hold blocks renewal and reserves the next checkout for the named student. Record the return before lending again.
-- Assign teaching against a current appointment covering the term and all scheduled meeting minutes. Release the gross payroll CSV through independent approval. A different officer confirms the provider receipt and exact gross total for the month.
+- Assign teaching against a current appointment covering the term and all scheduled meeting minutes. Release the gross payroll CSV through independent approval. Save the CSV when signing. If you leave the page, the original signer can use **Download signed payroll** for the same month while still authorized and only if the payroll still matches the signed file. This does not create another handoff. A different officer confirms the provider receipt and exact gross total for the month.
 - For grant-funded purchases, check category, funding period and remaining budget. Approval reserves the amount. Record goods receipt, match the supplier invoice, then record settlement with an independent officer. Reconcile the grant CSV and sponsor deliverables before closeout.
 
 ## Local import rehearsal

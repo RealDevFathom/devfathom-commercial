@@ -1,5 +1,5 @@
 import 'server-only';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { csvCell } from '@/lib/csv';
 import { parseStatement } from './statement-import';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -91,6 +91,16 @@ export type StudentCharge = {
   commencementDate: string;
   dueDate: string;
 };
+
+/** A business reference can be printed and searched without exposing a row ID.
+ * Dining also needs to derive the same reference when a plan is cancelled. */
+export function serviceChargeReference(kind: 'SERVICE' | 'DINING', id: string) {
+  const code = createHash('sha256')
+    .update(kind + '/' + id)
+    .digest('hex')
+    .slice(0, 20);
+  return kind + '-' + code.toUpperCase();
+}
 type Account = StudentCharge & {
   term?: string;
   installment?: number;
@@ -405,6 +415,38 @@ type BankRow = {
   amountPaisa: number;
   valueDate: string;
 };
+
+function receiptIdentity(input: FormInput) {
+  // Direct callers (including inbound settlement) supply the named fields.
+  // Staff pick a single pair, so the selected provider can't drift on submit.
+  let { provider, transactionId } = input;
+  if (input.receiptKey !== undefined) {
+    let pair: unknown;
+    try {
+      pair = JSON.parse(input.receiptKey);
+    } catch {
+      throw new Error('Choose a bank receipt.');
+    }
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      (provider !== undefined && provider !== pair[0]) ||
+      (transactionId !== undefined && transactionId !== pair[1])
+    )
+      throw new Error('Choose the matching bank provider and transaction reference.');
+    [provider, transactionId] = pair;
+  }
+  return {
+    provider: required(provider, 'provider'),
+    tx: required(transactionId, 'bank transaction reference'),
+  };
+}
+
+function allocationIssue(balance: number | null | undefined, amount: number) {
+  if (balance == null) return 'Unknown challan reference';
+  return amount > balance ? 'Amount exceeds unpaid balance' : null;
+}
+
 export async function ingestUniversityBankLine(
   ctx: UniversityContext,
   row: BankRow,
@@ -449,11 +491,7 @@ export async function ingestUniversityBankLine(
     : reference;
   await lock(ctx, key('challan', matched));
   const [account] = await accounts(ctx.db, ctx.organizationId, null, matched);
-  const error = !account
-    ? 'Unknown challan reference'
-    : amount > account.balancePaisa
-      ? 'Amount exceeds unpaid balance'
-      : null;
+  const error = allocationIssue(account?.balancePaisa, amount);
   if (error) {
     await ctx.db.$executeRaw`UPDATE university_bank_receipts SET exception=${error},updated_at=now()
         WHERE organization_id=${ctx.organizationId} AND provider=${provider} AND transaction_id=${tx}`;
@@ -496,47 +534,94 @@ function statementLines(input: FormInput): BankRow[] {
   });
 }
 
-async function previewStatement(ctx: UniversityContext, input: FormInput) {
-  assertRole(ctx, bursar);
-  const lines = statementLines(input);
-  const result = await ctx.db.$queryRaw<{ status: string; transaction: string }[]>`
+async function statementPreview(ctx: UniversityContext, lines: BankRow[]) {
+  // Read opening balances and receipt evidence together. Earlier accepted
+  // payments consume the balance in file order, including a previously
+  // unmatched payment that can now be posted. Already posted replays do not.
+  const opening = await ctx.db.$queryRaw<{ existing: string | null; balance: number | null }[]>`
     WITH incoming AS (
       SELECT x.*, v.n FROM jsonb_array_elements(${JSON.stringify(lines)}::jsonb) WITH ORDINALITY v(line,n)
       CROSS JOIN LATERAL jsonb_to_record(v.line) x("transactionId" text,reference text,"amountPaisa" bigint,"valueDate" date)
     )
-    SELECT i."transactionId" AS transaction,i.reference,i."amountPaisa"::text AS amount_paisa,
-      CASE WHEN r.transaction_id IS NOT NULL THEN CASE WHEN (r.supplied_reference,r.paid_paisa,r.value_date)=(i.reference,i."amountPaisa",i."valueDate") THEN r.status ELSE 'CONFLICT' END
-      WHEN p.month_start IS NOT NULL THEN 'CLOSED MONTH'
-      WHEN balance.paisa IS NULL OR sum(i."amountPaisa") FILTER(WHERE r.transaction_id IS NULL) OVER(PARTITION BY i.reference ORDER BY i.n)>balance.paisa THEN 'REVIEW'
-      ELSE 'READY' END AS status
+    SELECT CASE WHEN r.transaction_id IS NOT NULL THEN
+        CASE WHEN (r.supplied_reference,r.paid_paisa,r.value_date)=(i.reference,i."amountPaisa",i."valueDate") THEN r.status ELSE 'CONFLICT' END
+      WHEN p.month_start IS NOT NULL THEN 'CLOSED MONTH' END AS existing,
+      CASE WHEN c.reference IS NOT NULL THEN coalesce(balance.paisa,0)::float8 END AS balance
     FROM incoming i LEFT JOIN university_bank_receipts r ON r.organization_id=${ctx.organizationId}
       AND r.provider=${lines[0].provider} AND r.transaction_id=i."transactionId"
     LEFT JOIN university_finance_closed_periods p ON p.organization_id=${ctx.organizationId} AND p.month_start=date_trunc('month',i."valueDate")::date
+    LEFT JOIN university_challans c ON (c.organization_id,c.reference)=(${ctx.organizationId},i.reference)
     LEFT JOIN LATERAL (SELECT sum(CASE WHEN debit_account='STUDENT_RECEIVABLE' THEN amount_paisa WHEN credit_account='STUDENT_RECEIVABLE' THEN -amount_paisa ELSE 0 END) AS paisa
       FROM university_finance_entries WHERE organization_id=${ctx.organizationId} AND reference=i.reference) balance ON true
     ORDER BY i.n`;
-  return result;
+  const remaining = new Map<string, number>();
+  const rows = lines.map(({ transactionId, reference, amountPaisa }, index) => {
+    const entry = opening[index];
+    let status = entry.existing;
+    if (!status || status === 'UNMATCHED') {
+      const balance = remaining.get(reference) ?? entry.balance;
+      const issue = allocationIssue(balance, amountPaisa);
+      status = issue ? 'REVIEW' : 'READY';
+      if (!issue && balance !== null) remaining.set(reference, balance - amountPaisa);
+    }
+    return { transaction: transactionId, reference, amount_paisa: String(amountPaisa), status };
+  });
+  const previewToken = createHash('sha256')
+    .update(JSON.stringify([ctx.organizationId, lines, opening, rows]))
+    .digest('hex');
+  return { rows, previewToken };
+}
+
+async function previewStatement(ctx: UniversityContext, input: FormInput) {
+  assertRole(ctx, bursar);
+  const { rows, previewToken } = await statementPreview(ctx, statementLines(input));
+  return rows.map((row, index) => (index === 0 ? { ...row, previewToken } : row));
 }
 
 async function importStatement(ctx: UniversityContext, input: FormInput) {
+  assertRole(ctx, bursar);
+  const lines = statementLines(input);
+  if (input.previewToken !== undefined) {
+    // Hold the same transaction locks as a single receipt, in a consistent
+    // order, before comparing the live balances against the reviewed batch.
+    const resources = (keys: string[]) =>
+      JSON.stringify(
+        [...new Set(keys)].sort().map((resource) => key(ctx.organizationId, 'finance', resource))
+      );
+    const receipts = resources(lines.map((r) => key('bank', r.provider, r.transactionId)));
+    const periods = resources(lines.map((r) => key('close', r.valueDate.slice(0, 7))));
+    const charges = resources(lines.map((r) => key('challan', r.reference)));
+    await ctx.db.$queryRaw`SELECT 1 FROM jsonb_array_elements_text(${receipts}::jsonb) r
+      CROSS JOIN LATERAL pg_advisory_xact_lock(hashtextextended(r.value,0))`;
+    await ctx.db.$queryRaw`SELECT 1 FROM jsonb_array_elements_text(${periods}::jsonb) p
+      CROSS JOIN LATERAL pg_advisory_xact_lock_shared(hashtextextended(p.value,0))`;
+    await ctx.db.$queryRaw`SELECT 1 FROM jsonb_array_elements_text(${charges}::jsonb) c
+      CROSS JOIN LATERAL pg_advisory_xact_lock(hashtextextended(c.value,0))`;
+    const { previewToken } = await statementPreview(ctx, lines);
+    if (input.previewToken !== previewToken)
+      throw new Error(
+        'The statement, receipt status or unpaid balance changed. Preview again before importing.'
+      );
+  }
   const result = [];
-  for (const line of statementLines(input)) result.push(await ingestUniversityBankLine(ctx, line));
+  for (const line of lines) result.push(await ingestUniversityBankLine(ctx, line));
   return { count: result.length, unmatched: result.filter((r) => r.status === 'UNMATCHED').length };
 }
 async function matchReceipt(ctx: UniversityContext, input: FormInput) {
+  assertRole(ctx, bursar);
+  const { provider, tx } = receiptIdentity(input);
   const [row] = await ctx.db.$queryRaw<
     BankRow[]
   >`SELECT provider, transaction_id AS "transactionId",supplied_reference AS reference,
     paid_paisa::float8 AS "amountPaisa",value_date::text AS "valueDate" FROM university_bank_receipts
-    WHERE organization_id=${ctx.organizationId} AND provider=${input.provider} AND transaction_id=${input.transactionId}`;
+    WHERE organization_id=${ctx.organizationId} AND provider=${provider} AND transaction_id=${tx}`;
   if (!row) throw new Error('Statement line was not found.');
   return ingestUniversityBankLine(ctx, row, input.reference);
 }
 
 async function settleReceipt(ctx: UniversityContext, input: FormInput) {
   assertRole(ctx, staff);
-  const provider = required(input.provider, 'provider'),
-    tx = required(input.transactionId, 'bank transaction reference');
+  const { provider, tx } = receiptIdentity(input);
   const settlement = required(input.settlement, 'bank settlement reference'),
     valueDate = date(input.date),
     amount = positive(parsePkr(input.amount));
@@ -727,9 +812,8 @@ async function disburseRefund(ctx: UniversityContext, input: FormInput) {
 
 async function returnUnmatchedReceipt(ctx: UniversityContext, input: FormInput) {
   assertRole(ctx, approver);
-  const provider = required(input.provider, 'provider'),
-    tx = required(input.transactionId, 'bank transaction reference'),
-    evidence = required(input.payout, 'bank return reference');
+  const { provider, tx } = receiptIdentity(input);
+  const evidence = required(input.payout, 'bank return reference');
   await lock(ctx, key('bank', provider, tx));
   const count = await ctx.db
     .$executeRaw`UPDATE university_bank_receipts SET status='RETURNED',exception=${evidence},updated_at=now()
@@ -953,6 +1037,7 @@ function select(name: string, label: string, options: readonly string[]): Univer
   return { name, label, type: 'select', required: true, options };
 }
 const referenceField = field('reference', 'Challan reference');
+const receiptField = field('receiptKey', 'Bank provider and transaction reference');
 const providerFields = [
   field('provider', 'Bank or collection provider'),
   field('transactionId', 'Bank transaction reference'),
@@ -978,22 +1063,32 @@ async function readOffice(ctx: UniversityContext) {
   assertRole(ctx, staff);
   return ctx.db.$queryRaw<Record<string, unknown>[]>`
     WITH records AS (
-      SELECT 'Challan'::text AS category,reference AS record, fee_head AS details,amount_paisa::float8/100 AS pkr, created_at AS at
-      FROM university_challans WHERE organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Bank receipt',transaction_id,provider || ' · ' || status || ' · ' || coalesce(exception,matched_reference,supplied_reference),paid_paisa::float8/100,updated_at
+      SELECT 'Challan'::text AS category,c.reference AS record,c.fee_head AS details,c.amount_paisa::float8/100 AS pkr,
+        c.created_at AS at,NULL::text AS provider,p.full_name AS student
+      FROM university_challans c JOIN university_people p ON (p.organization_id,p.id)=(c.organization_id,c.person_id)
+      WHERE c.organization_id=${ctx.organizationId}
+      UNION ALL SELECT 'Bank receipt',transaction_id,status || ' · ' || coalesce(exception,matched_reference,supplied_reference),
+        paid_paisa::float8/100,updated_at,provider,NULL
       FROM university_bank_receipts WHERE organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Refund',id,reference || ' · ' || status || ' · ' || beneficiary,amount_paisa::float8/100,request_date::timestamp AT TIME ZONE 'Asia/Karachi'
+      UNION ALL SELECT 'Refund',id,reference || ' · ' || status || ' · ' || beneficiary,amount_paisa::float8/100,request_date::timestamp AT TIME ZONE 'Asia/Karachi',NULL,NULL
       FROM university_fee_refunds WHERE organization_id=${ctx.organizationId}
       UNION ALL SELECT 'Ledger',e.entry_key,e.debit_account || ' / ' || e.credit_account || ' · ' || coalesce(a.journal_reference,'Awaiting GL acknowledgment'),
-        e.amount_paisa::float8/100,e.posting_date::timestamp AT TIME ZONE 'Asia/Karachi'
+        e.amount_paisa::float8/100,e.posting_date::timestamp AT TIME ZONE 'Asia/Karachi',NULL,NULL
       FROM university_finance_entries e LEFT JOIN university_finance_gl_acknowledgments a USING (organization_id,entry_key) WHERE e.organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Fee review',source_key,kind || ' · ' || COALESCE(payload->>'chargeReference',payload->>'personId',''),NULL,occurred_at
-        FROM university_events WHERE organization_id=${ctx.organizationId} AND kind IN ('student.program.withdrawn','service.released','dining.cancelled') AND status='PENDING'
-      UNION ALL SELECT 'Term tuition',p.term,i.label||' · '||round(p.fixed_paisa::numeric/100,2)||' PKR fixed · '||round(p.credit_paisa::numeric/100,2)||' PKR per credit · '||array_to_string(p.due_dates,', '),NULL,p.created_at
+      UNION ALL SELECT 'Fee review',c.reference,
+        concat_ws(' · ',CASE e.kind WHEN 'service.released' THEN 'Service released' WHEN 'dining.cancelled' THEN 'Meal plan cancelled'
+          ELSE 'Program withdrawal' END,e.payload->>'reason'),c.amount_paisa::float8/100,e.occurred_at,NULL,p.full_name
+        FROM university_events e
+        LEFT JOIN university_challans c ON c.organization_id=e.organization_id AND c.reference=e.payload->>'chargeReference'
+        LEFT JOIN university_people p ON p.organization_id=e.organization_id AND p.id=coalesce(c.person_id,e.payload->>'personId')
+        WHERE e.organization_id=${ctx.organizationId} AND e.kind IN ('student.program.withdrawn','service.released','dining.cancelled') AND e.status='PENDING'
+      UNION ALL SELECT 'Term tuition',p.term,i.label||' · '||round(p.fixed_paisa::numeric/100,2)||' PKR fixed · '||round(p.credit_paisa::numeric/100,2)||' PKR per credit · '||array_to_string(p.due_dates,', '),NULL,p.created_at,NULL,NULL
         FROM university_term_fee_plans p JOIN university_intakes i ON (i.organization_id,i.id)=(p.organization_id,p.intake_id) WHERE p.organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Month close',to_char(month_start,'YYYY-MM'),'Closed',NULL,closed_at FROM university_finance_closed_periods WHERE organization_id=${ctx.organizationId}
-      UNION ALL SELECT 'Collection account',bank_name,beneficiary || ' · ' || iban,NULL,updated_at FROM university_fee_collection_accounts WHERE organization_id=${ctx.organizationId}
-    ) SELECT category,record,details,pkr FROM records ORDER BY at DESC,category,record LIMIT 150`;
+      UNION ALL SELECT 'Month close',to_char(month_start,'YYYY-MM'),'Closed',NULL,closed_at,NULL,NULL FROM university_finance_closed_periods WHERE organization_id=${ctx.organizationId}
+      UNION ALL SELECT 'Collection account',bank_name,beneficiary || ' · ' || iban,NULL,updated_at,NULL,NULL FROM university_fee_collection_accounts WHERE organization_id=${ctx.organizationId}
+    ) SELECT category,CASE WHEN category<>'Bank receipt' THEN record END AS record,provider,
+      CASE WHEN category='Bank receipt' THEN record END AS transaction_id,student,details,pkr
+    FROM records ORDER BY at DESC,category,provider,records.record LIMIT 150`;
 }
 
 export const financeOffice: UniversityOffice = {
@@ -1128,7 +1223,7 @@ export const financeOffice: UniversityOffice = {
       key: 'match-receipt',
       label: 'Resolve unmatched bank receipt',
       roles: bursar,
-      fields: [...providerFields, referenceField],
+      fields: [receiptField, referenceField],
       run: matchReceipt,
     },
     {
@@ -1136,7 +1231,7 @@ export const financeOffice: UniversityOffice = {
       label: 'Confirm bank settlement',
       roles: staff,
       fields: [
-        ...providerFields,
+        receiptField,
         amountField,
         field('date', 'Settlement date', 'date'),
         field('settlement', 'Settlement reference'),
@@ -1185,7 +1280,7 @@ export const financeOffice: UniversityOffice = {
       key: 'return-unmatched',
       label: 'Record return of unmatched payment',
       roles: approver,
-      fields: [...providerFields, field('payout', 'Bank-confirmed return reference')],
+      fields: [receiptField, field('payout', 'Bank-confirmed return reference')],
       run: returnUnmatchedReceipt,
     },
     {
@@ -1323,7 +1418,7 @@ async function assessTuition(ctx: UniversityContext, input: FormInput, preview: 
         total/n + CASE WHEN idx<=total%n THEN 1 ELSE 0 END AS amount
       FROM tuition CROSS JOIN LATERAL generate_series(1,n) AS idx
     )
-    SELECT a.person_id AS person, a.roll,a.credits,a.idx AS installment,a.due,a.amount::float8,
+    SELECT a.person_id AS person, a.roll,a.credits,a.idx AS installment,a.due::text,a.amount::float8,
       x.reference,coalesce(x.assessed_paisa,0)::float8 AS prior, coalesce(x.revision,0) AS revision,
       count(*) OVER()::int AS pending
     FROM amounts a LEFT JOIN university_tuition_installments x
@@ -1333,9 +1428,15 @@ async function assessTuition(ctx: UniversityContext, input: FormInput, preview: 
   if (!changes.length && page > 1)
     throw new Error('No changes on this page. Start again on page one.');
   const pending = changes[0]?.pending ?? 0;
-  if (preview)
+  if (preview) {
+    const priorPaisa = changes.reduce((sum, item) => sum + item.prior, 0);
+    const assessedPaisa = changes.reduce((sum, item) => sum + item.amount, 0);
     return {
       pending,
+      batchCount: changes.length,
+      priorPaisa,
+      assessedPaisa,
+      differencePaisa: assessedPaisa - priorPaisa,
       changes: changes.map((r) => ({
         student: r.roll,
         credits: r.credits,
@@ -1343,8 +1444,10 @@ async function assessTuition(ctx: UniversityContext, input: FormInput, preview: 
         due: r.due,
         priorPaisa: r.prior,
         assessedPaisa: r.amount,
+        differencePaisa: r.amount - r.prior,
       })),
     };
+  }
   for (const item of changes
     .filter((r) => r.reference)
     .sort((a, b) => a.reference!.localeCompare(b.reference!))) {

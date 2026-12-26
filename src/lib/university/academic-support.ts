@@ -450,7 +450,9 @@ async function readStaff(ctx: UniversityContext) {
     rows.push(
       ...(await ctx.db.$queryRaw<
         Row[]
-      >`SELECT 'Hold' AS record,h.id,h.student_program_id,h.scope,h.message,h.released_at FROM university_academic_holds h
+      >`SELECT 'Hold' AS record,h.id,h.student_program_id,p.full_name,sp.roll_number,h.scope,h.message,h.released_at FROM university_academic_holds h
+      JOIN university_student_programs sp ON (sp.organization_id,sp.id)=(h.organization_id,h.student_program_id)
+      JOIN university_people p ON (p.organization_id,p.id)=(sp.organization_id,sp.person_id)
       WHERE h.organization_id=${ctx.organizationId} AND (${officeRoleAllowed(ctx, registrar)} OR EXISTS (
         SELECT 1 FROM university_advising_assignments a WHERE (a.organization_id,a.student_program_id)=(h.organization_id,h.student_program_id)
         AND a.advisor_id=${ctx.userId} AND a.released_at IS NULL)) ORDER BY h.placed_at DESC LIMIT 100`)

@@ -7,6 +7,16 @@ type PortalResult = {
   status?: string;
 };
 
+export class PortalActionError extends Error {
+  constructor(
+    message: string,
+    readonly field?: string,
+    readonly currentFilename?: string
+  ) {
+    super(message);
+  }
+}
+
 export async function postPortalAction(action: string, body: object): Promise<PortalResult> {
   const url = '/apply/portal/' + encodeURIComponent(action);
   const request = {
@@ -18,7 +28,11 @@ export async function postPortalAction(action: string, body: object): Promise<Po
     const response = await fetch(url, request);
     if (!response.ok) {
       const error = await response.json().catch(() => null);
-      throw new Error(error?.error ?? 'Request unavailable. Please try again.');
+      throw new PortalActionError(
+        error?.error ?? 'Request unavailable. Please try again.',
+        error?.field,
+        error?.currentFilename
+      );
     }
     return response.json() as Promise<PortalResult>;
   }

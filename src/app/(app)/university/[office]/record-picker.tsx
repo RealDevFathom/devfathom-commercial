@@ -17,6 +17,7 @@ export function RecordPicker({
   onChange,
   required,
   disabled,
+  errorId,
 }: {
   id: string;
   name: string;
@@ -28,6 +29,7 @@ export function RecordPicker({
   onChange: (value: string) => void;
   required: boolean;
   disabled: boolean;
+  errorId?: string;
 }) {
   const [query, setQuery] = useState('');
   const [choices, setChoices] = useState<Choice[]>([]);
@@ -52,10 +54,13 @@ export function RecordPicker({
     };
   }, [query, office, action, name, scope]);
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 grid-cols-1 gap-2">
       <Input
         id={id}
         type="search"
+        aria-invalid={errorId ? true : undefined}
+        aria-describedby={errorId}
+        className="min-h-11"
         value={query}
         disabled={disabled}
         placeholder="Type at least two characters"
@@ -67,6 +72,10 @@ export function RecordPicker({
         }}
       />
       <SelectField
+        wrapLabels
+        className="h-auto min-h-11 w-full max-w-full py-2"
+        aria-invalid={errorId ? true : undefined}
+        aria-describedby={errorId}
         aria-label={`Choose ${label.toLowerCase()}`}
         name={name}
         value={value}
@@ -77,7 +86,7 @@ export function RecordPicker({
         <option value="">Choose a matching record</option>
         {choices.map((c) => (
           <option key={c.value} value={c.value}>
-            {c.label.split(' · ').map(optionLabel).join(' · ')}
+            {name === 'receiptKey' ? c.label : c.label.split(' · ').map(optionLabel).join(' · ')}
           </option>
         ))}
       </SelectField>

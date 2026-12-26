@@ -14,6 +14,7 @@ import {
 } from './services';
 
 import { communityOffice, readLearnerCommunity, runLearnerCommunityAction } from './community';
+import { financeOffice } from './finance';
 
 const pg = universityTestDatabase();
 function sql(parts: TemplateStringsArray) {
@@ -67,14 +68,14 @@ beforeAll(async () => {
     CREATE TABLE university_people(organization_id text,id text,full_name text DEFAULT 'Student',PRIMARY KEY(organization_id,id));
     CREATE TABLE university_campuses(organization_id text,id text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_programs(organization_id text,id text,campus_id text,PRIMARY KEY(organization_id,id));
-    CREATE TABLE university_intakes(organization_id text,id text,program_id text,PRIMARY KEY(organization_id,id));
+    CREATE TABLE university_intakes(organization_id text,id text,program_id text,label text DEFAULT 'Semester',PRIMARY KEY(organization_id,id));
     CREATE TABLE university_sections(organization_id text,id text,label text,intake_id text,instructor_id text,term text,start_minute integer,end_minute integer,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_terms(organization_id text,term text,starts_on date,ends_on date,closed_at timestamptz);
     INSERT INTO university_terms VALUES('uni','2027-S1','2027-01-01','2027-06-01',null);
     CREATE VIEW university_meetings AS
       SELECT organization_id,id AS section_id,start_minute,end_minute FROM university_sections
       UNION ALL SELECT 'uni','s1',600,630;
-    CREATE TABLE university_student_programs(organization_id text,id text,person_id text,status text,PRIMARY KEY(organization_id,id));
+    CREATE TABLE university_student_programs(organization_id text,id text,person_id text,status text,roll_number text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_awards(organization_id text,id text,student_program_id text,credential_number text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_award_verifications(organization_id text,id text,award_id text,outcome text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_advising_assignments(organization_id text,student_program_id text,advisor_id text,released_at timestamptz);
@@ -85,6 +86,7 @@ beforeAll(async () => {
     INSERT INTO university_people VALUES('uni','a'),('uni','b'),('uni','c'),('uni','d'),('other','z');
     INSERT INTO users VALUES('uni','clerk','ACTIVE'),('uni','officer','ACTIVE'),('uni','teacher','ACTIVE');
     INSERT INTO university_student_programs VALUES('uni','p1','a','ACTIVE'),('uni','p2','b','ACTIVE'),('uni','p3','c','ACTIVE'),('uni','p4','d','ACTIVE');
+    UPDATE university_student_programs SET roll_number='ROLL-'||person_id;
     INSERT INTO university_awards VALUES('uni','aw1','p1','UNI-27'),('uni','aw2','p2','UNI-28');
     INSERT INTO university_award_verifications VALUES('uni','verify1','aw1','VERIFIED'),('uni','verify2','aw2','VERIFIED');
     INSERT INTO university_advising_assignments VALUES('uni','p1','teacher',null);
@@ -135,7 +137,8 @@ describe('Campus and workforce operations', () => {
     const spanning = await allocate('c', '2090-01-01', '2090-01-20');
     await expect(allocate('d', '2090-01-10', '2090-01-11')).rejects.toThrow('full');
     await expect(allocate('a', '2090-01-09', '2090-01-12')).rejects.toThrow('already');
-    expect(spanning.chargeReference).toContain('SERVICE-');
+    expect(spanning.chargeReference).toMatch(/^SERVICE-[A-F0-9]{20}$/);
+    expect(spanning.chargeReference).not.toContain(spanning.allocationId);
     expect(
       await tenant(async (tx) => (await tx.query('SELECT * FROM university_challans')).rows)
     ).toHaveLength(3);
@@ -150,6 +153,22 @@ describe('Campus and workforce operations', () => {
       expect(await releaseUniversityServicesOnWithdrawal(context(tx), 'c')).toBe(0);
     });
     await allocate('d', '2090-01-10', '2090-01-11');
+    const financeRows = await tenant((tx) =>
+      financeOffice.read({ ...context(tx), roleKey: 'university-bursar' })
+    );
+    const references = financeRows.filter((r) => r.category === 'Challan').map((r) => r.record);
+    expect(new Set(references).size).toBe(4);
+    expect(financeRows).toContainEqual(
+      expect.objectContaining({
+        category: 'Fee review',
+        record: spanning.chargeReference,
+        student: 'Student',
+        pkr: 5000,
+      })
+    );
+    expect(financeRows).toContainEqual(
+      expect.objectContaining({ category: 'Ledger', record: 'charge/' + spanning.chargeReference })
+    );
     await expect(allocate('c', '2090-02-01', '2090-02-03')).rejects.toThrow('active student');
     expect(
       await tenant(
@@ -330,6 +349,12 @@ describe('Campus and workforce operations', () => {
     await expect(decide(a.id, 'clerk')).rejects.toThrow('different officer');
     await decide(a.id);
     await expect(decide(b.id)).rejects.toThrow('remaining award budget');
+    const purchaseRow = async () =>
+      (await tenant((tx) => servicesOffice.read(context(tx)))).find((r) => r.id === a.id);
+    expect(await purchaseRow()).toMatchObject({
+      goods_status: 'APPROVED',
+      payment_status: 'NOT_DUE',
+    });
     await act('receive-purchase', {
       requestId: a.id,
       receiptReference: 'GRN-1',
@@ -342,13 +367,25 @@ describe('Campus and workforce operations', () => {
       invoice: 'INV-4',
       amountPkr: '5000',
     };
+    expect(await purchaseRow()).toMatchObject({
+      goods_status: 'RECEIVED',
+      payment_status: 'AWAITING_INVOICE',
+    });
     await expect(act('match-invoice', { ...invoice, amountPkr: '4999' })).rejects.toThrow(
       'invoice amount'
     );
     await act('match-invoice', invoice);
+    expect(await purchaseRow()).toMatchObject({
+      goods_status: 'RECEIVED',
+      payment_status: 'INVOICED',
+    });
     const payment = { requestId: a.id, invoice: 'INV-4', settlement: 'Bank-4' };
     await expect(act('settle-purchase', payment)).rejects.toThrow('different officer');
     await act('settle-purchase', payment, 'officer');
+    expect(await purchaseRow()).toMatchObject({
+      goods_status: 'RECEIVED',
+      payment_status: 'SETTLED',
+    });
     await expect(
       act('settle-purchase', { ...payment, settlement: 'Bank-5' }, 'officer')
     ).rejects.toThrow('different officer');
@@ -500,9 +537,39 @@ describe('Learner community operations', () => {
       endsOn: '2099-01-01',
     });
     const meal = { membershipId: mem.id, reference: 'meal-1' };
+    await communityAction('assign-dining', {
+      personId: 'b',
+      planId: plan.id,
+      startsOn: '2020-01-01',
+      endsOn: '2099-01-01',
+    });
+    const memberships = await tenant((tx) => communityOffice.read(context(tx)));
+    expect(memberships.filter((r) => r.record === 'Dining membership')).toEqual(
+      expect.arrayContaining(
+        ['ROLL-b', 'ROLL-d'].map((roll_number) =>
+          expect.objectContaining({ full_name: 'Student', roll_number })
+        )
+      )
+    );
+    const other = await tenant((tx) =>
+      communityOffice.read({ ...context(tx), roleKey: 'university-advisor' })
+    );
+    expect(other.some((row) => row.record === 'Dining membership')).toBe(false);
     await communityAction('redeem-meal', meal);
     await communityAction('redeem-meal', meal);
     await communityAction('cancel-dining', { membershipId: mem.id, reason: 'Leaving campus' });
+    const charges = await tenant((tx) =>
+      financeOffice.read({ ...context(tx), roleKey: 'university-bursar' })
+    );
+    expect(charges).toContainEqual(
+      expect.objectContaining({
+        category: 'Fee review',
+        student: 'Student',
+        details: 'Meal plan cancelled · Leaving campus',
+        pkr: 5000,
+        record: expect.stringMatching(/^DINING-[A-F0-9]{20}$/),
+      })
+    );
     const summary = await tenant((tx) => readLearnerCommunity(learner(tx, 'd'), 'd'));
     expect(summary.dining).toContainEqual(
       expect.objectContaining({ cancelled: true, meals_used: 1 })

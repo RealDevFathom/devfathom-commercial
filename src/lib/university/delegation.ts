@@ -9,7 +9,14 @@ export type DelegationSummary = {
   ends_on: string;
   status: 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 };
-export class DelegationError extends Error {}
+export class DelegationError extends Error {
+  constructor(
+    message: string,
+    readonly field?: 'email' | 'endsOn' | 'challanReference'
+  ) {
+    super(message);
+  }
+}
 function requirePortal(ctx: UniversityContext) {
   if (ctx.admin || ctx.roleKey !== 'university-learner')
     throw new DelegationError('Sign in to the university portal.');
@@ -57,18 +64,24 @@ export async function consentFeeDelegation(ctx: UniversityContext, input: unknow
   const d = grantInput.parse(input),
     reference = d.permission === 'SPECIFIC_CHALLAN' ? d.challanReference : null;
   if (d.permission === 'SPECIFIC_CHALLAN' && !reference)
-    throw new DelegationError('Select the challan to share.');
-  const [student] = await ctx.db.$queryRaw<{ id: string }[]>`SELECT p.id FROM university_people p
-    WHERE p.organization_id=${ctx.organizationId} AND p.id=${ctx.userId} AND p.email<>${d.email}
+    throw new DelegationError('Select the challan to share.', 'challanReference');
+  const [student] = await ctx.db.$queryRaw<
+    { different_recipient: boolean; valid_expiry: boolean; owns_challan: boolean }[]
+  >`SELECT p.email<>${d.email} AS different_recipient,
+      ${d.endsOn}::date >= (now() AT TIME ZONE 'Asia/Karachi')::date AS valid_expiry,
+      (${reference ?? null}::text IS NULL OR EXISTS(SELECT 1 FROM university_challans c
+        WHERE c.organization_id=p.organization_id AND c.person_id=p.id AND c.reference=${reference ?? null})) AS owns_challan
+    FROM university_people p
+    WHERE p.organization_id=${ctx.organizationId} AND p.id=${ctx.userId}
       AND EXISTS(SELECT 1 FROM university_student_programs s WHERE s.organization_id=p.organization_id AND s.person_id=p.id AND s.status='ACTIVE')
-      AND ${d.endsOn}::date >= (now() AT TIME ZONE 'Asia/Karachi')::date
-      AND (${reference ?? null}::text IS NULL OR EXISTS(SELECT 1 FROM university_challans c WHERE c.organization_id=p.organization_id
-        AND c.person_id=p.id AND c.reference=${reference ?? null}))
     FOR UPDATE OF p`;
-  if (!student)
-    throw new DelegationError(
-      'Use an active student account, a different recipient email, your own challan and a current or future expiry.'
-    );
+  if (!student) throw new DelegationError('Use an active student account.');
+  if (!student.different_recipient)
+    throw new DelegationError('Use a different recipient email.', 'email');
+  if (!student.owns_challan)
+    throw new DelegationError('Select your own challan.', 'challanReference');
+  if (!student.valid_expiry)
+    throw new DelegationError('Choose today or a later date (Pakistan time).', 'endsOn');
   const existing = await ctx.db.$queryRaw<{ id: string; same: boolean }[]>`SELECT id,
     (relationship=${d.relationship} AND expires_at=((${d.endsOn}::date+1)::timestamp AT TIME ZONE 'Asia/Karachi')) AS same
     FROM university_fee_delegations WHERE organization_id=${ctx.organizationId} AND student_id=${ctx.userId}
