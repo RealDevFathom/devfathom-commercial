@@ -133,7 +133,7 @@ export function FinanceContent() {
             <FinanceKPI
               title="Outstanding"
               value={moneyListLabel(summary.data.totalOutstanding)}
-              subtitle={`${summary.data.outstandingCount} invoices`}
+              subtitle={`${summary.data.outstandingCount} invoice${summary.data.outstandingCount === 1 ? '' : 's'}`}
               icon={FileText}
             />
           </div>
@@ -884,7 +884,9 @@ function RecurringTab() {
       {isError && <QueryError subject="recurring expenses" onRetry={() => void refetch()} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         {data && (
-          <p className="text-sm text-muted-foreground">{data.length} active subscriptions</p>
+          <p className="text-sm text-muted-foreground">
+            {data.length} active subscription{data.length === 1 ? '' : 's'}
+          </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
           <button

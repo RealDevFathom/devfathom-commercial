@@ -11,6 +11,7 @@ const queries = vi.hoisted(() => ({
   failed: false,
   cached: true,
   free: false,
+  outstanding: 0,
 }));
 
 beforeEach(() => {
@@ -18,6 +19,7 @@ beforeEach(() => {
   queries.failed = false;
   queries.cached = true;
   queries.free = false;
+  queries.outstanding = 0;
 });
 
 const saveTransaction = vi.hoisted(() => vi.fn<(onSuccess: () => void) => void>());
@@ -58,7 +60,18 @@ vi.mock('@/lib/trpc', () => {
       clients: { getAll: empty },
       projects: { getAll: empty },
       finance: {
-        getFinancialSummary: { useQuery: () => ({}) },
+        getFinancialSummary: {
+          useQuery: () => ({
+            data: {
+              monthlyIncome: [],
+              monthlyExpense: [],
+              monthlyProfit: [],
+              totalOutstanding: [],
+              outstandingCount: queries.outstanding,
+              unsupported: [],
+            },
+          }),
+        },
         getTransactions: {
           useQuery: () => ({
             isError: queries.failed,
@@ -123,6 +136,16 @@ function openButton(name: string | RegExp) {
 function openTab(name: string) {
   fireEvent.click(screen.getByRole('tab', { name }));
 }
+
+it.each([
+  [0, '0 invoices'],
+  [1, '1 invoice'],
+  [2, '2 invoices'],
+] as const)('displays the correct label for %i outstanding invoices', (count, label) => {
+  queries.outstanding = count;
+  render(<FinanceContent />);
+  expect(screen.getByText(label)).toBeVisible();
+});
 
 it.each([false, true])('shows failed transactions and disables export (cached=%s)', (cached) => {
   queries.failed = true;
