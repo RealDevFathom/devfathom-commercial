@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 05:55 PKT — Main pushed University LMS for review
+
+[PR #3002](https://github.com/RealDevFathom/devfathom-commercial/pull/3002) `5a932ec8ce751c5f88d35ca036a91bfa8757195f`, targeting `develop`, is open and unmerged. [Main integration](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable) completed turn `01a2afba-0ae3-7762-b7a0-13c64ccecbf4`. It reports 929 automated tests, seven Chromium scenarios and checks for all 12 offices, a production build, full TypeScript and 459 migrations on a disposable PostgreSQL 16 cluster. Native LMS scope is text lessons and assignments, submissions, revisions and private feedback; no attachments, quizzes or automatic scoring. Independent CTO/QA review is pending, including connector compatibility. #2414 remains open. No live data, provider use or deployment. Main retains ownership; no parallel implementation launched.
+
+Snapshot: 36 issues and 32 PRs open; 64 PRs merged to develop and nine issues closed since Dec 19. No tracked turns running or queued.
+
 ## 26 December 2026 · 05:35 PKT — Guided demos expanded, still draft
 
 [PR #3000](https://github.com/RealDevFathom/devfathom-commercial/pull/3000) advanced to `3936cc144ac1a65a0c74ff678d173c874eff5857`: 39 tutorials, 262 steps and 39 captioned videos, including 12 scripted Ask Fathom examples. PR reports 554 focused tests, 20 Playwright cases and 160 layout combinations, plus a scoped production build. This is static demo evidence, not live assistant or tenant functionality. PR explicitly remains unmerged for local review. Main turn `01a2afba-0ae3-7762-b7a0-13c64ccecbf4` remains running. No new merge or issue closure; 36 issues and 31 PRs open.
