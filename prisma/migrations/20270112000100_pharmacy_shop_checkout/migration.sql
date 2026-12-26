@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS "pharmacy_shop_orders" (
     "prescriptionNeeded" BOOLEAN NOT NULL,
     "prescriptionFileRef" TEXT,
     "status" TEXT NOT NULL DEFAULT 'PENDING',
+    "fulfillmentStatus" "PharmacyCustomerOrderStatus",
     "decidedByUserId" TEXT,
     "decidedAt" TIMESTAMP(3),
     "orderId" TEXT,
@@ -110,6 +111,24 @@ BEGIN
   END LOOP;
 END;
 $$;
+
+
+-- Public sessions have no staff identity. Copy just the status in the same
+-- transaction as each staff transition, leaving native order RLS unchanged.
+CREATE OR REPLACE FUNCTION sync_pharmacy_shop_fulfillment_status()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public AS $$
+BEGIN
+  UPDATE public.pharmacy_shop_orders SET "fulfillmentStatus" = NEW.status
+    WHERE "organizationId" = NEW."organizationId" AND "branchId" = NEW."branchId"
+      AND "customerId" = NEW."customerId" AND "orderId" = NEW.id AND status = 'ACCEPTED';
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS sync_pharmacy_shop_fulfillment_status ON pharmacy_customer_orders;
+CREATE TRIGGER sync_pharmacy_shop_fulfillment_status AFTER UPDATE OF status ON pharmacy_customer_orders
+FOR EACH ROW WHEN (NEW.status IS DISTINCT FROM OLD.status)
+EXECUTE FUNCTION sync_pharmacy_shop_fulfillment_status();
 
 -- An old code or session must not regain access after a branch reopens.
 CREATE OR REPLACE FUNCTION revoke_closed_branch_store_access()

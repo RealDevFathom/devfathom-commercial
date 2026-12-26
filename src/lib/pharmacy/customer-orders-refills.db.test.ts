@@ -1469,6 +1469,33 @@ describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
       });
     });
 
+  it('shows the shopper the pickup status without exposing the staff order', async () => {
+    const { recentOrders } = await import('./store/checkout/orders');
+    const request = await setup();
+    const orderId = (await decide(request.id)).orderId!;
+    const track = () =>
+      deps.scoped.withTenantDb(ORG, async (db) => {
+        await bindBranch(db);
+        expect(await db.pharmacyCustomerOrder.findFirst({ where: { id: orderId } })).toBeNull();
+        const rows = await recentOrders(db, { organizationId: ORG, branchId }, request.customerId);
+        return rows.find((row) => row.id === request.id);
+      });
+    expect(await track()).toMatchObject({ status: 'ACCEPTED' });
+    await transition(orderId, 'pack');
+    expect(await track()).toMatchObject({ status: 'PACKING' });
+    await transition(orderId, 'ready');
+    const ready = await track();
+    expect(ready).toMatchObject({ status: 'READY_FOR_COLLECTION' });
+    expect(Object.keys(ready!).sort()).toEqual([
+      'createdAt',
+      'fulfillment',
+      'id',
+      'prescriptionNeeded',
+      'status',
+      'totalMinor',
+    ]);
+  });
+
   it('reserves once on acceptance, honors the branch price at Counter and refuses other tenders', async () => {
     const request = await setup({ override: true });
     expect(request.orderId).toBeNull();

@@ -21,12 +21,12 @@ const receiptFields = {
   totalMinor: true,
   createdAt: true,
   prescriptionNeeded: true,
-  order: { select: { status: true } },
+  fulfillmentStatus: true,
 } as const;
 
-function receipt<T extends { status: string; order: { status: string } | null }>(row: T) {
-  const { order, ...rest } = row;
-  return { ...rest, status: order?.status ?? row.status };
+function receipt<T extends { status: string; fulfillmentStatus: string | null }>(row: T) {
+  const { fulfillmentStatus, ...rest } = row;
+  return { ...rest, status: fulfillmentStatus ?? row.status };
 }
 
 export async function recentOrders(db: ScopedDb, scope: ShopScope, customerId: string) {

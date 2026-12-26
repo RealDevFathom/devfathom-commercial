@@ -20861,6 +20861,8 @@ model PharmacyShopOrder {
   prescriptionNeeded   Boolean
   prescriptionFileRef  String?
   status               String                           @default("PENDING")
+  /// Updated by the staff order transition, without exposing the staff order to shop sessions.
+  fulfillmentStatus    PharmacyCustomerOrderStatus?
   decidedByUserId      String?
   decidedAt            DateTime?
   orderId              String?
