@@ -7,25 +7,36 @@
 - Enable (and force) row-level security on any new tenant table.
 
 ## Adding a migration
+
 1. Create `prisma/migrations/<14-digit timestamp>_<name>/migration.sql`, stamped later than the
    newest migration on `origin/develop`.
 2. Append the directory name at the END of `tests/fixtures/new-migration-order.txt`.
-   Never sort, never insert in the middle, never edit `tests/fixtures/legacy-migration-names.txt`.
+   Never sort the ledger, insert a new migration in the middle or edit `tests/fixtures/legacy-migration-names.txt`.
 3. If another migration landed first, re-stamp your new migration after it (it is not yet applied
    anywhere) and keep it last in the ledger.
 
+## Restoring an omitted entry
+
+If a migration directory already exists on `origin/develop` but its ledger entry is missing,
+restore the exact directory name at its existing timestamp position. Leave the SQL, directory
+name and other ledger entries unchanged. This repairs the record without applying a migration.
+
 ## How the test enforces it
+
 `tests/migration-timestamp-order.test.ts`:
+
 - `legacy-migration-names.txt` freezes the pre-rule migrations.
 - `new-migration-order.txt` is an append-only ledger. Each entry must be strictly later than the
-  newest legacy migration and every entry above it. The ledger on `origin/develop` (read with
-  `git show`; an empty ledger when it does not exist there or git is unavailable) must be an
-  unchanged prefix of the current ledger, so a middle insertion, reorder or removal fails.
+  newest legacy migration and every entry above it. The check reads the ledger and migration
+  directories from the same `origin/develop` commit. Every recorded entry must still appear
+  in order. All published nonlegacy directories must form an unchanged prefix of the current
+  ledger, including any omitted entry. New migrations can only follow that prefix.
 - Wrapping in BEGIN/COMMIT is checked. Re-run safety is a static heuristic
   (IF NOT EXISTS on CREATE TABLE/INDEX/SEQUENCE and ADD COLUMN, DROP POLICY IF EXISTS
   before CREATE POLICY); it does not replace review of data-changing statements.
 
 ## One-time freeze when this rule lands
+
 Other pull requests keep landing migrations, so the frozen list goes stale until this change
 lands. At the moment it lands, run once on the merged tree:
 
