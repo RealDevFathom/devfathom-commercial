@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 08:45 PKT — Agency migration ledger follow-up
+
+[PR #3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) `4285a2ad7df8434c666aebba7a28ada696651435` targets develop and is open. It restores the omitted ledger entry for the already-published Agency UTC migration; no historical migration SQL or directories changed. The PR reports 135 passing tests across 17 files and reconciliation with all 461 published directories. Main should review the changed append-order contract separately and continue to enforce strict rules for new migrations. This is separate from the University LMS timestamp overlap and QA-12 retained-database gate; it does not clear either. No duplicate fix, merge or deployment started by this run.
+
+Snapshot: 36 issues and 35 PRs open; 70 PRs merged into develop and nine issues closed since Dec 19. No merge or closure this check; 0 tracked turns running or queued.
+
 ## 26 December 2026 · 08:35 PKT — Five QA and provider PRs merged
 
 GitHub confirms all five merges into `develop`:
