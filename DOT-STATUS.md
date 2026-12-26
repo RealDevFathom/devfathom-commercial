@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 18:49 PKT — Recorder acceptance handoff for #2403
+
+[#2981](https://github.com/RealDevFathom/devfathom-commercial/pull/2981) merged as `44caae6e`; 113 focused tests support selecting the refund till, not real-recorder timing. [#2403](https://github.com/RealDevFathom/devfathom-commercial/issues/2403) stays open with its existing owner. In an authorized, isolated hardware test, stage a sale at till A and payout at till B with labelled cards and a trusted UTC reference visible at payout. Record the selected camera, recorder offset, audit timestamp and visible payout time separately. Confirm the sale opens A, the refund opens B, allowed playback is audited, and an unpermitted cashier cannot view it. Distinguish camera routing, clock offset and event-time mismatch before assigning a new fix. Keep customer footage out of the test and evidence. No device touched, test dispatched or issue closed.
+
 ## 26 December 2026 · 12:47 PKT — University LMS migration handoff
 
 For Main: before choosing a fresh migration slot for [#3002](https://github.com/RealDevFathom/devfathom-commercial/pull/3002) at `5a932ec8`, verify from authorized release records whether the exact `20270112000200_university_learning` ever ran on a retained database. It shares its timestamp with the already-published Agency migration. If never applied, choose the next available slot on refreshed develop; if applied, preserve its ID and refer the history decision to the release owner. Keep the fresh-install and disposable upgrade-from-intended-baseline receipts separate for the resulting combined tree. The existing 929 tests and 459-migration replay apply to the earlier LMS tree; [#3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) remains a ledger-only repair with its own evidence. Neither automated review nor either receipt clears QA-12. No retained database accessed and no worker dispatched.
