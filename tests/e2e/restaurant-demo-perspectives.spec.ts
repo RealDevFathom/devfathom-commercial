@@ -170,7 +170,7 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function addModifiedItem(page: Page) {
+async function addModifiedItem(page: Page, orderNumber: number) {
   const menu = page.locator('[data-tour="pos-order"]');
   const item = menu.locator('button[data-demo-modifier-item="true"]:enabled').first();
   await expect(item).toBeVisible();
@@ -197,7 +197,7 @@ async function addModifiedItem(page: Page) {
   }
   await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2');
   await page.getByLabel('Seat', { exact: true }).fill('1');
-  await page.getByRole('button', { name: 'Add to order', exact: true }).click();
+  await page.getByRole('button', { name: `Add to order #${orderNumber}`, exact: true }).click();
   const line = page.getByRole('listitem').filter({ hasText: itemName });
   await expect(line).toContainText(`2 × ${itemName}`);
   await expect(line).toContainText(modifierName);
@@ -319,7 +319,7 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     await expect(
       waiter.page.getByText(`Order ${opened.orderNumber} opened.`, { exact: true })
     ).toBeVisible();
-    const { itemName, modifierName } = await addModifiedItem(waiter.page);
+    const { itemName, modifierName } = await addModifiedItem(waiter.page, opened.orderNumber);
 
     // The kitchen schedules its next poll five seconds after the previous
     // response. Observe that refresh before checking the incoming ticket.

@@ -534,6 +534,7 @@ export function KdsBoard({ demo = false }: { demo?: boolean }) {
     <KdsShell status={shellStatus} tone={shellTone} busy={busy}>
       <div className="min-w-0 space-y-4">
         <PageHeader
+          variant="compact"
           eyebrow="Restaurant KDS"
           heading="Kitchen floor"
           description={
@@ -639,7 +640,7 @@ export function KdsBoard({ demo = false }: { demo?: boolean }) {
                   <SectionCard
                     key={lane}
                     title={lane}
-                    className="min-w-0 p-4"
+                    className={tickets.length ? 'min-w-0 p-4' : 'min-w-0 p-4 max-md:order-last'}
                     actions={
                       <StatusPill status={lane} tone={DISPLAY_TONES[lane]} label={tickets.length} />
                     }

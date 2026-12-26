@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import dynamic from 'next/dynamic';
 import { usePathname } from 'next/navigation';
+import { useScrollOverflow } from '@/components/ui/use-scroll-overflow';
 import { Sidebar, TopNavigation } from './sidebar';
 import { Topbar } from './topbar';
 import { PageTransition } from '@/components/motion/page-transition';
@@ -248,6 +249,7 @@ export function AppShell({
   const moduleEnabled =
     !currentModule ||
     isModuleGranted(currentModule, entitlements.enabledModules, entitlements.vertical);
+  const [measureCanvas, canvasScrolls] = useScrollOverflow<HTMLElement>('vertical');
   const counterPos = pathname === '/pharmacy/counter';
   // DEV-977: this route draws its own top bar and action row, so the shell leaves out
   // the workspace bar and module row and lends the page its navigation drawer instead.
@@ -420,10 +422,11 @@ export function AppShell({
         {ownChrome ? null : <TopNavigation pharmacyOnboarding={pharmacyOnboarding} />}
         <main
           id="main-content"
-          tabIndex={-1}
+          ref={measureCanvas}
+          tabIndex={!counterPos && canvasScrolls ? 0 : -1}
           data-slot="app-canvas"
           className={cn(
-            'studio-canvas relative min-h-0 flex-1 scroll-pt-24',
+            'studio-canvas relative min-h-0 flex-1 scroll-pt-24 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
             counterPos ? 'overflow-hidden' : 'overflow-y-auto'
           )}
         >

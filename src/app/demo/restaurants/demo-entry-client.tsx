@@ -82,6 +82,7 @@ function responseError(payload: unknown, fallback: string) {
 export function DemoRestaurantEntryClient() {
   const router = useRouter();
   const requestRef = useRef<AbortController | null>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
   const [seats, setSeats] = useState<DemoSeat[]>([]);
   const [selectedSeat, setSelectedSeat] = useState('');
   const [persona, setPersona] = useState<DemoPersona>('manager');
@@ -150,6 +151,13 @@ export function DemoRestaurantEntryClient() {
     );
     return () => window.clearTimeout(timeout);
   }, [retrySeconds]);
+
+  useEffect(() => {
+    if (!authError || phase !== 'idle') return;
+    const input = codeRef.current;
+    input?.focus();
+    input?.scrollIntoView?.({ block: 'center' });
+  }, [authError, phase]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -284,24 +292,6 @@ export function DemoRestaurantEntryClient() {
 
             <SectionCard title="Enter the workspace" titleLevel={2}>
               <form className="space-y-6" onSubmit={submit} noValidate aria-busy={pending}>
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-text-strong" htmlFor="demo-code">
-                    Access code
-                  </label>
-                  <input
-                    id="demo-code"
-                    name="code"
-                    type="password"
-                    autoComplete="current-password"
-                    value={code}
-                    onChange={(event) => setCode(event.target.value)}
-                    aria-invalid={Boolean(authError)}
-                    aria-describedby={authError ? 'demo-entry-error' : undefined}
-                    disabled={pending}
-                    className="h-11 w-full rounded-sm border border-border-default bg-surface-raised px-3 text-base text-text-strong outline-none transition focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-60"
-                  />
-                </div>
-
                 <fieldset className="space-y-3" disabled={pending || loadingSeats}>
                   <legend className="text-sm font-semibold text-text-strong">
                     Presentation seat
@@ -437,6 +427,28 @@ export function DemoRestaurantEntryClient() {
                   </ol>
                   <p className="mt-3 text-sm leading-relaxed text-text-muted">{brief.handoff}</p>
                 </section>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-semibold text-text-strong" htmlFor="demo-code">
+                    Access code
+                  </label>
+                  <input
+                    ref={codeRef}
+                    id="demo-code"
+                    name="code"
+                    type="password"
+                    autoComplete="current-password"
+                    value={code}
+                    onChange={(event) => {
+                      setCode(event.target.value);
+                      setAuthError('');
+                    }}
+                    aria-invalid={Boolean(authError)}
+                    aria-describedby={authError ? 'demo-entry-error' : undefined}
+                    disabled={pending}
+                    className="h-11 w-full rounded-sm border border-input bg-surface-raised px-3 text-base text-text-strong outline-none transition focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                </div>
 
                 {authError ? (
                   <p

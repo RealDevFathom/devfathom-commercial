@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
@@ -182,7 +183,10 @@ async function mockPos(page: Page, failure?: { status: number; error: string }) 
 async function unlockPos(page: Page) {
   await installSeededTerminalCookie(page.context(), fixture.pos);
   await page.goto('/pos');
-  await page.getByLabel('Operator', { exact: true }).selectOption('operator-1');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    'operator-1'
+  );
   await fillHydratedForm(page, [['Operator PIN', '4242']], 'Unlock terminal');
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
   await assertTerminalSecretIsBrowserIsolated(page, fixture.pos.secret);
@@ -235,7 +239,10 @@ async function mockKds(page: Page, response: typeof queue | { error: string }, s
 async function connectKds(page: Page) {
   await installSeededTerminalCookie(page.context(), fixture.kds);
   await page.goto('/kds');
-  await page.getByLabel('Acting operator').selectOption('operator-1');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Acting operator', exact: true }),
+    'operator-1'
+  );
   await fillHydratedForm(page, [['Operator PIN', '4242']], 'Verify PIN and unlock');
   await expect(page.getByRole('heading', { name: 'Kitchen floor' })).toBeVisible();
   await assertTerminalSecretIsBrowserIsolated(page, fixture.kds.secret);
@@ -330,7 +337,7 @@ test('POS and KDS default, labels, disabled controls, focus, and axe WCAG 2.2 AA
   await mockPos(pos);
   await pos.goto('/pos');
   await expect(pos.getByRole('button', { name: 'Unlock terminal' })).toBeDisabled();
-  await expect(pos.getByLabel('Operator', { exact: true })).toBeVisible();
+  await expect(pos.getByRole('combobox', { name: 'Operator', exact: true })).toBeVisible();
   await pos.keyboard.press('Tab');
   await expect(pos.locator(':focus')).toBeVisible();
   await assertAxe(pos);
@@ -341,7 +348,7 @@ test('POS and KDS default, labels, disabled controls, focus, and axe WCAG 2.2 AA
   await mockKds(kds, queue);
   await kds.goto('/kds');
   await expect(kds.getByRole('button', { name: 'Verify PIN and unlock' })).toBeDisabled();
-  await expect(kds.getByLabel('Acting operator')).toBeVisible();
+  await expect(kds.getByRole('combobox', { name: 'Acting operator', exact: true })).toBeVisible();
   await assertAxe(kds);
   await posContext.close();
   await kdsContext.close();
@@ -409,9 +416,7 @@ test('KDS loading, empty, error, permission/revoked, disabled action, and live r
   await mockKds(page, { error: 'Device revoked.' }, 403);
   await page.getByRole('button', { name: 'Disconnect' }).click();
   await connectKds(page);
-  await expect(
-    page.getByRole('alert').filter({ hasText: 'Device authorization failed' })
-  ).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Device revoked.' })).toBeVisible();
 });
 
 for (const surface of ['pos', 'kds'] as const) {

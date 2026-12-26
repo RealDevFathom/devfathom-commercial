@@ -85,6 +85,8 @@ async function assertTourEvidence(stepId: (typeof TOUR_STEPS)[number]['id'], tar
 }
 
 async function enterDemo(page: Page, accessCode: string) {
+  const salesViewport = page.viewportSize();
+  await page.setViewportSize(STUDIO_VIEWPORTS[0]);
   const response = await page.goto('/demo/restaurants');
   expect(response?.status(), 'Public demo entry route must be enabled.').toBe(200);
   await expect(page.getByRole('heading', { name: 'Restaurant demo' })).toBeVisible();
@@ -103,11 +105,10 @@ async function enterDemo(page: Page, accessCode: string) {
   await expect(selectedSeat).toBeFocused();
 
   const code = page.getByLabel('Access code');
-  await page.keyboard.press('Shift+Tab');
-  await expect(
-    code,
-    'Access code must follow the selected seat in reverse tab order.'
-  ).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('radio', { name: 'Manager', exact: true })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(code, 'Access code must follow the selected perspective.').toBeFocused();
   expect(await code.evaluate((input) => getComputedStyle(input).boxShadow)).not.toBe('none');
 
   const rejected = page.waitForResponse(
@@ -118,10 +119,14 @@ async function enterDemo(page: Page, accessCode: string) {
   await page.keyboard.press('Enter');
   expect((await rejected).status()).toBe(401);
   await expect(page.locator('#demo-entry-error')).toContainText(/\S/);
+  await expect(page.locator('#demo-entry-error')).toBeInViewport();
+  await expect(code).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Enter restaurant demo' })).toBeInViewport();
   await expect(code).toHaveAttribute('aria-invalid', 'true');
   await expect(code).toHaveValue('__invalid_demo_access_code__');
   await expect(page.getByRole('button', { name: 'Enter restaurant demo' })).toBeEnabled();
 
+  if (salesViewport) await page.setViewportSize(salesViewport);
   await code.fill(accessCode);
   await code.press('Enter');
   await page.waitForURL(/\/dashboard(?:[/?#]|$)/);
@@ -423,7 +428,7 @@ async function refundCardTender(
     approvingStaffProfileId,
     'Demo refund must auto-select a distinct approving manager.'
   ).not.toBe('');
-  await expect(dialog.getByLabel('Manager PIN', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel(/Manager PIN/)).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Review refund' }).click();
   await expect(dialog.getByText('Confirm destructive refund')).toBeVisible();
 

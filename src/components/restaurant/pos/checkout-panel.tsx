@@ -25,6 +25,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill, type StatusTone } from '@/components/ui/status-pill';
 import { Textarea } from '@/components/ui/textarea';
 
+import { ManagerApprovalField } from './manager-approval-field';
 import { ReceiptView } from './receipt-view';
 import { SplitBillDialog, type BillSplit } from './split-bill-dialog';
 import { TenderPad, type TenderResult } from './tender-pad';
@@ -130,7 +131,7 @@ function CompControl({
     const trimmedReason = reason.trim();
     if (!lineId || !trimmedReason || !managerId || !/^\d{4,8}$/.test(managerPin) || submitting) {
       setError(
-        'Select an item and an eligible approver, enter a reason, and enter their 4–8 digit PIN.'
+        'Select an item and an eligible approver, enter a reason, and enter their PIN or authenticator code.'
       );
       return;
     }
@@ -184,13 +185,16 @@ function CompControl({
       >
         Comp item
       </Button>
-      <DialogContent showCloseButton={false} className="sm:max-w-lg">
+      <DialogContent
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
         <form onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Comp bill item</DialogTitle>
             <DialogDescription>
-              Select an item and verify the approving manager PIN. The original price remains in the
-              audit record.
+              Select an item and get manager approval. The original price remains in the audit
+              record.
             </DialogDescription>
           </DialogHeader>
           <div className="my-4 space-y-3">
@@ -228,25 +232,19 @@ function CompControl({
                 required
                 staff={managers}
                 value={managerId}
-                onChange={setManagerId}
+                onChange={(id) => {
+                  setManagerId(id);
+                  setManagerPin('');
+                }}
                 label="Approving manager"
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor={`comp-pin-${billId}`}>Manager PIN</Label>
-              <Input
-                id={`comp-pin-${billId}`}
-                type="password"
-                required
-                inputMode="numeric"
-                pattern="[0-9]{4,8}"
-                minLength={4}
-                maxLength={8}
-                autoComplete="off"
-                value={managerPin}
-                onChange={(event) => setManagerPin(event.target.value.replace(/\D/g, ''))}
-              />
-            </div>
+            <ManagerApprovalField
+              id={`comp-pin-${billId}`}
+              value={managerPin}
+              onChange={setManagerPin}
+              required
+            />
             {error ? (
               <p role="alert" className="text-sm text-destructive">
                 {error}
@@ -258,7 +256,10 @@ function CompControl({
               type="button"
               variant="outline"
               disabled={submitting}
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                reset();
+                setOpen(false);
+              }}
             >
               Cancel
             </Button>

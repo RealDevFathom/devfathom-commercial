@@ -200,7 +200,10 @@ test('Pakistan profiles and the CASH preview render exact rounding', async ({ pa
   const origin = await signInAs(page, 'restaurantAdmin');
   await page.goto(new URL('/restaurant/tax', origin).href);
   await expect(page.getByRole('heading', { name: 'Tax configuration', exact: true })).toBeVisible();
-  await expect(page.getByLabel('Jurisdiction and profile')).toContainText(/Pakistan|Punjab|Sindh/i);
+  const profile = page.getByRole('combobox', { name: 'Jurisdiction and profile', exact: true });
+  await profile.click();
+  await expect(page.getByRole('listbox')).toContainText(/Pakistan|Punjab|Sindh/i);
+  await page.keyboard.press('Escape');
   await page.getByLabel('Cash tax rate (%)').fill('8.25');
   await page.getByLabel('Sample amount').fill('1000.01');
   await expect(page.getByText(/Net 1000\.01 · Tax 82\.50 · Total 1082\.51/)).toBeVisible();

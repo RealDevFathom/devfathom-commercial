@@ -82,7 +82,7 @@ test('RS02 refuses invalid POS quantities without changing saved order or kitche
   await page.getByRole('checkbox', { name: new RegExp(fixture.modifier.name) }).check();
   const quantity = page.getByRole('spinbutton', { name: 'Quantity', exact: true });
   const search = page.getByRole('textbox', { name: 'Menu search' });
-  const add = page.getByRole('button', { name: 'Add to order', exact: true });
+  const add = page.getByRole('button', { name: `Add to order #${orderNumber}`, exact: true });
   await search.fill(fixture.menuItem.name);
 
   for (const [value, message] of [

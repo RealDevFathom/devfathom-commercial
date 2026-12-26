@@ -216,7 +216,7 @@ describe('CheckoutPanel', () => {
     expect(await screen.findByRole('button', { name: 'Apply tender' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Comp item' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Comp reason')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Manager PIN')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Manager PIN or authenticator code')).not.toBeInTheDocument();
     expect(calls.some(({ path }) => path === '/api/restaurant/checkout/comp')).toBe(false);
   });
 

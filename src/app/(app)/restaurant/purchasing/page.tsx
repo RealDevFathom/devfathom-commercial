@@ -616,8 +616,8 @@ export default async function PurchasingPage({
         <div
           className={`rounded-[var(--radius-sm)] border p-3 text-sm ${
             query.kind === 'error'
-              ? 'border-destructive bg-destructive-background text-destructive-foreground'
-              : 'border-success bg-success-background text-success-foreground'
+              ? 'border-destructive bg-destructive/10 text-destructive'
+              : 'border-success bg-success/10 text-success'
           }`}
           role={query.kind === 'error' ? 'alert' : 'status'}
         >
@@ -795,7 +795,7 @@ export default async function PurchasingPage({
             <span className="font-mono text-xs text-text-muted">{loaded.orders.length} orders</span>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <Table>
+            <Table scrollLabel="Purchase-order queue">
               <TableHeader>
                 <TableRow>
                   <TableHead>Order</TableHead>
@@ -891,7 +891,7 @@ export default async function PurchasingPage({
               )}
 
               <div className="mt-5 overflow-x-auto">
-                <Table>
+                <Table scrollLabel="Purchase-order lines">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Item</TableHead>
@@ -954,7 +954,7 @@ export default async function PurchasingPage({
                 <h3 className="font-semibold text-text-strong">Receipt history</h3>
                 {loaded.receipts.length ? (
                   <div className="mt-3 space-y-4">
-                    {loaded.receipts.map((receipt) => (
+                    {loaded.receipts.map((receipt, index) => (
                       <article
                         id={`receipt-${receipt.id}`}
                         className="rounded-[var(--radius-sm)] border border-border-subtle p-4"
@@ -974,7 +974,9 @@ export default async function PurchasingPage({
                           />
                         </div>
                         <div className="mt-3 overflow-x-auto">
-                          <Table>
+                          <Table
+                            scrollLabel={`Receipt lines for ${receipt.reference || `receipt ${index + 1}`}`}
+                          >
                             <TableHeader>
                               <TableRow>
                                 <TableHead>Item</TableHead>

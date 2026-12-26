@@ -24,6 +24,7 @@ import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 
+import { ManagerApprovalField } from './manager-approval-field';
 import type { TerminalRequest } from './checkout-panel';
 
 type Preview = {
@@ -74,7 +75,10 @@ export function DayClosePanel({
   async function setPanelOpen(next: boolean) {
     if (pending) return;
     setOpen(next);
-    if (!next) return;
+    if (!next) {
+      setManagerSecret('');
+      return;
+    }
     setPending('date');
     setError(null);
     try {
@@ -91,6 +95,7 @@ export function DayClosePanel({
 
   async function load() {
     setPending('preview');
+    setManagerSecret('');
     setError(null);
     setNotice(null);
     try {
@@ -109,8 +114,10 @@ export function DayClosePanel({
     event.preventDefault();
     if (!preview || !ready) return;
     const correction = preview.existingCloseId !== null;
-    if (correction && (!reason.trim() || !managerId.trim() || !managerSecret)) {
-      setError('A correction requires a reason and an eligible approving manager PIN.');
+    if (correction && (!reason.trim() || !managerId.trim() || !/^\d{4,8}$/.test(managerSecret))) {
+      setError(
+        'Enter a correction reason, select an eligible manager and enter their PIN or authenticator code.'
+      );
       return;
     }
     const body = correction
@@ -129,12 +136,20 @@ export function DayClosePanel({
     setPending('close');
     setError(null);
     try {
-      await request(path, { method: 'POST', body, intent: `day-close:${JSON.stringify(body)}` });
+      const intent = correction
+        ? {
+            businessDate,
+            supersedesCloseId: preview.existingCloseId,
+            reason: reason.trim(),
+            approvingStaffProfileId: managerId.trim(),
+          }
+        : { businessDate };
+      await request(path, { method: 'POST', body, intent: `day-close:${JSON.stringify(intent)}` });
       setReason('');
-      setManagerSecret('');
       setNotice(correction ? 'Day-close correction recorded.' : 'Business day closed.');
       await load();
     } catch (caught) {
+      setManagerSecret('');
       setError(errorMessage(caught));
       setPending(null);
     }
@@ -287,19 +302,18 @@ export function DayClosePanel({
                         disabled={busy}
                         required
                         label="Approving manager"
-                        onChange={setManagerId}
+                        onChange={(id) => {
+                          setManagerId(id);
+                          setManagerSecret('');
+                        }}
                       />
                     </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="day-close-pin">Manager PIN</Label>
-                      <Input
-                        id="day-close-pin"
-                        type="password"
-                        value={managerSecret}
-                        disabled={busy}
-                        onChange={(event) => setManagerSecret(event.target.value)}
-                      />
-                    </div>
+                    <ManagerApprovalField
+                      id="day-close-pin"
+                      value={managerSecret}
+                      onChange={setManagerSecret}
+                      disabled={busy}
+                    />
                   </>
                 ) : null}
                 <Button type="submit" disabled={busy} className="h-11 w-full">
@@ -328,7 +342,7 @@ export function DayClosePanel({
             type="button"
             variant="outline"
             disabled={busy}
-            onClick={() => setOpen(false)}
+            onClick={() => void setPanelOpen(false)}
             className="h-11"
           >
             Close day panel

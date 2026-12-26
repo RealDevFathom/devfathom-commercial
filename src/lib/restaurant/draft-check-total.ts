@@ -57,7 +57,12 @@ function prepareDraft(
     input.serviceChargeRate != null
       ? formatMoney(roundMoney(multiply(basis, input.serviceChargeRate)))
       : (input.serviceCharge ?? '0.00');
-  return { lines, serviceAmount };
+  return { lines, serviceAmount, basis };
+}
+
+/** Delivery minimums apply to merchandise with modifiers, before fees and tax. */
+export function quoteDraftSubtotal(lines: readonly DraftCheckLine[]) {
+  return formatMoney(prepareDraft({ lines }).basis);
 }
 
 /** Service is non-taxable. Keep it readable without manufacturing a tax quote. */

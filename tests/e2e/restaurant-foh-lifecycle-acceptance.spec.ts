@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import {
   expect,
   test,
@@ -136,7 +137,10 @@ async function unlockPos(
   await installSeededTerminalCookie(page.context(), device, origin);
   await page.goto(new URL('/pos', origin).href);
   await expect(page.getByRole('heading', { name: 'Terminal locked' })).toBeVisible();
-  await page.getByLabel('Operator', { exact: true }).selectOption(staff.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    staff.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(staff.pin);
   const unlocked = page.waitForResponse(
     (response) =>
@@ -161,7 +165,10 @@ async function connectKds(
   await installSeededTerminalCookie(context, device, origin);
   const page = await context.newPage();
   await page.goto(new URL('/kds', origin).href);
-  await page.getByLabel('Acting operator').selectOption(staff.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Acting operator', exact: true }),
+    staff.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(staff.pin);
   const unlocked = page.waitForResponse(
     (response) =>
@@ -295,7 +302,10 @@ test('a held course leaves the kitchen queue unworkable until it is fired again'
   try {
     await unlockPos(page);
     // Takeaway is a first-class channel: it must not demand the dine-in floor controls.
-    await page.getByLabel('Channel').selectOption('TAKEAWAY');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'TAKEAWAY'
+    );
     await expect(page.getByLabel('Floor section')).toHaveCount(0);
     await expect(page.getByRole('checkbox', { name: /Table 12/ })).toHaveCount(0);
 
@@ -392,7 +402,10 @@ test('a recalled ready item returns to the kitchen and the served check parks un
   const terminal = await establishPosFixture(request);
   try {
     await unlockPos(page);
-    await page.getByLabel('Channel').selectOption('TAKEAWAY');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'TAKEAWAY'
+    );
     const opened = await openOrder(page);
     const orderNumber = opened.orderNumber;
     await addModifiedUnitAndSend(page);
@@ -480,7 +493,9 @@ test('a recalled ready item returns to the kitchen and the served check parks un
     await expect(checkout.getByRole('button', { name: 'Cut single bill' })).toBeEnabled();
     // Nothing is paid: no receipt exists and no tender control is reachable yet.
     await expect(checkout.getByRole('region', { name: /^Receipt \d+$/ })).toHaveCount(0);
-    await expect(checkout.getByLabel('Tender type')).toHaveCount(0);
+    await expect(checkout.getByRole('combobox', { name: 'Tender type', exact: true })).toHaveCount(
+      0
+    );
 
     const parked = await orderDetail(request, terminal, opened.orderId);
     expect(parked.status).toBe('PAYMENT_PENDING');
@@ -521,13 +536,18 @@ test('a dine-in table is held by its open check and released when the check is c
   let opened: OpenedOrder | null = null;
   try {
     await unlockPos(page);
-    await page.getByLabel('Channel').selectOption('DINE_IN');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'DINE_IN'
+    );
     const table = page.getByRole('checkbox', { name: /Table 12/ });
     await expect(table).toBeEnabled();
     await table.check();
     await page.getByLabel('Covers').fill('2');
     opened = await openOrder(page);
 
+    await expect(page.getByRole('combobox', { name: 'Channel' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Start new check' }).click();
     // The floor refreshes off the server, so the table reads occupied to the next server.
     await expect(page.getByRole('checkbox', { name: /Table 12/ })).toBeDisabled();
     await expect(page.getByText('Occupied', { exact: true }).first()).toBeVisible();
@@ -547,7 +567,10 @@ test('a dine-in table is held by its open check and released when the check is c
 
     // The server sees the table free again without reseating anything by hand.
     await unlockPos(page);
-    await page.getByLabel('Channel').selectOption('DINE_IN');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'DINE_IN'
+    );
     await expect(page.getByRole('checkbox', { name: /Table 12/ })).toBeEnabled();
   } finally {
     if (opened) {
@@ -579,7 +602,10 @@ test('delivery composition stays local until the guest, address and zone are cho
       }
     });
     await unlockPos(page, fixture.delivery.pos, fixture.deliveryOperator);
-    await page.getByLabel('Channel').selectOption('DELIVERY');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'DELIVERY'
+    );
     const submit = page.getByRole('button', { name: 'Open order' });
     await expect(submit).toBeDisabled();
 
@@ -598,8 +624,12 @@ test('delivery composition stays local until the guest, address and zone are cho
     await page
       .getByRole('button', { name: new RegExp(escapeRegExp(fixture.customer.name)) })
       .click();
-    await expect(page.getByLabel('Saved address')).toHaveValue(fixture.delivery.addressId);
-    await expect(page.getByLabel('Delivery zone')).toHaveValue(fixture.delivery.zoneId);
+    await expect(
+      await selectFieldNative(page.getByRole('combobox', { name: 'Saved address', exact: true }))
+    ).toHaveValue(fixture.delivery.addressId);
+    await expect(
+      await selectFieldNative(page.getByRole('combobox', { name: 'Delivery zone', exact: true }))
+    ).toHaveValue(fixture.delivery.zoneId);
     await expect(submit).toBeEnabled();
 
     const openedResponse = page.waitForResponse(

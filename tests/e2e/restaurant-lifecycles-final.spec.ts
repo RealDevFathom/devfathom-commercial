@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { expect, test, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -56,7 +57,10 @@ async function unlockPos(page: Page) {
   const baseUrl = terminalBrowserBaseUrl();
   await installSeededTerminalCookie(page.context(), fixture.pos, baseUrl);
   await page.goto(new URL('/pos', baseUrl).href);
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
   await page.getByRole('button', { name: 'Unlock terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -129,9 +133,9 @@ test('real menu image is extracted, reviewed, and imported as priced drafts', as
   await page.goto(app('/restaurant/menus'));
   await expect(page.getByRole('heading', { name: 'Menus & publishing' })).toBeVisible();
   await page.getByRole('tab', { name: /^Menus \(\d+\)$/ }).click();
-  await page
-    .getByRole('combobox', { name: 'Menu' })
-    .selectOption({ label: 'Chai Chowk — Final Service OCR' });
+  await chooseSelectField(page.getByRole('combobox', { name: 'Menu', exact: true }), {
+    label: 'Chai Chowk — Final Service OCR',
+  });
   await expect(page.getByRole('heading', { name: 'Final Service OCR' })).toBeVisible();
   await expect(page.getByText('Chicken Malai Boti', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Hummus & Pita', { exact: true }).first()).toBeVisible();
@@ -175,7 +179,20 @@ test('POS preserves an offline order and denies connected-only submission until 
     await unlockPos(page);
     const menuItem = page.getByRole('button', { name: new RegExp(fixture.menuItem.name) });
     await expect(menuItem).toContainText(String(Number(fixture.menuItem.unitPrice)));
-    await page.getByLabel('Channel').selectOption('TAKEAWAY');
+    const takeaway = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname.endsWith('/orders/effective-menu') &&
+        url.searchParams.get('channel') === 'TAKEAWAY' &&
+        response.ok()
+      );
+    });
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Channel', exact: true }),
+      'TAKEAWAY'
+    );
+    await takeaway;
+    await expect(menuItem).toBeVisible();
 
     await page.context().setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -209,6 +226,13 @@ test('POS preserves an offline order and denies connected-only submission until 
     await expect.poll(() => openKeys.length).toBe(2);
     await expect.poll(() => addItemKeys.length).toBeGreaterThanOrEqual(1);
     await expect(page.getByText('Queued 0', { exact: true })).toBeVisible();
+    // A drained queue must expose the persisted ticket without a manual refresh.
+    const synced = page.getByText(/^Synced #\d+\. Check Open orders to resume\.$/);
+    await expect(synced).toBeVisible();
+    const ticket = (await synced.innerText()).match(/#\d+/)?.[0];
+    await expect(
+      page.getByRole('button', { name: new RegExp(`^${ticket} · 1 item`) })
+    ).toBeVisible();
     expect(openKeys[0]).toBeTruthy();
     expect(openKeys[1]).toBe(openKeys[0]);
     expect(addItemKeys[0]).toBeTruthy();

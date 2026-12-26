@@ -93,7 +93,7 @@ export function DeliveryConsole() {
     moduleView?.enabled ?? entitlements.enabledModules.includes('restaurant-core');
   const utils = trpc.useUtils();
   const [branchId, setBranchId] = useState('');
-  const [customerId, setCustomerId] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -110,10 +110,30 @@ export function DeliveryConsole() {
     { branchId },
     { enabled: moduleEnabled && Boolean(branchId) }
   );
+  const customerRows = (
+    customers.error || customers.isLoading ? [] : (customers.data?.customers ?? [])
+  ).map((customer, index) => ({
+    id: customer.id,
+    name:
+      customer.displayName ||
+      [customer.givenName, customer.familyName].filter(Boolean).join(' ') ||
+      `Unnamed customer ${index + 1}`,
+  }));
+  const selectedCustomer = customerRows.find((customer) => customer.id === selectedCustomerId);
+  const customerId = selectedCustomer?.id ?? '';
   const addresses = trpc.restaurantDelivery.listAddresses.useQuery(
     { customerId },
     { enabled: moduleEnabled && Boolean(customerId) }
   );
+
+  const selectCustomer = (id: string) => {
+    setSelectedCustomerId(id);
+    if (editor?.kind === 'address') setEditor(null);
+    if (confirmation?.kind === 'address') setConfirmation(null);
+    setMutationError('');
+  };
+  // A background refresh can remove a customer even without a search edit.
+  if (selectedCustomerId && !selectedCustomer) selectCustomer('');
 
   const succeed = (message: string) => {
     setEditor(null);
@@ -186,6 +206,7 @@ export function DeliveryConsole() {
 
   const submitAddress = (event: FormEvent<HTMLFormElement>, item?: Address) => {
     event.preventDefault();
+    if (!selectedCustomer || busy) return;
     setMutationError('');
     const data = new FormData(event.currentTarget);
     const payload = {
@@ -223,7 +244,6 @@ export function DeliveryConsole() {
     );
   }
 
-  const customerRows = customers.data?.customers ?? [];
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -261,7 +281,10 @@ export function DeliveryConsole() {
               id="delivery-customer-search"
               className={inputClass}
               value={customerSearch}
-              onChange={(event) => setCustomerSearch(event.target.value)}
+              onChange={(event) => {
+                setCustomerSearch(event.target.value);
+                selectCustomer('');
+              }}
               placeholder="Search by customer name"
             />
             <label className="sr-only" htmlFor="delivery-customer">
@@ -271,18 +294,13 @@ export function DeliveryConsole() {
               id="delivery-customer"
               className={inputClass}
               value={customerId}
-              onChange={(event) => {
-                setCustomerId(event.target.value);
-                setEditor(null);
-              }}
+              onChange={(event) => selectCustomer(event.target.value)}
               disabled={customers.isLoading || Boolean(customers.error)}
             >
               <option value="">Select a customer</option>
-              {customerRows.map((customer, index) => (
+              {customerRows.map((customer) => (
                 <option key={customer.id} value={customer.id}>
-                  {customer.displayName ||
-                    [customer.givenName, customer.familyName].filter(Boolean).join(' ') ||
-                    `Unnamed customer ${index + 1}`}
+                  {customer.name}
                 </option>
               ))}
             </StudioSelect>
@@ -409,7 +427,7 @@ export function DeliveryConsole() {
           (addresses.data?.length ?? 0) === 0 ? (
             <EmptyState text="This customer has no saved delivery addresses." />
           ) : null}
-          {addresses.data?.length ? (
+          {selectedCustomer && !addresses.error && addresses.data?.length ? (
             <div className="space-y-3">
               {addresses.data.map((address) => (
                 <article key={address.id} className="rounded-md border border-border-subtle p-4">
@@ -475,8 +493,9 @@ export function DeliveryConsole() {
           {editor?.kind === 'zone' ? (
             <ZoneForm item={editor.item} busy={busy} error={mutationError} onSubmit={submitZone} />
           ) : null}
-          {editor?.kind === 'address' ? (
+          {editor?.kind === 'address' && selectedCustomer ? (
             <AddressForm
+              customerName={selectedCustomer.name}
               item={editor.item}
               busy={busy}
               error={mutationError}
@@ -499,7 +518,7 @@ export function DeliveryConsole() {
                 ? 'This zone will stop being available for new delivery quotes.'
                 : confirmation?.kind === 'reactivate-zone'
                   ? 'This zone will become available for new delivery quotes again.'
-                  : 'This saved address will be removed from the customer profile.'}
+                  : `This saved address will be removed from the profile of ${selectedCustomer?.name}.`}
             </DialogDescription>
           </DialogHeader>
           {mutationError ? (
@@ -519,7 +538,8 @@ export function DeliveryConsole() {
                   deactivateZone.mutate({ branchId, zoneId: confirmation.item.id });
                 else if (confirmation.kind === 'reactivate-zone')
                   reactivateZone.mutate({ branchId, zoneId: confirmation.item.id });
-                else deleteAddress.mutate({ customerId, addressId: confirmation.item.id });
+                else if (selectedCustomer)
+                  deleteAddress.mutate({ customerId, addressId: confirmation.item.id });
               }}
             >
               {busy
@@ -640,11 +660,13 @@ function ZoneForm({
 }
 
 function AddressForm({
+  customerName,
   item,
   busy,
   error,
   onSubmit,
 }: {
+  customerName: string;
   item?: Address;
   busy: boolean;
   error: string;
@@ -655,8 +677,8 @@ function AddressForm({
       <DialogHeader>
         <DialogTitle>{item ? 'Edit saved address' : 'Add saved address'}</DialogTitle>
         <DialogDescription>
-          This contact and address information is private and visible only to authorized restaurant
-          operators.
+          Saving an address for <strong>{customerName}</strong>. This contact and address
+          information is private and visible only to authorized restaurant operators.
         </DialogDescription>
       </DialogHeader>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
