@@ -13,7 +13,12 @@ import { notify } from '@/lib/notifications';
 
 // Display-ready date label for emails (e.g. "June 30, 2026").
 const dateLabel = (d: Date) =>
-  d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  d.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 
 export const resignationsRouter = router({
   // The current user's own resignations, newest first.

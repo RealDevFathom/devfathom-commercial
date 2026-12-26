@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { RoleAccessButton } from './role-access-panel';
-import { memo, useState, useMemo } from 'react';
+import { memo, useEffect, useState, useMemo, useRef, type RefObject } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -18,6 +18,8 @@ import {
   CircleAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogClose, DialogTitle } from '@/components/ui/dialog';
+import { QueryError } from '@/components/ui/query-error';
 import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
@@ -40,19 +42,19 @@ type TeamMember = inferRouterOutputs<AppRouter>['team']['getAll'][number];
 type OrganizationOverview = inferRouterOutputs<AppRouter>['organizationAdmin']['overview'];
 
 const departmentColors: Record<string, string> = {
-  LEADERSHIP: 'bg-primary/10 text-primary',
+  LEADERSHIP: 'bg-muted text-foreground',
   // Keep the department tints with Studio text that meets AA in both themes.
   ENGINEERING: 'bg-blue-500/10 text-foreground',
   PRODUCT: 'bg-violet-500/10 text-foreground',
-  QUALITY: 'bg-amber-500/10 text-foreground',
-  MARKETING: 'bg-emerald-500/10 text-foreground',
+  QUALITY: 'bg-warning/10 text-foreground',
+  MARKETING: 'bg-success/10 text-foreground',
   DESIGN: 'bg-pink-500/10 text-foreground',
 };
 
 const statusDot: Record<string, string> = {
-  ACTIVE: 'bg-emerald-500',
+  ACTIVE: 'bg-success',
   INACTIVE: 'bg-muted-foreground',
-  ON_LEAVE: 'bg-amber-500',
+  ON_LEAVE: 'bg-warning',
   INVITED: 'bg-sky-500',
 };
 
@@ -76,7 +78,13 @@ export function TeamContent() {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [showAddMember, setShowAddMember] = useState(false);
-  const { data: team, isLoading } = trpc.team.getAll.useQuery(undefined, {
+  const addButton = useRef<HTMLButtonElement>(null);
+  const {
+    data: team,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.team.getAll.useQuery(undefined, {
     enabled: canReadDirectory,
   });
   const people = trpc.organizationAdmin.overview.useQuery(undefined, {
@@ -115,16 +123,20 @@ export function TeamContent() {
         heading="Team"
         description={
           canReadDirectory
-            ? entitlements.vertical === 'PHARMACY'
-              ? `${memberCountLabel(team?.length ?? 0)} in this pharmacy.`
-              : `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
+            ? !team
+              ? isError
+                ? 'Team directory unavailable.'
+                : 'Loading team members…'
+              : entitlements.vertical === 'PHARMACY'
+                ? `${memberCountLabel(team.length)} in this pharmacy.`
+                : `${memberCountLabel(team.length)} across ${departments.length} ${departments.length === 1 ? 'department' : 'departments'}.`
             : `${memberCountLabel(members?.length ?? entitlements.activeSeats)} in this workspace.`
         }
         actions={
           canManageMembers ? (
             <>
               {entitlements.vertical === 'PHARMACY' ? <RoleAccessButton /> : null}
-              <Button size="lg" onClick={() => setShowAddMember(true)}>
+              <Button ref={addButton} size="touch" onClick={() => setShowAddMember(true)}>
                 <Plus className="h-4 w-4" />
                 {canReadDirectory ? 'Add Member' : 'Invite a colleague'}
               </Button>
@@ -144,6 +156,7 @@ export function TeamContent() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <input
               type="text"
+              aria-label="Search by name or role"
               placeholder="Search by name or role..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -152,6 +165,7 @@ export function TeamContent() {
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
+              aria-pressed={deptFilter === 'ALL'}
               onClick={() => setDeptFilter('ALL')}
               className={cn(
                 'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
@@ -165,6 +179,7 @@ export function TeamContent() {
             {departments.map((d) => (
               <button
                 key={d}
+                aria-pressed={deptFilter === d}
                 onClick={() => setDeptFilter(d)}
                 className={cn(
                   'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
@@ -180,6 +195,9 @@ export function TeamContent() {
         </div>
       ) : null}
 
+      {canReadDirectory && isError && (
+        <QueryError subject="team members" onRetry={() => void refetch()} />
+      )}
       {/* Team grid */}
       {!canReadDirectory ? (
         <StaffProfilesOffNotice
@@ -203,7 +221,7 @@ export function TeamContent() {
             </Card>
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : !team || (isError && !filtered.length) ? null : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-20">
           <Users className="h-12 w-12 text-muted-foreground/20" />
           <h2 className="mt-4 font-display text-lg font-semibold text-foreground">
@@ -219,7 +237,7 @@ export function TeamContent() {
       )}
 
       {canManageMembers && showAddMember && (
-        <AddMemberModal onClose={() => setShowAddMember(false)} />
+        <AddMemberModal returnFocus={addButton} onClose={() => setShowAddMember(false)} />
       )}
     </div>
   );
@@ -375,7 +393,7 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
                   </span>
                 )}
                 {member.role === 'HR' && (
-                  <span className="rounded-md bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-500">
+                  <span className="rounded-md bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-foreground">
                     HR
                   </span>
                 )}
@@ -407,13 +425,16 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
 });
 
 export function AddMemberModal({
+  returnFocus,
   onClose,
   onInvited,
 }: {
+  returnFocus?: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   /** Lets a host surface (e.g. Organization) refresh its own member list. */
   onInvited?: () => void;
 }) {
+  const firstField = useRef<HTMLInputElement>(null);
   const vertical = useEntitlements().vertical;
   const copy = inviteCopyForVertical(vertical);
   const utils = trpc.useUtils();
@@ -445,6 +466,10 @@ export function AddMemberModal({
     emailDelivery: 'SENT' | 'FAILED';
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || sent) feedback.current?.focus();
+  }, [error, sent]);
 
   const selectedDepartment = departmentOptions.find((item) => item.key === department);
   // DEV-673: a vertical with role-template base roles shows one role picker, and the
@@ -523,368 +548,415 @@ export function AddMemberModal({
   };
 
   return (
-    <>
-      <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div
-          className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-border bg-background shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/60 bg-background/90 backdrop-blur-xl px-6 py-4">
-            <h2 className="font-display text-lg font-bold tracking-tight text-foreground">
-              Add Team Member
-            </h2>
-            <button
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+    <Dialog
+      defaultOpen
+      onOpenChangeComplete={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        initialFocus={firstField}
+        finalFocus={returnFocus}
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto p-0 sm:max-w-lg"
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/60 bg-popover px-6 py-4">
+          <DialogTitle>Add Team Member</DialogTitle>
+          <DialogClose render={<Button variant="ghost" size="icon" aria-label="Close" />}>
+            <X aria-hidden />
+          </DialogClose>
+        </div>
 
-          {sent ? (
-            <div className="p-6">
-              <div className="flex flex-col items-center py-6 text-center">
-                <div
-                  className={cn(
-                    'flex h-14 w-14 items-center justify-center rounded-full',
-                    sent.emailDelivery === 'SENT'
-                      ? 'bg-success/10 text-success'
-                      : 'bg-destructive/10 text-destructive'
-                  )}
-                >
-                  {sent.emailDelivery === 'SENT' ? (
-                    <Check className="h-7 w-7" />
-                  ) : (
-                    <CircleAlert className="h-7 w-7" />
-                  )}
-                </div>
-                <div role={sent.emailDelivery === 'FAILED' ? 'alert' : 'status'}>
-                  <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
-                    {sent.emailDelivery === 'SENT'
-                      ? `Invitation sent to ${sent.email}`
-                      : `Invite email failed for ${sent.email}`}
-                  </h3>
-                  <p className="mt-1.5 text-sm text-muted-foreground">
-                    {sent.emailDelivery === 'SENT'
-                      ? 'They’ll receive an email to set their password and finish their profile.'
-                      : 'The invitation was created, but the email could not be sent. Copy the link to share it directly, or retry sending.'}
-                  </p>
-                </div>
-                {error && (
-                  <p role="alert" className="mt-3 text-sm text-destructive">
-                    {error}
-                  </p>
+        {sent ? (
+          <div className="p-6">
+            <div className="flex flex-col items-center py-6 text-center">
+              <div
+                className={cn(
+                  'flex h-14 w-14 items-center justify-center rounded-full',
+                  sent.emailDelivery === 'SENT'
+                    ? 'bg-success/10 text-success'
+                    : 'bg-destructive/10 text-destructive'
                 )}
-                <div className="mt-6 w-full rounded-xl border border-border bg-card px-4 py-3 text-left">
-                  <p className="mb-1.5 text-xs font-medium text-muted-foreground">Invite link</p>
-                  <p className="break-all text-sm text-foreground">{sent.inviteUrl}</p>
+              >
+                {sent.emailDelivery === 'SENT' ? (
+                  <Check className="h-7 w-7" />
+                ) : (
+                  <CircleAlert className="h-7 w-7" />
+                )}
+              </div>
+              <div
+                ref={error ? undefined : feedback}
+                tabIndex={-1}
+                className="scroll-mt-20 wrap-anywhere"
+                role={sent.emailDelivery === 'FAILED' ? 'alert' : 'status'}
+              >
+                <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
+                  {sent.emailDelivery === 'SENT'
+                    ? `Invitation sent to ${sent.email}`
+                    : `Invite email failed for ${sent.email}`}
+                </h3>
+                <p className="mt-1.5 text-sm text-muted-foreground">
+                  {sent.emailDelivery === 'SENT'
+                    ? 'They’ll receive an email to set their password and finish their profile.'
+                    : 'The invitation was created, but the email could not be sent. Copy the link to share it directly, or retry sending.'}
+                </p>
+              </div>
+              {error && (
+                <div
+                  ref={feedback}
+                  tabIndex={-1}
+                  role="alert"
+                  className="mt-3 scroll-mt-20 wrap-anywhere text-sm text-destructive"
+                >
+                  {error}
                 </div>
-                <div className="mt-4 flex w-full flex-wrap items-center gap-2">
-                  <Button variant="outline" size="touch" onClick={handleCopy}>
-                    {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    {copied ? 'Copied!' : 'Copy invite link'}
+              )}
+              <div className="mt-6 w-full rounded-xl border border-border bg-card px-4 py-3 text-left">
+                <p className="mb-1.5 text-xs font-medium text-muted-foreground">Invite link</p>
+                <p className="break-all text-sm text-foreground">{sent.inviteUrl}</p>
+              </div>
+              <div className="mt-4 flex w-full flex-wrap items-center gap-2">
+                <Button variant="outline" size="touch" onClick={handleCopy}>
+                  {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {copied ? 'Copied!' : 'Copy invite link'}
+                </Button>
+                {sent.emailDelivery === 'FAILED' && (
+                  <Button
+                    variant="outline"
+                    size="touch"
+                    onClick={handleSubmit}
+                    disabled={inviteMember.isPending || !departmentReady}
+                  >
+                    {inviteMember.isPending ? 'Sending…' : 'Resend invite'}
                   </Button>
-                  {sent.emailDelivery === 'FAILED' && (
-                    <Button
-                      variant="outline"
-                      size="touch"
-                      onClick={handleSubmit}
-                      disabled={inviteMember.isPending || !departmentReady}
-                    >
-                      {inviteMember.isPending ? 'Sending…' : 'Resend invite'}
-                    </Button>
-                  )}
-                  <Button size="touch" onClick={onClose}>
-                    Done
-                  </Button>
-                </div>
+                )}
+                <DialogClose render={<Button size="touch" />}>Done</DialogClose>
               </div>
             </div>
-          ) : (
-            <>
-              <div className="p-6 space-y-5">
-                {error && (
-                  <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                    {error}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">
-                      Full Name *
-                    </label>
-                    <input
-                      autoFocus
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder={copy.namePlaceholder}
-                      className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">
-                      Email *
-                    </label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder={copy.emailPlaceholder}
-                      className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                  </div>
+          </div>
+        ) : (
+          <>
+            <div className="p-6 space-y-5">
+              {error && (
+                <div
+                  ref={feedback}
+                  tabIndex={-1}
+                  role="alert"
+                  className="scroll-mt-20 wrap-anywhere rounded-xl border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                >
+                  {error}
                 </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">
-                      Job Title *
-                    </label>
-                    <input
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      placeholder={copy.titlePlaceholder}
-                      className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">
-                      Phone
-                    </label>
-                    <input
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder={copy.phonePlaceholder}
-                      className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="invite-department"
-                      className="block text-sm font-medium text-foreground mb-1.5"
-                    >
-                      Department
-                    </label>
-                    <StudioSelect
-                      id="invite-department"
-                      value={selectedDepartment ? department : ''}
-                      disabled={
-                        departmentQuery.isFetching ||
-                        departmentQuery.isError ||
-                        !departmentOptions.length ||
-                        inviteMember.isPending
-                      }
-                      aria-describedby="invite-department-status"
-                      aria-invalid={Boolean(department && !selectedDepartment)}
-                      onChange={(e) => setDepartment(e.target.value)}
-                      className="w-full rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    >
-                      <option value="">Choose a department</option>
-                      {departmentOptions.map((item) => (
-                        <option key={item.key} value={item.key}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </StudioSelect>
-                    <div
-                      id="invite-department-status"
-                      className="mt-2 text-sm text-text-muted"
-                      role={departmentQuery.isError ? 'alert' : 'status'}
-                    >
-                      {departmentQuery.isFetching
-                        ? 'Loading departments…'
-                        : departmentQuery.isError
-                          ? 'Departments could not be loaded. Retry or ask your administrator to check access.'
-                          : !departmentOptions.length
-                            ? 'No active departments are available. Ask your administrator to review the organization department catalog.'
-                            : department && !selectedDepartment
-                              ? 'That department is no longer available. Choose an active department.'
-                              : 'Choose from this workspace’s active departments.'}
-                      {departmentQuery.isError ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="mt-2"
-                          onClick={() => void departmentQuery.refetch()}
-                        >
-                          Retry departments
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                  {templateBaseRoles === undefined && (
-                    <div>
-                      <label className="block text-sm font-medium text-foreground mb-1.5">
-                        Role
-                      </label>
-                      <div className="flex rounded-xl border border-border overflow-hidden">
-                        {(['EMPLOYEE', 'HR', 'ADMIN'] as const).map((r) => (
-                          <button
-                            key={r}
-                            onClick={() => setRole(r)}
-                            className={cn(
-                              'flex-1 py-2.5 text-xs font-medium transition-colors',
-                              role === r
-                                ? 'bg-foreground text-background'
-                                : 'bg-card text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            {copy.baseRoleLabels[r]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
-                    htmlFor="invite-role-template"
+                    htmlFor="invite-name"
                     className="block text-sm font-medium text-foreground mb-1.5"
                   >
-                    {templateBaseRoles === undefined ? copy.staffRoleLabel : 'Role'}
+                    Full Name *
+                  </label>
+                  <input
+                    ref={firstField}
+                    id="invite-name"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={copy.namePlaceholder}
+                    className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="invite-email"
+                    className="block text-sm font-medium text-foreground mb-1.5"
+                  >
+                    Email *
+                  </label>
+                  <input
+                    type="email"
+                    id="invite-email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={copy.emailPlaceholder}
+                    className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="invite-title"
+                    className="block text-sm font-medium text-foreground mb-1.5"
+                  >
+                    Job Title *
+                  </label>
+                  <input
+                    id="invite-title"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={copy.titlePlaceholder}
+                    className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="invite-phone"
+                    className="block text-sm font-medium text-foreground mb-1.5"
+                  >
+                    Phone
+                  </label>
+                  <input
+                    id="invite-phone"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder={copy.phonePlaceholder}
+                    className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="invite-department"
+                    className="block text-sm font-medium text-foreground mb-1.5"
+                  >
+                    Department
                   </label>
                   <StudioSelect
-                    id="invite-role-template"
-                    aria-describedby="invite-role-template-help"
-                    value={organizationRoleId}
-                    disabled={roleQuery.isFetching || roleQuery.isError || inviteMember.isPending}
-                    onChange={(event) => setOrganizationRoleId(event.target.value)}
+                    id="invite-department"
+                    value={selectedDepartment ? department : ''}
+                    disabled={
+                      departmentQuery.isFetching ||
+                      departmentQuery.isError ||
+                      !departmentOptions.length ||
+                      inviteMember.isPending
+                    }
+                    aria-describedby="invite-department-status"
+                    aria-invalid={Boolean(department && !selectedDepartment)}
+                    onChange={(e) => setDepartment(e.target.value)}
                     className="w-full rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                   >
-                    <option value="">{copy.noRoleOption}</option>
-                    {roleOptions.map((item) => (
-                      <option key={item.id} value={item.id}>
+                    <option value="">Choose a department</option>
+                    {departmentOptions.map((item) => (
+                      <option key={item.key} value={item.key}>
                         {item.name}
                       </option>
                     ))}
                   </StudioSelect>
-                  <p id="invite-role-template-help" className="mt-2 text-sm text-text-muted">
-                    {roleQuery.isFetching
-                      ? 'Loading staff roles…'
-                      : roleQuery.isError
-                        ? 'Staff roles could not be loaded.'
-                        : (selectedRoleDescription ?? copy.staffRoleHelp)}
-                    {templateBaseRoles !== undefined &&
-                      ` Access level: ${copy.baseRoleLabels[submittedRole]}.`}
-                  </p>
+                  <div
+                    id="invite-department-status"
+                    className="mt-2 text-sm text-text-muted"
+                    role={departmentQuery.isError ? 'alert' : 'status'}
+                  >
+                    {departmentQuery.isFetching
+                      ? 'Loading departments…'
+                      : departmentQuery.isError
+                        ? 'Departments could not be loaded. Retry or ask your administrator to check access.'
+                        : !departmentOptions.length
+                          ? 'No active departments are available. Ask your administrator to review the organization department catalog.'
+                          : department && !selectedDepartment
+                            ? 'That department is no longer available. Choose an active department.'
+                            : 'Choose from this workspace’s active departments.'}
+                    {departmentQuery.isError ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="mt-2"
+                        onClick={() => void departmentQuery.refetch()}
+                      >
+                        Retry departments
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-
-                {vertical === 'PHARMACY' ? (
+                {templateBaseRoles === undefined && (
                   <div>
-                    <label
-                      htmlFor="invite-access-pin"
+                    <div
+                      id="invite-role-label"
                       className="block text-sm font-medium text-foreground mb-1.5"
                     >
-                      Your PIN
-                    </label>
-                    <input
-                      id="invite-access-pin"
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      maxLength={8}
-                      value={pin}
-                      onChange={(event) => setPin(event.target.value)}
-                      aria-describedby="invite-access-pin-help"
-                      className="w-40 rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                    <p id="invite-access-pin-help" className="mt-2 text-sm text-text-muted">
-                      Needed when the role gives a sub-role that carries extra weight. Only the
-                      owner can give one.
-                    </p>
-                  </div>
-                ) : null}
-
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">Bio</label>
-                  <textarea
-                    value={bio}
-                    onChange={(e) => setBio(e.target.value)}
-                    rows={2}
-                    placeholder="Brief bio..."
-                    className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground resize-none focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">Skills</label>
-                  <div className="flex gap-2">
-                    <input
-                      value={skillInput}
-                      onChange={(e) => setSkillInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const v = skillInput.trim();
-                          if (v && !skills.includes(v)) {
-                            setSkills([...skills, v]);
-                            setSkillInput('');
-                          }
-                        }
-                      }}
-                      placeholder="Add skill, press Enter..."
-                      className="flex-1 rounded-xl border border-border bg-card px-4 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-                    />
-                  </div>
-                  {skills.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {skills.map((s) => (
-                        <span
-                          key={s}
-                          className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2.5 py-1 text-xs font-medium text-foreground"
+                      Role
+                    </div>
+                    <div
+                      role="group"
+                      aria-labelledby="invite-role-label"
+                      className="flex rounded-xl border border-border overflow-hidden"
+                    >
+                      {(['EMPLOYEE', 'HR', 'ADMIN'] as const).map((r) => (
+                        <button
+                          key={r}
+                          aria-pressed={role === r}
+                          onClick={() => setRole(r)}
+                          className={cn(
+                            'flex-1 py-2.5 text-xs font-medium transition-colors',
+                            role === r
+                              ? 'bg-foreground text-background'
+                              : 'bg-card text-muted-foreground hover:text-foreground'
+                          )}
                         >
-                          {s}
-                          <button
-                            onClick={() => setSkills(skills.filter((sk) => sk !== s))}
-                            className="text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
+                          {copy.baseRoleLabels[r]}
+                        </button>
                       ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
-              <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border/60 bg-background px-6 py-4">
-                <button
-                  onClick={onClose}
-                  className="rounded-xl px-4 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+              <div>
+                <label
+                  htmlFor="invite-role-template"
+                  className="block text-sm font-medium text-foreground mb-1.5"
                 >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleSubmit}
-                  disabled={
-                    !name.trim() ||
-                    !email.trim() ||
-                    !title.trim() ||
-                    !departmentReady ||
-                    inviteMember.isPending
-                  }
-                  className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
+                  {templateBaseRoles === undefined ? copy.staffRoleLabel : 'Role'}
+                </label>
+                <StudioSelect
+                  id="invite-role-template"
+                  aria-describedby="invite-role-template-help"
+                  value={organizationRoleId}
+                  disabled={roleQuery.isFetching || roleQuery.isError || inviteMember.isPending}
+                  onChange={(event) => setOrganizationRoleId(event.target.value)}
+                  className="w-full rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                 >
-                  {inviteMember.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Sending…
-                    </>
-                  ) : (
-                    'Send Invite'
-                  )}
-                </button>
+                  <option value="">{copy.noRoleOption}</option>
+                  {roleOptions.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </StudioSelect>
+                <p id="invite-role-template-help" className="mt-2 text-sm text-text-muted">
+                  {roleQuery.isFetching
+                    ? 'Loading staff roles…'
+                    : roleQuery.isError
+                      ? 'Staff roles could not be loaded.'
+                      : (selectedRoleDescription ?? copy.staffRoleHelp)}
+                  {templateBaseRoles !== undefined &&
+                    ` Access level: ${copy.baseRoleLabels[submittedRole]}.`}
+                </p>
               </div>
-            </>
-          )}
-        </div>
-      </div>
-    </>
+
+              {vertical === 'PHARMACY' ? (
+                <div>
+                  <label
+                    htmlFor="invite-access-pin"
+                    className="block text-sm font-medium text-foreground mb-1.5"
+                  >
+                    Your PIN
+                  </label>
+                  <input
+                    id="invite-access-pin"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={8}
+                    value={pin}
+                    onChange={(event) => setPin(event.target.value)}
+                    aria-describedby="invite-access-pin-help"
+                    className="w-40 rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                  <p id="invite-access-pin-help" className="mt-2 text-sm text-text-muted">
+                    Needed when the role gives a sub-role that carries extra weight. Only the owner
+                    can give one.
+                  </p>
+                </div>
+              ) : null}
+
+              <div>
+                <label
+                  htmlFor="invite-bio"
+                  className="block text-sm font-medium text-foreground mb-1.5"
+                >
+                  Bio
+                </label>
+                <textarea
+                  id="invite-bio"
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  rows={2}
+                  placeholder="Brief bio..."
+                  className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground resize-none focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="invite-skillInput"
+                  className="block text-sm font-medium text-foreground mb-1.5"
+                >
+                  Skills
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="invite-skillInput"
+                    value={skillInput}
+                    onChange={(e) => setSkillInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const v = skillInput.trim();
+                        if (v && !skills.includes(v)) {
+                          setSkills([...skills, v]);
+                          setSkillInput('');
+                        }
+                      }
+                    }}
+                    placeholder="Add skill, press Enter..."
+                    className="min-w-0 flex-1 rounded-xl border border-border bg-card px-4 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+                {skills.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {skills.map((s) => (
+                      <span
+                        key={s}
+                        className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2.5 py-1 text-xs font-medium text-foreground"
+                      >
+                        {s}
+                        <button
+                          aria-label={`Remove ${s}`}
+                          onClick={() => setSkills(skills.filter((sk) => sk !== s))}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border/60 bg-background px-6 py-4">
+              <DialogClose render={<Button size="touch" variant="outline" />}>Cancel</DialogClose>
+              <button
+                onClick={handleSubmit}
+                disabled={
+                  !name.trim() ||
+                  !email.trim() ||
+                  !title.trim() ||
+                  !departmentReady ||
+                  inviteMember.isPending
+                }
+                className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
+              >
+                {inviteMember.isPending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Sending…
+                  </>
+                ) : (
+                  'Send Invite'
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -30,7 +30,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { format, formatDistanceToNow } from 'date-fns';
+import { monthDayFormat } from '@/lib/team/leave-dates';
+import { formatDistanceToNow } from 'date-fns';
 
 /* ============================================
    Lazy recharts loader — keeps the recharts bundle
@@ -57,18 +58,18 @@ function useRecharts() {
    Hoisted constant lookup objects
    ============================================ */
 const KPI_TONES: Record<string, string> = {
-  emerald: 'bg-emerald-500/10 text-emerald-500',
-  blue: 'bg-blue-500/10 text-blue-500',
-  amber: 'bg-amber-500/10 text-amber-500',
-  violet: 'bg-violet-500/10 text-violet-500',
+  emerald: 'bg-success/10 text-success',
+  blue: 'bg-muted text-foreground',
+  amber: 'bg-warning/10 text-warning',
+  violet: 'bg-muted text-foreground',
   muted: 'bg-muted text-muted-foreground',
 };
 
 const STAT_TONES: Record<string, string> = {
-  emerald: 'text-emerald-500',
-  blue: 'text-blue-500',
-  amber: 'text-amber-500',
-  violet: 'text-violet-500',
+  emerald: 'text-success',
+  blue: 'text-foreground',
+  amber: 'text-warning',
+  violet: 'text-foreground',
   muted: 'text-muted-foreground',
 };
 
@@ -169,9 +170,9 @@ export function TeamStatsContent() {
 
       {/* Alerts banner — only if there's something to show */}
       {alerts.length > 0 && (
-        <Card className="border-amber-500/20 bg-amber-500/[0.02]">
+        <Card className="border-warning/20 bg-warning/[0.02]">
           <CardHeader className="pb-3">
-            <CardTitle className="text-[13px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-500 flex items-center gap-2">
+            <CardTitle className="text-[13px] font-semibold uppercase tracking-wider text-warning flex items-center gap-2">
               <AlertTriangle className="h-3.5 w-3.5" />
               Heads-up · {alerts.length}{' '}
               {alerts.length === 1 ? 'thing needs attention' : 'things need attention'}
@@ -187,7 +188,7 @@ export function TeamStatsContent() {
               <button
                 type="button"
                 onClick={() => setShowAllAlerts((v) => !v)}
-                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-amber-600 transition-colors hover:bg-amber-500/5 dark:text-amber-500"
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-warning transition-colors hover:bg-warning/5"
                 aria-expanded={showAllAlerts}
               >
                 {showAllAlerts ? 'Show less' : `Show ${alerts.length - 8} more`}
@@ -205,8 +206,8 @@ export function TeamStatsContent() {
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
-                <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-success/10">
+                <TrendingUp className="h-3.5 w-3.5 text-success" />
               </div>
               Team velocity · last 30 days
             </CardTitle>
@@ -227,8 +228,8 @@ export function TeamStatsContent() {
             <Card className="lg:col-span-3 border-border/60">
               <CardHeader className="pb-2">
                 <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-                  <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                    <Target className="h-3.5 w-3.5 text-blue-500" />
+                  <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+                    <Target className="h-3.5 w-3.5 text-foreground" />
                   </div>
                   Workload distribution
                 </CardTitle>
@@ -249,7 +250,7 @@ export function TeamStatsContent() {
                 title="Top completer"
                 subtitle="this week"
                 icon={Trophy}
-                iconColor="text-amber-500 bg-amber-500/10"
+                iconColor="text-warning bg-warning/10"
                 members={leaderboards.topCompleter}
                 valueKey="completedThisWeek"
                 valueLabel="done"
@@ -260,7 +261,7 @@ export function TeamStatsContent() {
                 title="Best punctuality"
                 subtitle="meetings on time"
                 icon={Timer}
-                iconColor="text-blue-500 bg-blue-500/10"
+                iconColor="text-foreground bg-muted"
                 members={leaderboards.bestPunctuality}
                 valueKey="onTimePercent"
                 valueLabel="%"
@@ -271,7 +272,7 @@ export function TeamStatsContent() {
                 title="Fastest cycle"
                 subtitle="avg time to Done"
                 icon={Zap}
-                iconColor="text-violet-500 bg-violet-500/10"
+                iconColor="text-foreground bg-muted"
                 members={leaderboards.fastestCycle}
                 valueKey="avgCycleTimeDays"
                 valueLabel="d"
@@ -283,7 +284,7 @@ export function TeamStatsContent() {
                 title="Most collaborative"
                 subtitle={collaboration}
                 icon={MessageSquare}
-                iconColor="text-emerald-500 bg-emerald-500/10"
+                iconColor="text-success bg-success/10"
                 members={leaderboards.mostCollaborative}
                 valueKey="collab"
                 valueLabel=""
@@ -321,17 +322,17 @@ function VelocityChart({ velocity }: { velocity: { date: string; count: number }
         <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.08} />
         <XAxis
           dataKey="date"
-          tickFormatter={(d) => format(new Date(d), 'MMM d')}
+          tickFormatter={(d) => monthDayFormat.format(new Date(d))}
           interval={4}
           stroke="currentColor"
           fontSize={11}
-          strokeOpacity={0.5}
+          tick={{ fill: 'var(--text-muted)' }}
         />
         <YAxis
           allowDecimals={false}
           stroke="currentColor"
           fontSize={11}
-          strokeOpacity={0.5}
+          tick={{ fill: 'var(--text-muted)' }}
           width={24}
         />
         <Tooltip
@@ -346,17 +347,24 @@ function VelocityChart({ velocity }: { velocity: { date: string; count: number }
           labelStyle={{ color: 'var(--popover-foreground)', fontWeight: 600 }}
           itemStyle={{ color: 'var(--popover-foreground)' }}
           labelFormatter={(d) =>
-            typeof d === 'string' || typeof d === 'number' ? format(new Date(d), 'EEE, MMM d') : ''
+            typeof d === 'string' || typeof d === 'number'
+              ? new Date(d).toLocaleDateString('en-US', {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+                  timeZone: 'UTC',
+                })
+              : ''
           }
           formatter={(value) => [String(value), 'completed']}
         />
         <Line
           type="monotone"
           dataKey="count"
-          stroke="#10b981"
+          stroke="var(--success)"
           strokeWidth={2.5}
           dot={{ r: 0 }}
-          activeDot={{ r: 4, fill: '#10b981' }}
+          activeDot={{ r: 4, fill: 'var(--success)' }}
         />
       </LineChart>
     </ResponsiveContainer>
@@ -390,7 +398,7 @@ function WorkloadChart({
           type="number"
           stroke="currentColor"
           fontSize={11}
-          strokeOpacity={0.5}
+          tick={{ fill: 'var(--text-muted)' }}
           allowDecimals={false}
         />
         <YAxis
@@ -398,13 +406,13 @@ function WorkloadChart({
           dataKey="name"
           stroke="currentColor"
           fontSize={11}
-          strokeOpacity={0.7}
+
           width={90}
-          tick={{ fontSize: 11 }}
+          tick={{ fontSize: 11, fill: 'var(--text-muted)' }}
           tickFormatter={(name: string) => name.split(' ')[0]}
         />
         <Tooltip
-          cursor={{ fill: 'rgba(188,136,80,0.1)' }}
+          cursor={{ fill: 'var(--muted)' }}
           contentStyle={{
             background: 'var(--popover)',
             border: '1px solid var(--border)',
@@ -420,7 +428,13 @@ function WorkloadChart({
           {sorted.map((m) => (
             <Cell
               key={m.userId}
-              fill={m.openTasks === 0 ? '#64748b' : m.openTasks > 10 ? '#f59e0b' : '#3b82f6'}
+              fill={
+                m.openTasks === 0
+                  ? 'var(--text-muted)'
+                  : m.openTasks > 10
+                    ? 'var(--warning)'
+                    : 'var(--chart-1)'
+              }
             />
           ))}
         </Bar>
@@ -460,14 +474,14 @@ function KpiCard({
               <div className="mt-1 flex items-center gap-1 text-xs">
                 {delta > 0 ? (
                   <>
-                    <TrendingUp className="h-3 w-3 text-emerald-500" />
-                    <span className="font-medium text-emerald-500">+{delta}%</span>
+                    <TrendingUp className="h-3 w-3 text-success" />
+                    <span className="font-medium text-success">+{delta}%</span>
                     <span className="text-muted-foreground">vs last week</span>
                   </>
                 ) : delta < 0 ? (
                   <>
-                    <TrendingDown className="h-3 w-3 text-amber-500" />
-                    <span className="font-medium text-amber-500">{delta}%</span>
+                    <TrendingDown className="h-3 w-3 text-warning" />
+                    <span className="font-medium text-warning">{delta}%</span>
                     <span className="text-muted-foreground">vs last week</span>
                   </>
                 ) : (
@@ -512,9 +526,9 @@ function AlertRow({
 }) {
   const toneClass =
     alert.severity === 'high'
-      ? 'bg-red-500'
+      ? 'bg-destructive'
       : alert.severity === 'medium'
-        ? 'bg-amber-500'
+        ? 'bg-warning'
         : 'bg-muted-foreground/40';
   const Icon =
     alert.severity === 'high' ? AlertCircle : alert.severity === 'medium' ? AlertTriangle : Info;
@@ -522,16 +536,16 @@ function AlertRow({
   return (
     <Link
       href={`/team/${alert.userId}`}
-      className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-amber-500/5"
+      className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-warning/5"
     >
       <div className={cn('h-1.5 w-1.5 shrink-0 rounded-full', toneClass)} />
       <Icon
         className={cn(
           'h-3.5 w-3.5 shrink-0',
           alert.severity === 'high'
-            ? 'text-red-500'
+            ? 'text-destructive'
             : alert.severity === 'medium'
-              ? 'text-amber-500'
+              ? 'text-warning'
               : 'text-muted-foreground'
         )}
       />
@@ -607,9 +621,7 @@ function LeaderboardCard({
                   <div
                     className={cn(
                       'flex h-5 w-5 items-center justify-center rounded text-[10px] font-bold shrink-0',
-                      i === 0
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                        : 'bg-secondary text-muted-foreground'
+                      i === 0 ? 'bg-warning/15 text-warning' : 'bg-secondary text-muted-foreground'
                     )}
                   >
                     {i === 0 ? <Crown className="h-3 w-3" /> : i + 1}
@@ -631,7 +643,7 @@ function LeaderboardCard({
           </div>
         )}
         {lowerIsBetter && members.length > 0 && (
-          <p className="mt-2 text-[9px] text-muted-foreground/60 uppercase tracking-wider">
+          <p className="mt-2 text-[11px] text-text-muted uppercase tracking-wider">
             lower is better
           </p>
         )}
@@ -674,21 +686,21 @@ function MemberStatsCard({
   // Health indicator: green if active, amber if idle, red if no tasks
   const health =
     stats.openTasks === 0
-      ? { label: 'idle', bg: 'bg-red-500/10', dot: 'bg-red-500', text: 'text-red-500' }
+      ? { label: 'idle', bg: 'bg-destructive/10', dot: 'bg-destructive', text: 'text-destructive' }
       : stats.completedThisWeek === 0
-        ? { label: 'stalled', bg: 'bg-amber-500/10', dot: 'bg-amber-500', text: 'text-amber-500' }
+        ? { label: 'stalled', bg: 'bg-warning/10', dot: 'bg-warning', text: 'text-warning' }
         : stats.completedThisWeek >= 5
           ? {
               label: 'on fire',
-              bg: 'bg-orange-500/10',
-              dot: 'bg-orange-500',
-              text: 'text-orange-500',
+              bg: 'bg-warning/10',
+              dot: 'bg-warning',
+              text: 'text-warning',
             }
           : {
               label: 'active',
-              bg: 'bg-emerald-500/10',
-              dot: 'bg-emerald-500',
-              text: 'text-emerald-500',
+              bg: 'bg-success/10',
+              dot: 'bg-success',
+              text: 'text-success',
             };
 
   return (
@@ -763,14 +775,14 @@ function MemberStatsCard({
                     key={i}
                     className={cn(
                       'flex-1 rounded-sm transition-all',
-                      count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
+                      count === 0 ? 'bg-secondary' : 'bg-success/60'
                     )}
                     style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
                     title={`${count} task${count === 1 ? '' : 's'} done`}
                   />
                 ))}
               </div>
-              <p className="mt-1 text-[9px] text-muted-foreground/60 uppercase tracking-wider">
+              <p className="mt-1 text-[11px] text-text-muted uppercase tracking-wider">
                 7-day activity
               </p>
             </>
@@ -788,7 +800,7 @@ function MemberStatsCard({
                     {stats.meetingsAttended}/{stats.meetingsInvited}
                   </span>
                   {stats.onTimePercent !== null && (
-                    <span className="text-emerald-500">· {stats.onTimePercent}% on time</span>
+                    <span className="text-success">· {stats.onTimePercent}% on time</span>
                   )}
                 </div>
               )}
@@ -803,7 +815,7 @@ function MemberStatsCard({
             </div>
           )}
           {stats.lastActiveAt && (
-            <p className="mt-1 text-[10px] text-muted-foreground/70">
+            <p className="mt-1 text-[10px] text-text-muted">
               Last active {formatDistanceToNow(new Date(stats.lastActiveAt), { addSuffix: true })}
             </p>
           )}
@@ -826,17 +838,15 @@ function Stat({
 }) {
   return (
     <div className="rounded-lg bg-background/50 border border-border/40 px-2.5 py-2">
-      <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
-        {label}
-      </p>
+      <p className="text-[10px] font-medium uppercase tracking-wider text-text-muted">{label}</p>
       <p className={cn('mt-0.5 font-display text-xl font-bold tabular-nums', STAT_TONES[tone])}>
         {value}
       </p>
       {delta !== undefined && (
         <p
           className={cn(
-            'text-[9px] font-medium tabular-nums',
-            delta > 0 ? 'text-emerald-500' : 'text-amber-500'
+            'text-[11px] font-medium tabular-nums',
+            delta > 0 ? 'text-success' : 'text-warning'
           )}
         >
           {/* Reserve the line height even at 0 so cards stay aligned. */}

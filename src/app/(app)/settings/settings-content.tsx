@@ -53,6 +53,7 @@ import { trpc } from '@/lib/trpc';
 import { ApprovalAuthenticatorSection } from './approval-authenticator-section';
 import { PrintRoutingSection } from '@/components/restaurant/print-routing-section';
 export { PrintRoutingSection };
+import { workspaceToday } from '@/lib/timezone';
 import { useEntitlements } from '@/components/entitlements-provider';
 import {
   isModuleGranted,
@@ -81,6 +82,7 @@ import type {
 
 function formatDay(d: Date | string) {
   return new Date(d).toLocaleDateString(undefined, {
+    timeZone: 'UTC',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -2512,7 +2514,7 @@ function ResignDialog({
     },
   });
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = workspaceToday(useEntitlements().timeZone);
   const trimmed = reason.trim();
   const reasonValid = trimmed.length >= 10;
   const dateValid = !!lastDay && lastDay >= today;
@@ -2546,12 +2548,16 @@ function ResignDialog({
 
         <div className="space-y-4">
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">
+            <label
+              htmlFor="resign-reason"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
               Reason <span className="text-destructive">*</span>
             </label>
             <Textarea
               autoFocus
               rows={4}
+              id="resign-reason"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Let HR know why you're leaving (at least 10 characters)."
@@ -2565,12 +2571,16 @@ function ResignDialog({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">
+            <label
+              htmlFor="resign-lastDay"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
               Proposed last working day <span className="text-destructive">*</span>
             </label>
             <Input
               type="date"
               min={today}
+              id="resign-lastDay"
               value={lastDay}
               onChange={(e) => setLastDay(e.target.value)}
               disabled={submit.isPending}

@@ -8,8 +8,6 @@ import { useSession } from 'next-auth/react';
 import {
   CheckCircle2,
   XCircle,
-  Plus,
-  X,
   Loader2,
   UserCog,
   CalendarOff,
@@ -23,6 +21,8 @@ import {
   Save,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { RequestLeaveDialog } from '@/components/team/request-leave-dialog';
+import { StatusPill } from '@/components/ui/status-pill';
 import { PageHeader } from '@/components/ui/page-header';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -40,6 +40,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { inferRouterOutputs } from '@trpc/server';
+import {
+  monthDayFormat,
+  calendarDateFormat,
+  formatDateRange,
+  leaveDayMs,
+} from '@/lib/team/leave-dates';
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { workspaceToday } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import type { AppRouter } from '@/server/routers/_app';
@@ -48,32 +56,26 @@ import { format, formatDistanceToNow } from 'date-fns';
 type LeaveRequest = inferRouterOutputs<AppRouter>['team']['getLeaveRequests'][number];
 type ResignationRow = inferRouterOutputs<AppRouter>['resignations']['listAll'][number];
 
-const statusConfig: Record<string, { bg: string; label: string }> = {
-  PENDING: { bg: 'bg-amber-500/10 text-amber-500', label: 'Pending' },
-  APPROVED: { bg: 'bg-emerald-500/10 text-emerald-500', label: 'Approved' },
-  REJECTED: { bg: 'bg-red-500/10 text-red-500', label: 'Rejected' },
-};
-
 const typeConfig: Record<string, { bg: string; label: string }> = {
-  VACATION: { bg: 'bg-blue-500/10 text-blue-500', label: 'Vacation' },
-  SICK: { bg: 'bg-red-500/10 text-red-500', label: 'Sick' },
-  REMOTE: { bg: 'bg-violet-500/10 text-violet-500', label: 'Remote' },
+  VACATION: { bg: 'bg-muted text-foreground', label: 'Vacation' },
+  SICK: { bg: 'bg-destructive/10 text-destructive', label: 'Sick' },
+  REMOTE: { bg: 'bg-muted text-foreground', label: 'Remote' },
 };
 
 // IMP-HR-01: solid fill colors for balance progress bars + calendar legend dots.
 const typeBarColor: Record<string, string> = {
   VACATION: 'bg-blue-500',
-  SICK: 'bg-red-500',
+  SICK: 'bg-destructive',
   REMOTE: 'bg-violet-500',
 };
 
 const departmentColors: Record<string, string> = {
-  LEADERSHIP: 'bg-primary/10 text-primary',
-  ENGINEERING: 'bg-blue-500/10 text-blue-500',
-  PRODUCT: 'bg-violet-500/10 text-violet-500',
-  QUALITY: 'bg-amber-500/10 text-amber-500',
-  MARKETING: 'bg-emerald-500/10 text-emerald-500',
-  DESIGN: 'bg-pink-500/10 text-pink-500',
+  LEADERSHIP: 'bg-muted text-foreground',
+  ENGINEERING: 'bg-muted text-foreground',
+  PRODUCT: 'bg-muted text-foreground',
+  QUALITY: 'bg-warning/10 text-warning',
+  MARKETING: 'bg-success/10 text-success',
+  DESIGN: 'bg-muted text-foreground',
 };
 
 export function HRContent() {
@@ -185,8 +187,8 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-500/10">
-                <CalendarOff className="h-3.5 w-3.5 text-amber-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/10">
+                <CalendarOff className="h-3.5 w-3.5 text-warning" />
               </div>
               Out today
             </CardTitle>
@@ -218,7 +220,7 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
                           {lr.user.name}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          Back {format(new Date(lr.endDate), 'MMM d')}
+                          Through {monthDayFormat.format(new Date(lr.endDate))}
                         </p>
                       </div>
                       <span
@@ -241,8 +243,8 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-orange-500/10">
-                <CalendarClock className="h-3.5 w-3.5 text-orange-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/10">
+                <CalendarClock className="h-3.5 w-3.5 text-warning" />
               </div>
               Pending approvals
             </CardTitle>
@@ -270,8 +272,7 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
                           {lr.user.name}
                         </p>
                         <p className="text-xs text-muted-foreground truncate">
-                          {format(new Date(lr.startDate), 'MMM d')} –{' '}
-                          {format(new Date(lr.endDate), 'MMM d')}
+                          {formatDateRange(lr)}
                         </p>
                       </div>
                       <span
@@ -299,8 +300,8 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                <UserPlus className="h-3.5 w-3.5 text-blue-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+                <UserPlus className="h-3.5 w-3.5 text-foreground" />
               </div>
               Recent hires
             </CardTitle>
@@ -355,8 +356,8 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-pink-500/10">
-                <PartyPopper className="h-3.5 w-3.5 text-pink-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+                <PartyPopper className="h-3.5 w-3.5 text-foreground" />
               </div>
               Upcoming anniversaries
             </CardTitle>
@@ -416,20 +417,15 @@ function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) 
     isFetching,
     refetch,
   } = trpc.team.getLeaveRequests.useQuery(undefined, { enabled: canList });
-  const [showCreate, setShowCreate] = useState(false);
+
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
 
   const updateStatus = trpc.team.updateLeaveStatus.useMutation({
     onSuccess: () => {
       utils.team.getLeaveRequests.invalidate();
       utils.team.getHrOverview.invalidate();
-    },
-  });
-  const createLeave = trpc.team.createLeaveRequest.useMutation({
-    onSuccess: () => {
-      utils.team.getLeaveRequests.invalidate();
-      utils.team.getHrOverview.invalidate();
-      setShowCreate(false);
+      void utils.team.getTeamLeaveCalendar.invalidate();
+      void utils.team.getLeaveBalances.invalidate();
     },
   });
   // IMP-HR-03: withdraw your own pending request.
@@ -439,14 +435,10 @@ function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) 
     onSuccess: () => {
       utils.team.getLeaveRequests.invalidate();
       utils.team.getHrOverview.invalidate();
+      void utils.team.getTeamLeaveCalendar.invalidate();
+      void utils.team.getLeaveBalances.invalidate();
     },
   });
-
-  const leaveTypeSelectId = useId();
-  const [leaveType, setLeaveType] = useState<'VACATION' | 'SICK' | 'REMOTE'>('VACATION');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [reason, setReason] = useState('');
 
   const filtered = useMemo(
     () => leaveRequests?.filter((lr) => filter === 'ALL' || lr.status === filter) ?? [],
@@ -485,108 +477,15 @@ function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) 
                 ? `${pendingCount} pending request${pendingCount !== 1 ? 's' : ''}.`
                 : 'All requests processed.'}
         </p>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
-        >
-          <Plus className="h-4 w-4" /> Request Leave
-        </button>
+        <RequestLeaveDialog
+          onComplete={() => {
+            void utils.team.getLeaveRequests.invalidate();
+            void utils.team.getHrOverview.invalidate();
+            void utils.team.getTeamLeaveCalendar.invalidate();
+            if (currentUserId) void utils.team.getById.invalidate({ id: currentUserId });
+          }}
+        />
       </div>
-
-      {showCreate && (
-        <Card className="border-primary/20">
-          <CardContent className="p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-foreground">New Leave Request</h3>
-              <button
-                onClick={() => setShowCreate(false)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label
-                  htmlFor={leaveTypeSelectId}
-                  className="block text-xs font-medium text-foreground mb-1"
-                >
-                  Type
-                </label>
-                <StudioSelect
-                  id={leaveTypeSelectId}
-                  value={leaveType}
-                  onChange={(e) => setLeaveType(e.target.value as typeof leaveType)}
-                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-                >
-                  <option value="VACATION">Vacation</option>
-                  <option value="SICK">Sick Leave</option>
-                  <option value="REMOTE">Remote Work</option>
-                </StudioSelect>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Start Date</label>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">End Date</label>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-foreground mb-1">
-                Reason (optional)
-              </label>
-              <input
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Brief reason..."
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setShowCreate(false)}
-                className="rounded-xl px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  if (startDate && endDate)
-                    createLeave.mutate({
-                      type: leaveType,
-                      startDate: new Date(startDate),
-                      endDate: new Date(endDate),
-                      reason: reason || undefined,
-                    });
-                }}
-                disabled={!startDate || !endDate || createLeave.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
-              >
-                {createLeave.isPending ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Submitting...
-                  </>
-                ) : (
-                  'Submit Request'
-                )}
-              </button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       <div className="flex flex-wrap items-center gap-1.5">
         {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((f) => (
@@ -684,16 +583,15 @@ const LeaveRow = memo(function LeaveRow({
   onUpdateStatus: (id: string, status: 'APPROVED' | 'REJECTED') => void;
   onCancel: (id: string) => void;
 }) {
-  const sc = statusConfig[lr.status] || statusConfig.PENDING;
   const tc = typeConfig[lr.type] || typeConfig.VACATION;
   const initials = lr.user.name
     .split(' ')
     .map((n) => n[0])
     .join('');
-  const dateRange = `${format(new Date(lr.startDate), 'MMM d')} – ${format(new Date(lr.endDate), 'MMM d, yyyy')}`;
+  const dateRange = formatDateRange(lr);
 
   return (
-    <div className="flex flex-wrap items-center gap-3 px-6 py-4 sm:gap-4">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 px-4 py-4 sm:px-6 lg:flex lg:gap-4">
       <Link href={`/team/${lr.user.id}`} className="shrink-0">
         <Avatar className="h-10 w-10">
           <AvatarImage src={lr.user.avatar ?? undefined} />
@@ -702,7 +600,7 @@ const LeaveRow = memo(function LeaveRow({
           </AvatarFallback>
         </Avatar>
       </Link>
-      <div className="flex-1 min-w-0">
+      <div className="min-w-0 flex-1 wrap-anywhere">
         <Link
           href={`/team/${lr.user.id}`}
           className="text-sm font-semibold text-foreground hover:text-primary transition-colors"
@@ -714,45 +612,50 @@ const LeaveRow = memo(function LeaveRow({
           {lr.reason ? ` · ${lr.reason}` : ''}
         </p>
       </div>
-      <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0', tc.bg)}>
-        {tc.label}
-      </span>
-      <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0', sc.bg)}>
-        {sc.label}
-      </span>
-      {lr.status === 'PENDING' && (
-        <div className="flex items-center gap-1 shrink-0">
-          {/* HR-01: a reviewer can't decide their OWN request — only others'. */}
-          {isAdmin && lr.user.id !== currentUserId && (
-            <>
+      <div className="col-span-2 flex flex-wrap items-center gap-2">
+        <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0', tc.bg)}>
+          {tc.label}
+        </span>
+        <StatusPill
+          status={lr.status}
+          label={lr.status.charAt(0) + lr.status.slice(1).toLowerCase()}
+        />
+        {lr.status === 'PENDING' && (
+          <div className="flex items-center gap-1 shrink-0">
+            {/* HR-01: a reviewer can't decide their OWN request — only others'. */}
+            {isAdmin && lr.user.id !== currentUserId && (
+              <>
+                <button
+                  onClick={() => onUpdateStatus(lr.id, 'APPROVED')}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-success hover:bg-success/10 transition-colors"
+                  aria-label="Approve"
+                  title="Approve"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => onUpdateStatus(lr.id, 'REJECTED')}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10 transition-colors"
+                  aria-label="Reject"
+                  title="Reject"
+                >
+                  <XCircle className="h-4 w-4" />
+                </button>
+              </>
+            )}
+            {/* IMP-HR-03: withdraw your OWN pending request. */}
+            {lr.user.id === currentUserId && (
               <button
-                onClick={() => onUpdateStatus(lr.id, 'APPROVED')}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-emerald-500 hover:bg-emerald-500/10 transition-colors"
-                title="Approve"
+                onClick={() => onCancel(lr.id)}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+                title="Withdraw my request"
               >
-                <CheckCircle2 className="h-4 w-4" />
+                Withdraw
               </button>
-              <button
-                onClick={() => onUpdateStatus(lr.id, 'REJECTED')}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 hover:bg-red-500/10 transition-colors"
-                title="Reject"
-              >
-                <XCircle className="h-4 w-4" />
-              </button>
-            </>
-          )}
-          {/* IMP-HR-03: withdraw your OWN pending request. */}
-          {lr.user.id === currentUserId && (
-            <button
-              onClick={() => onCancel(lr.id)}
-              className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:bg-red-500/10 hover:text-red-500 transition-colors"
-              title="Withdraw my request"
-            >
-              Withdraw
-            </button>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 });
@@ -765,7 +668,7 @@ function BalancesTab() {
   const { data: session } = useSession();
   const utils = trpc.useUtils();
   const { data: roster } = trpc.team.getRoster.useQuery();
-  const currentYear = new Date().getFullYear();
+  const currentYear = new Date(workspaceToday(useWorkspaceTimeZone())).getUTCFullYear();
   const memberSelectId = useId();
   const yearSelectId = useId();
   const [selectedUserId, setSelectedUserId] = useState('');
@@ -781,6 +684,8 @@ function BalancesTab() {
     onSuccess: () => {
       utils.team.getLeaveBalances.invalidate();
       utils.team.getHrOverview.invalidate();
+      void utils.team.getTeamLeaveCalendar.invalidate();
+      void utils.team.getLeaveBalances.invalidate();
     },
   });
 
@@ -897,14 +802,14 @@ function BalanceCard({
         <div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
             <div
-              className={cn('h-full rounded-full transition-all', over ? 'bg-red-500' : bar)}
+              className={cn('h-full rounded-full transition-all', over ? 'bg-destructive' : bar)}
               style={{ width: `${pct}%` }}
             />
           </div>
           <p
             className={cn(
               'mt-2 text-sm font-semibold tabular-nums',
-              over ? 'text-red-500' : 'text-foreground'
+              over ? 'text-destructive' : 'text-foreground'
             )}
           >
             {remaining} day{Math.abs(remaining) === 1 ? '' : 's'} {over ? 'over' : 'remaining'}
@@ -913,13 +818,17 @@ function BalanceCard({
 
         <div className="flex items-end gap-2 pt-1">
           <div className="flex-1">
-            <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+            <label
+              htmlFor={`entitlement-${type}`}
+              className="block text-[11px] font-medium text-muted-foreground mb-1"
+            >
               Entitled days
             </label>
             <Input
               type="number"
               min={0}
               max={366}
+              id={`entitlement-${type}`}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
@@ -949,14 +858,17 @@ function BalanceCard({
    when, built from getTeamLeaveCalendar (no calendar library).
    ============================================================ */
 function CalendarTab() {
+  const today = workspaceToday(useWorkspaceTimeZone());
   const [cursor, setCursor] = useState(() => {
-    const n = new Date();
-    return new Date(n.getFullYear(), n.getMonth(), 1);
+    const n = new Date(today);
+    return new Date(n.getUTCFullYear(), n.getUTCMonth(), 1);
   });
   const [includePending, setIncludePending] = useState(false);
 
-  const monthStart = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
-  const monthEnd = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999);
+  const monthStart = new Date(Date.UTC(cursor.getFullYear(), cursor.getMonth(), 1));
+  const monthEnd = new Date(
+    Date.UTC(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999)
+  );
 
   const { data, isLoading } = trpc.team.getTeamLeaveCalendar.useQuery({
     startDate: monthStart,
@@ -964,20 +876,20 @@ function CalendarTab() {
     includePending,
   });
 
-  const daysInMonth = monthEnd.getDate();
-  const leadingBlanks = monthStart.getDay(); // 0 = Sunday
+  const daysInMonth = monthEnd.getUTCDate();
+  const leadingBlanks = monthStart.getUTCDay(); // 0 = Sunday
   const cells: (number | null)[] = [
     ...Array.from({ length: leadingBlanks }, () => null),
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
 
-  const dayMs = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const todayMs = dayMs(new Date());
+  const todayMs = Date.parse(today);
 
   const offForDay = (day: number) => {
-    const cellMs = new Date(cursor.getFullYear(), cursor.getMonth(), day).getTime();
+    const cellMs = Date.UTC(cursor.getFullYear(), cursor.getMonth(), day);
     return (data ?? []).filter(
-      (lr) => cellMs >= dayMs(new Date(lr.startDate)) && cellMs <= dayMs(new Date(lr.endDate))
+      (lr) =>
+        cellMs >= leaveDayMs(new Date(lr.startDate)) && cellMs <= leaveDayMs(new Date(lr.endDate))
     );
   };
 
@@ -985,7 +897,7 @@ function CalendarTab() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <button
             onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))}
@@ -1038,7 +950,7 @@ function CalendarTab() {
                     return <div key={`b-${i}`} className="min-h-[5.5rem] rounded-lg" />;
                   const off = offForDay(day);
                   const isToday =
-                    new Date(cursor.getFullYear(), cursor.getMonth(), day).getTime() === todayMs;
+                    Date.UTC(cursor.getFullYear(), cursor.getMonth(), day) === todayMs;
                   return (
                     <div
                       key={day}
@@ -1066,7 +978,7 @@ function CalendarTab() {
                               className={cn(
                                 'flex items-center gap-1 truncate rounded px-1 py-0.5 text-[10px] font-medium transition-opacity hover:opacity-80',
                                 tc.bg,
-                                lr.status === 'PENDING' && 'opacity-60'
+                                lr.status === 'PENDING' && 'border border-dashed border-text-muted'
                               )}
                             >
                               <span className="truncate">{lr.user.name.split(' ')[0]}</span>
@@ -1117,11 +1029,11 @@ function StatTile({
   tone: 'emerald' | 'blue' | 'amber' | 'orange' | 'violet';
 }) {
   const tones: Record<string, { bg: string; text: string }> = {
-    emerald: { bg: 'bg-emerald-500/10', text: 'text-emerald-500' },
-    blue: { bg: 'bg-blue-500/10', text: 'text-blue-500' },
-    amber: { bg: 'bg-amber-500/10', text: 'text-amber-500' },
-    orange: { bg: 'bg-orange-500/10', text: 'text-orange-500' },
-    violet: { bg: 'bg-violet-500/10', text: 'text-violet-500' },
+    emerald: { bg: 'bg-success/10', text: 'text-success' },
+    blue: { bg: 'bg-muted', text: 'text-foreground' },
+    amber: { bg: 'bg-warning/10', text: 'text-warning' },
+    orange: { bg: 'bg-warning/10', text: 'text-warning' },
+    violet: { bg: 'bg-muted', text: 'text-foreground' },
   };
   const t = tones[tone];
 
@@ -1269,13 +1181,13 @@ function ResignationReviewRow({
           <p className="text-xs text-muted-foreground mt-0.5 truncate">{row.user.title}</p>
         )}
         <p className="text-xs text-muted-foreground mt-1">
-          Proposed last day {format(new Date(row.proposedLastDay), 'MMM d, yyyy')} · submitted{' '}
+          Proposed last day {calendarDateFormat.format(new Date(row.proposedLastDay))} · submitted{' '}
           {formatDistanceToNow(new Date(row.createdAt), { addSuffix: true })}
         </p>
-        <p className="text-sm text-foreground mt-2 whitespace-pre-wrap leading-relaxed">
+        <p className="mt-2 wrap-anywhere whitespace-pre-wrap text-sm leading-relaxed text-foreground">
           &ldquo;{row.reason}&rdquo;
         </p>
-        <div className="flex items-center gap-2 mt-3">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => onReview(row, 'APPROVED')}>
             <CheckCircle2 className="h-3.5 w-3.5" /> Approve
           </Button>
@@ -1310,7 +1222,7 @@ function ReviewResignationDialog({
   });
 
   const isApprove = target?.decision === 'APPROVED';
-  const today = new Date().toISOString().slice(0, 10);
+  const today = workspaceToday(useWorkspaceTimeZone());
   const dateValid = !isApprove || (!!lastDay && lastDay >= today);
   const canSubmit = dateValid && !review.isPending;
 
@@ -1330,7 +1242,7 @@ function ReviewResignationDialog({
           <DialogTitle
             className={cn(
               'flex items-center gap-1.5',
-              isApprove ? 'text-emerald-600 dark:text-emerald-500' : 'text-destructive'
+              isApprove ? 'text-success' : 'text-destructive'
             )}
           >
             {isApprove ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
@@ -1346,12 +1258,16 @@ function ReviewResignationDialog({
         <div className="space-y-4">
           {isApprove && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">
+              <label
+                htmlFor="resignation-lastDay"
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
                 Last working day <span className="text-destructive">*</span>
               </label>
               <Input
                 type="date"
                 min={today}
+                id="resignation-lastDay"
                 value={lastDay}
                 onChange={(e) => setLastDay(e.target.value)}
                 disabled={review.isPending}
@@ -1365,11 +1281,15 @@ function ReviewResignationDialog({
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">
+            <label
+              htmlFor="resignation-note"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
               Review note (optional)
             </label>
             <Textarea
               rows={3}
+              id="resignation-note"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={
