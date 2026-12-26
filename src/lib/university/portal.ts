@@ -27,7 +27,8 @@ import { resolveLearnerEmail } from './account-recovery';
 export class PortalError extends Error {
   constructor(
     public status: number,
-    message: string
+    message: string,
+    public readonly details?: { field?: string; currentFilename?: string }
   ) {
     super(message);
   }
@@ -237,14 +238,22 @@ export async function saveProfile(ctx: UniversityContext, person: PortalPerson, 
     data.kind === 'PASSPORT' ? data.number.toUpperCase() : data.number.replaceAll('-', '');
   const pattern = data.kind === 'PASSPORT' ? /^[A-Z0-9]{5,20}$/ : /^\d{13}$/;
   if (data.number && !pattern.test(normalized))
-    throw new PortalError(400, 'Check the identification number.');
+    throw new PortalError(
+      400,
+      data.kind === 'PASSPORT'
+        ? 'Enter a passport number with 5 to 20 letters or digits.'
+        : 'Enter the 13 digits of your identification number.',
+      { field: 'number' }
+    );
   const encrypted = normalized ? encryptSecret(normalized) : null;
   // Matriculation and reviewer decisions take this same lock. Check the live
   // decision in the next statement, even if this session read an older revision.
   const [current] = await ctx.db.$queryRaw<{ identity_kind: string | null }[]>`
     SELECT identity_kind FROM university_people WHERE organization_id=${ctx.organizationId} AND id=${person.id} FOR UPDATE`;
   if (!current || (!encrypted && current.identity_kind !== data.kind))
-    throw new PortalError(400, 'Enter the identification number for this document.');
+    throw new PortalError(400, 'Enter the identification number for this document.', {
+      field: 'number',
+    });
   const changed = await ctx.db.$executeRaw`UPDATE university_people p
     SET identity_revision=identity_revision+CASE WHEN full_name IS DISTINCT FROM ${data.name}
       OR nationality IS DISTINCT FROM ${data.nationality} OR identity_kind IS DISTINCT FROM ${data.kind}

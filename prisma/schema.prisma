@@ -19164,6 +19164,8 @@ model UniversityApplication {
   meritScore           Decimal?                    @map("merit_score") @db.Decimal(6, 3)
   qualification        String?
   equivalenceReference String?                     @map("equivalence_reference")
+  submittedQualification String? @map("submitted_qualification")
+  submittedEquivalenceReference String? @map("submitted_equivalence_reference")
   decisionReason       String?                     @map("decision_reason")
   submittedAt          DateTime                    @default(now()) @map("submitted_at") @db.Timestamptz(6)
   retentionClosedAt    DateTime?                   @map("retention_closed_at") @db.Timestamptz(6)

@@ -132,6 +132,31 @@ function sign(action: UniversityAction, kind: Kind): UniversityAction {
     },
   };
 }
+// A queue item disappears when it is signed. Allow the original, still-authorized
+// signer to recover the identical CSV without issuing another release.
+const downloadPayroll: UniversityAction = {
+  key: 'download-payroll',
+  label: 'Download signed payroll',
+  institutionWide: true,
+  strictRoles: true,
+  roles: signerRoles['payroll-export'],
+  fields: [required('month', 'Payroll month (YYYY-MM)')],
+  async run(ctx, input) {
+    await authority(ctx, 'payroll-export');
+    const payroll = await grossPayroll(ctx, input);
+    const [release] = await ctx.db.$queryRaw<{ ok: boolean }[]>`
+      SELECT true AS ok FROM university_releases
+      WHERE organization_id=${ctx.organizationId} AND kind='payroll-export'
+        AND signed_by=${ctx.userId} AND signed_at IS NOT NULL
+        AND fingerprint=${fingerprint({ month: input.month }, payroll)}
+      LIMIT 1`;
+    if (!release)
+      throw new Error(
+        'No matching payroll signed by you. Check the month and whether the appointments have changed.'
+      );
+    return payroll;
+  },
+};
 export function withReleases(office: UniversityOffice): UniversityOffice {
   const actions = office.actions.flatMap((action): UniversityAction[] => {
     if (!kinds.includes(action.key as Kind)) return [action];
@@ -149,7 +174,9 @@ export function withReleases(office: UniversityOffice): UniversityOffice {
           },
         },
       ];
-    return [prepare(action, kind), sign(action, kind)];
+    const release = [prepare(action, kind), sign(action, kind)];
+    if (kind === 'payroll-export') release.push(downloadPayroll);
+    return release;
   });
   return {
     ...office,

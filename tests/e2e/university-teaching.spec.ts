@@ -75,6 +75,12 @@ test('assigned instructor reviews their registers and saves attendance', async (
   await expect(field).toBeVisible({ timeout: 90000 });
   const save = page.getByRole('button', { name: 'Save attendance' });
   await expect(save).toBeDisabled();
+  // Create a same-document history entry so Back would replace the roster.
+  const next = page.getByRole('link', { name: 'Next', exact: true });
+  await next.click();
+  await page.getByRole('link', { name: 'Previous', exact: true }).click();
+  await expect(field).toBeVisible();
+  const rosterUrl = page.url();
   await field.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('listbox')).toBeVisible();
@@ -84,6 +90,17 @@ test('assigned instructor reviews their registers and saves attendance', async (
   await field.click();
   await page.getByRole('option', { name: value, exact: true }).click();
   await expect(save).toBeEnabled();
+  for (const leave of [() => next.click(), () => page.evaluate(() => history.back())]) {
+    const cancelled = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message();
+      await dialog.dismiss();
+      expect(message).toContain('Discard unsaved register edits?');
+    });
+    await Promise.all([cancelled, leave()]);
+    await expect(page).toHaveURL(rosterUrl);
+    await expect(field).toContainText(value);
+    await expect(save).toBeEnabled();
+  }
   await save.click();
   await expect(page.getByText('Register saved.')).toBeVisible({ timeout: 90000 });
   await page.reload();

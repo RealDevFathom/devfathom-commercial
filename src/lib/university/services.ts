@@ -8,9 +8,9 @@ import {
   reserveLibraryItem,
   renewLibraryLoan,
 } from './campus-fulfillment';
-import { paisaLabel, plainLabel } from './presentation';
+import { paisaLabel, plainLabel, purchasePaymentStatus } from './presentation';
 import { emitUniversityEvent } from './events';
-import { issueStudentCharge, parsePkr } from './finance';
+import { issueStudentCharge, parsePkr, serviceChargeReference } from './finance';
 import {
   officeRoleAllowed,
   type UniversityContext,
@@ -140,7 +140,7 @@ export async function allocate(ctx: UniversityContext, input: Input) {
   const [row] = await ctx.db.$queryRaw<IdRow[]>`INSERT INTO university_service_allocations
     (organization_id,person_id,resource_id,starts_on,ends_on)
     VALUES(${ctx.organizationId},${personId},${resourceId},${startsOn}::date,${endsOn}::date) RETURNING id`;
-  const reference = resource.fee ? 'SERVICE-' + row.id : null;
+  const reference = resource.fee ? serviceChargeReference('SERVICE', row.id) : null;
   if (reference) {
     await issueStudentCharge(ctx, {
       personId,
@@ -661,10 +661,18 @@ async function servicesRegister(ctx: UniversityContext): Promise<Row[]> {
         await ctx.db.$queryRaw<
           Row[]
         >`SELECT 'Procurement' AS kind,id,reference||' — '||description AS description,
-      CASE WHEN settlement_reference IS NOT NULL THEN 'SETTLED' WHEN supplier_invoice IS NOT NULL THEN 'INVOICED' ELSE status END AS status,
+      status AS goods_status,
       grant_id AS related,supplier,receipt_reference,supplier_invoice,settlement_reference,amount_paisa::text AS amount_paisa FROM university_procurement_requests
       WHERE organization_id=${ctx.organizationId} ORDER BY created_at DESC,id LIMIT 100`
-      ).map(({ amount_paisa, ...row }) => ({ ...row, detail: paisaLabel(amount_paisa) }))
+      ).map(({ amount_paisa, ...row }) => ({
+        ...row,
+        payment_status: purchasePaymentStatus(
+          row.goods_status,
+          row.supplier_invoice,
+          row.settlement_reference
+        ),
+        detail: paisaLabel(amount_paisa),
+      }))
     );
   }
   return records;

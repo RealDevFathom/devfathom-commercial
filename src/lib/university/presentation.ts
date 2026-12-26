@@ -36,12 +36,23 @@ export function paisaLabel(paisa: unknown): string {
 }
 /** Column or result label; money keys lose their storage unit ("fee_paisa" -> "Fee"). */
 export function columnLabel(key: string) {
+  if (key === 'transaction_id') return 'Transaction reference';
   if (!moneyKey(key)) return plainLabel(key);
   const base = moneyBase(key);
   return base ? plainLabel(base) : 'Amount';
 }
 /** Cell or result value; money keys are shown in PKR whatever unit they are stored in. */
 export function fieldValue(key: string, value: unknown): string {
+  // Legacy printed challans use the original service reference. Permit
+  // only that precise business format in its own reference or ledger field.
+  if (
+    typeof value === 'string' &&
+    ['reference', 'record', 'charge_reference', 'chargeReference'].includes(key) &&
+    /^(?:charge\/)?(?:SERVICE|DINING)-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(value)
+  )
+    return value;
+  if (['provider', 'transaction_id', 'transaction'].includes(key) && typeof value === 'string')
+    return value;
   const divisor = moneyKey(key);
   if (!divisor || !numericValue(value)) return displayValue(value);
   return moneyLabel(Number(value) / divisor, 'PKR');
@@ -58,8 +69,15 @@ export function fieldLabel(label: string) {
 export function optionLabel(value: string) {
   return /^[A-Z][A-Z\d_]*$/.test(value) ? plainLabel(value) : value;
 }
+export function purchasePaymentStatus(goods: unknown, invoice: unknown, settlement: unknown) {
+  if (settlement) return 'SETTLED';
+  if (invoice) return 'INVOICED';
+  return goods === 'RECEIVED' ? 'AWAITING_INVOICE' : 'NOT_DUE';
+}
 const opaque = /\b(?:[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|c[a-z\d]{24,31})\b/i;
 export function visibleColumn(key: string) {
+  if (key === 'transaction_id') return true;
+  if (key === 'previewToken') return false;
   return !/(?:^id$|Id$|Ids$|_ids?$|_by$|_key$|^related$|^target$|^payload$|^manifest$|^ciphertext$)/.test(
     key
   );

@@ -56,3 +56,15 @@ describe('learner portal registration retries', () => {
     }
   );
 });
+
+it('retains the active filename when a superseded upload is refused', async () => {
+  const details = { field: 'file', currentFilename: 'active.pdf' };
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ error: 'A newer document is already on file.', ...details }, { status: 409 })
+    );
+  vi.stubGlobal('fetch', fetch);
+  await expect(postPortalAction('upload-start', {})).rejects.toMatchObject(details);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

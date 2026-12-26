@@ -2,6 +2,7 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { UniversityContext } from './office-types';
 import { searchPrivateCases } from './community';
+import { receiptKey } from './register';
 
 export type RecordOption = { value: string; label: string };
 export async function findRecordOptions(
@@ -12,6 +13,18 @@ export async function findRecordOptions(
   const needle = query.trim().slice(0, 120);
   if (needle.length < 2) return [];
   if (source === 'privateCase') return searchPrivateCases(ctx, needle);
+  if (source === 'receipt') {
+    const receipts = await ctx.db.$queryRaw<
+      { provider: string; transaction_id: string; label: string }[]
+    >`SELECT provider,transaction_id,concat_ws(' · ',provider,transaction_id,value_date) AS label
+      FROM university_bank_receipts WHERE organization_id=${ctx.organizationId}
+      AND strpos(lower(concat_ws(' · ',provider,transaction_id,value_date)),lower(${needle}))>0
+      ORDER BY provider,transaction_id LIMIT 30`;
+    return receipts.map(({ provider, transaction_id, label }) => ({
+      value: receiptKey(provider, transaction_id),
+      label,
+    }));
+  }
   const instructor = ctx.roleKey === 'university-instructor';
   const sources: Record<string, Prisma.Sql> = {
     borrowedBook: Prisma.sql`SELECT t.organization_id,t.barcode AS value,concat_ws(' · ',t.title,t.barcode) AS label FROM university_library_loans t WHERE t.returned_at IS NULL`,
@@ -66,9 +79,11 @@ export async function findRecordOptions(
       FROM university_retention_candidates t
       JOIN university_retention_reviews r ON (r.organization_id,r.id)=(t.organization_id,t.review_id)
       JOIN university_retention_policies p ON (p.organization_id,p.id)=(t.organization_id,r.policy_id)`,
-    academicHold: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',sp.roll_number,t.scope,t.placed_at) AS label
+    academicHold: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',p.full_name,sp.roll_number,t.scope,t.placed_at) AS label
       FROM university_academic_holds t
-      JOIN university_student_programs sp ON (sp.organization_id,sp.id)=(t.organization_id,t.student_program_id)`,
+      JOIN university_student_programs sp ON (sp.organization_id,sp.id)=(t.organization_id,t.student_program_id)
+      JOIN university_people p ON (p.organization_id,p.id)=(sp.organization_id,sp.person_id)
+      WHERE t.released_at IS NULL`,
     leave: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',sp.roll_number,t.leave_reference,t.starts_on) AS label
       FROM university_study_interruptions t
       JOIN university_student_programs sp ON (sp.organization_id,sp.id)=(t.organization_id,t.student_program_id)`,
@@ -127,7 +142,9 @@ export async function findRecordOptions(
       FROM university_service_allocations t
       JOIN university_people p ON (p.organization_id,p.id)=(t.organization_id,t.person_id)
       JOIN university_service_resources r ON (r.organization_id,r.id)=(t.organization_id,t.resource_id)`,
-    membership: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',p.full_name,r.name,t.starts_on) AS label
+    membership: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',p.full_name,
+      (SELECT string_agg(sp.roll_number, ', ' ORDER BY sp.roll_number) FROM university_student_programs sp
+        WHERE (sp.organization_id,sp.person_id)=(t.organization_id,t.person_id)),r.name,t.starts_on) AS label
       FROM university_dining_memberships t
       JOIN university_people p ON (p.organization_id,p.id)=(t.organization_id,t.person_id)
       JOIN university_dining_plans r ON (r.organization_id,r.id)=(t.organization_id,t.plan_id)`,
@@ -162,8 +179,6 @@ export async function findRecordOptions(
       FROM university_challans t`,
     refund: Prisma.sql`SELECT t.organization_id, t.id AS value, concat_ws(' · ',t.reference,t.request_date,t.status) AS label
       FROM university_fee_refunds t`,
-    receipt: Prisma.sql`SELECT t.organization_id, t.transaction_id AS value, concat_ws(' · ',t.provider,t.transaction_id,t.value_date) AS label
-      FROM university_bank_receipts t`,
   };
   const records = sources[source];
   if (!records) return [];

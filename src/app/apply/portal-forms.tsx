@@ -1,7 +1,17 @@
 'use client';
-import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { portalNotice } from '@/lib/university/portal-labels';
-import { postPortalAction } from '@/lib/university/portal-client';
+import { PortalActionError, postPortalAction } from '@/lib/university/portal-client';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,6 +25,22 @@ function useHydrated() {
     () => false
   );
 }
+const FieldError = createContext<{ name: string; description: string } | null>(null);
+
+function useFieldFeedback(name: string) {
+  const ref = useRef<HTMLInputElement>(null);
+  const error = useContext(FieldError);
+  const invalid = error?.name === name;
+  useEffect(() => {
+    if (invalid) ref.current?.focus();
+  }, [invalid, error]);
+  return {
+    ref,
+    'aria-invalid': invalid || undefined,
+    'aria-describedby': invalid ? error.description : undefined,
+  };
+}
+
 export function Field({
   name,
   label,
@@ -31,11 +57,13 @@ export function Field({
   max?: number;
 }) {
   const [initialValue] = useState(initial);
+  const feedback = useFieldFeedback(name);
   return (
     <label className="grid gap-1 text-sm">
       {label}
       <Input
         className="min-h-11"
+        {...feedback}
         name={name}
         type={type}
         defaultValue={initialValue}
@@ -81,6 +109,8 @@ export function PortalForm({
   confirm?: string;
 }) {
   const hydrated = useHydrated();
+  const description = useId();
+  const [error, setError] = useState<{ name: string; description: string } | null>(null);
   const router = useRouter(),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
@@ -93,6 +123,7 @@ export function PortalForm({
       input = Object.fromEntries(new FormData(e.currentTarget));
     setBusy(true);
     setMessage('');
+    setError(null);
     try {
       const r = await postPortalAction(selected, input);
       if (selected === 'profile') {
@@ -106,6 +137,10 @@ export function PortalForm({
       );
       router.refresh();
     } catch (error) {
+      setError({
+        name: error instanceof PortalActionError ? (error.field ?? '') : '',
+        description,
+      });
       setMessage(
         portalNotice(error instanceof Error ? error.message : 'Unable to save.', language)
       );
@@ -114,9 +149,20 @@ export function PortalForm({
     }
   }
   return (
-    <form method="post" action="/apply/portal/form" onSubmit={submit} className="grid gap-3">
+    <form
+      method="post"
+      action="/apply/portal/form"
+      onSubmit={submit}
+      onInput={(event) => {
+        if (error && event.target instanceof HTMLInputElement && event.target.name === error.name) {
+          setError(null);
+          setMessage('');
+        }
+      }}
+      className="grid gap-3"
+    >
       <fieldset className="contents" disabled={!hydrated}>
-        {children}
+        <FieldError.Provider value={error}>{children}</FieldError.Provider>
         <div className="flex flex-wrap gap-2">
           <Button
             size="touch"
@@ -139,7 +185,11 @@ export function PortalForm({
             </Button>
           )}
         </div>
-        <p role="status" aria-live="polite" className="text-sm">
+        <p
+          id={description}
+          role={error ? 'alert' : 'status'}
+          className={error ? 'text-sm text-destructive' : 'text-sm'}
+        >
           {message}
         </p>
       </fieldset>
@@ -150,9 +200,14 @@ export function SignIn({ language }: { language: Language }) {
   const hydrated = useHydrated();
   const router = useRouter(),
     ur = language === 'ur';
+  const description = useId();
+  const code = useRef<HTMLInputElement>(null);
   const [challenge, setChallenge] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  useEffect(() => {
+    if (error) code.current?.focus();
+  }, [error]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
@@ -192,6 +247,10 @@ export function SignIn({ language }: { language: Language }) {
               <Input
                 className="min-h-11"
                 name="code"
+                ref={code}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? description : undefined}
+                onInput={() => setError('')}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 pattern="[0-9]{8}"
@@ -225,6 +284,7 @@ export function SignIn({ language }: { language: Language }) {
           </Button>
           {challenge && (
             <Button
+              size="touch"
               type="button"
               variant="outline"
               onClick={() => {
@@ -236,7 +296,7 @@ export function SignIn({ language }: { language: Language }) {
             </Button>
           )}
         </div>
-        <p role="status" aria-live="polite">
+        <p id={description} role="alert" className="text-destructive">
           {error}
         </p>
       </fieldset>
@@ -255,9 +315,17 @@ export function UploadDocument({ language }: { language: Language }) {
   const ur = language === 'ur',
     router = useRouter(),
     [busy, setBusy] = useState(false),
-    [message, setMessage] = useState('');
+    [message, setMessage] = useState(''),
+    [currentFile, setCurrentFile] = useState('');
+  const description = useId();
+  const fileInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (currentFile) fileInput.current?.focus();
+  }, [currentFile]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    setCurrentFile('');
+    setMessage('');
     const form = e.currentTarget,
       data = new FormData(form),
       file = data.get('file');
@@ -294,6 +362,11 @@ export function UploadDocument({ language }: { language: Language }) {
       setMessage(ur ? 'فائل محفوظ ہو گئی۔' : 'Document received.');
       router.refresh();
     } catch (error) {
+      if (error instanceof PortalActionError && error.currentFilename) {
+        setCurrentFile(error.currentFilename);
+        router.refresh();
+        return;
+      }
       setMessage(
         portalNotice(error instanceof Error ? error.message : 'Upload interrupted.', language) +
           ' ' +
@@ -325,15 +398,34 @@ export function UploadDocument({ language }: { language: Language }) {
             className="min-h-11"
             accept=".pdf,.jpg,.jpeg,.png"
             name="file"
+            ref={fileInput}
+            aria-invalid={currentFile ? true : undefined}
+            aria-describedby={currentFile ? description : undefined}
+            onChange={() => {
+              setCurrentFile('');
+              setMessage('');
+            }}
             required
           />
         </label>
         <Button size="touch" type="submit" disabled={busy || !hydrated}>
           {ur ? 'دستاویز اپ لوڈ کریں' : 'Upload document'}
         </Button>
-        <p role="status" aria-live="polite">
-          {message}
-        </p>
+        {currentFile ? (
+          <p role="alert" id={description} className="text-destructive">
+            {ur
+              ? 'یہ پرانی فائل محفوظ نہیں ہوئی۔ موجودہ فائل '
+              : 'This older file was not accepted. The current file is '}
+            <bdi className="wrap-anywhere">{currentFile}</bdi>
+            {ur
+              ? ' ہے۔ اسے تبدیل کرنے کے لیے نئی فائل اپ لوڈ کریں۔'
+              : '. Upload a new file to replace it.'}
+          </p>
+        ) : (
+          <p role="status" aria-live="polite">
+            {message}
+          </p>
+        )}
       </fieldset>
     </form>
   );

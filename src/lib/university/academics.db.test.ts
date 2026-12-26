@@ -6,6 +6,7 @@ import { Pool, type PoolClient } from 'pg';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { UniversityContext, UniversityOffice } from './office-types';
+import { lookupUniversityRecords } from './lookup';
 import {
   admissionsOffice,
   academicsOffice,
@@ -14,6 +15,7 @@ import {
   appealAdmissionDecision,
   registerStudent,
   withdrawStudent,
+  previewProgramWithdrawal,
   appealGrade,
   readStudentAcademics,
 } from './academics';
@@ -111,6 +113,7 @@ suite('academic lifecycle on PostgreSQL', () => {
         '20270111002200_university_teaching',
         '20270111002500_university_moderation',
         '20270111002600_university_registration_plan',
+        '20270112000300_university_application_evidence',
       ]) {
         await client.query(
           await readFile('prisma/migrations/' + migration + '/migration.sql', 'utf8')
@@ -118,7 +121,7 @@ suite('academic lifecycle on PostgreSQL', () => {
       }
       await client.query("SELECT set_config('app.current_organization_id','university',false)");
       await client.query(
-        "INSERT INTO university_people(organization_id,id,full_name,email) VALUES('university','a','A','a@example.test'),('university','b','B','b@example.test'),('university','c','C','c@example.test')"
+        "INSERT INTO university_people(organization_id,id,full_name,email) VALUES('university','a','A','a@example.test'),('university','b','B','b@example.test'),('university','c','Sample student 12','c@example.test')"
       );
       await client.query('GRANT USAGE ON SCHEMA ' + schema + ' TO ' + runtime.role);
       await client.query(
@@ -261,20 +264,52 @@ suite('academic lifecycle on PostgreSQL', () => {
             ctx,
             person,
             intake.id,
-            undefined,
-            undefined,
+            'Submitted HSSC',
+            person === 'a' ? 'Original IBCC' : undefined,
             person === 'c' ? category.id : undefined
           )
         )
       )
     );
+    const submissions = await transaction((ctx) =>
+      lookupUniversityRecords(ctx, 'admissions', '', 'SUBMITTED')
+    );
+    const recent = await transaction((ctx) => admissionsOffice.read(ctx));
+    expect(submissions).toHaveLength(3);
+    for (const row of submissions) {
+      expect(row).toEqual(recent.find((item) => item.id === row.id));
+      expect(row).toMatchObject({
+        submitted_qualification: 'Submitted HSSC',
+        submitted_equivalence_reference: row.person_id === 'a' ? 'Original IBCC' : null,
+        reviewed_qualification: null,
+        reviewed_equivalence_reference: null,
+      });
+    }
     for (const [index, app] of applications.entries())
       await action(admissionsOffice, 'assess', {
         applicationId: app.id,
         score: String(70 + index),
         entryScore: '80',
         qualification: 'HSSC',
+        equivalenceReference: index === 0 ? 'Reviewed IBCC' : '',
       });
+    await action(admissionsOffice, 'assess', {
+      applicationId: applications[0].id,
+      score: '70',
+      entryScore: '80',
+      qualification: 'Revised review',
+    });
+    const assessed = await transaction((ctx) =>
+      lookupUniversityRecords(ctx, 'admissions', 'a@', 'ASSESSED')
+    );
+    expect(assessed).toHaveLength(1);
+    expect(assessed[0]).toMatchObject({
+      submitted_qualification: 'Submitted HSSC',
+      submitted_equivalence_reference: 'Original IBCC',
+      reviewed_qualification: 'Revised review',
+      reviewed_equivalence_reference: 'Reviewed IBCC',
+    });
+    expect(await transaction((ctx) => admissionsOffice.read(ctx))).toContainEqual(assessed[0]);
     await expect(action(admissionsOffice, 'offer', { intakeId: intake.id })).rejects.toThrow(
       'merit list'
     );
@@ -461,11 +496,58 @@ suite('academic lifecycle on PostgreSQL', () => {
         })
       )
     );
+    const studentC = await transaction((ctx) => readStudentAcademics(ctx.db, org, 'c'));
+    const studentProgramId = studentC.programs[0].id;
+    const review = (ctx: UniversityContext) => previewProgramWithdrawal(ctx, studentProgramId);
+    const before = await transaction(review);
+    expect(before.sections).toEqual([]);
+    await expect(transaction(review, 'university-instructor', 'teacher')).rejects.toThrow(
+      'appropriate university office'
+    );
     const conflicting = await Promise.allSettled(
       concurrent.map((target) => transaction((ctx) => registerStudent(ctx, 'c', target.id)))
     );
     expect(conflicting.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(conflicting.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    const search = (ctx: UniversityContext) =>
+      lookupUniversityRecords(ctx, 'academics', 'STUDENT   12', 'ENROLLED');
+    const enrollmentMatches = await transaction(search);
+    expect(enrollmentMatches).toHaveLength(1);
+    expect(enrollmentMatches[0].full_name).toBe('Sample student 12');
+    expect(
+      await transaction((ctx) => lookupUniversityRecords(ctx, 'academics', 'Sample 12'))
+    ).toEqual(enrollmentMatches);
+    expect(await transaction(search, 'university-instructor', 'unassigned')).toEqual([]);
+    expect(await transaction((ctx) => search({ ...ctx, organizationId: 'different' }))).toEqual([]);
+    const preview = await transaction(review);
+    expect(preview.learner).toContain('Sample student 12');
+    expect(preview.program).toContain('Computing');
+    expect(preview.sections).toEqual([expect.stringMatching(/C101 · Extra[01] · Enrolled/)]);
+    const withdrawal = {
+      studentProgramId,
+      reason: 'Confirmed by student',
+      withdrawalToken: preview.token,
+    };
+    await expect(action(academicsOffice, 'withdraw-program', withdrawal)).rejects.toThrow(
+      'confirm'
+    );
+    await expect(
+      action(academicsOffice, 'withdraw-program', {
+        ...withdrawal,
+        confirmed: 'yes',
+        withdrawalToken: before.token,
+      })
+    ).rejects.toThrow('details changed');
+    expect(await transaction(review)).toEqual(preview);
+    expect(
+      await action(academicsOffice, 'withdraw-program', { ...withdrawal, confirmed: 'yes' })
+    ).toMatchObject({ status: 'WITHDRAWN' });
+    expect(await transaction(search)).toEqual([]);
+    expect(
+      await transaction((ctx) =>
+        lookupUniversityRecords(ctx, 'academics', 'student 12', 'WITHDRAWN')
+      )
+    ).toHaveLength(1);
     const foreign = await transaction((ctx) => readStudentAcademics(ctx.db, 'different', waiting));
     expect(foreign.enrollments).toEqual([]);
   }, 16000);

@@ -31,7 +31,12 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 const pg = universityTestDatabase();
 const grants = {
-  enabledModules: ['university-core', 'university-academics', 'university-services'],
+  enabledModules: [
+    'university-core',
+    'university-academics',
+    'university-services',
+    'university-finance',
+  ],
   vertical: 'UNIVERSITY',
 } as EntitlementView;
 beforeAll(async () => {
@@ -124,6 +129,8 @@ describe('university staff boundaries', () => {
     ['finance', 'academics', 'submit-grade', 'access'],
     ['campus', 'services', 'payroll-export', 'access'],
     ['admin', 'retention', 'purge', 'Confirm'],
+    ['admin', 'finance', 'statement', 'Preview this statement'],
+    ['admin', 'academics', 'withdraw-program', 'Confirm'],
   ])(
     'refuses %s posting %s/%s before running or recording success',
     async (user, office, key, message) => {

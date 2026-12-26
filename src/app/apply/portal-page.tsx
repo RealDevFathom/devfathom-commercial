@@ -741,7 +741,11 @@ export async function UniversityPortal({
             ? t('University admissions', 'یونیورسٹی داخلے')
             : t('Student portal', 'طلبہ پورٹل')
         }
-        description={home.person?.full_name || home.person?.email}
+        description={
+          home.person && (
+            <bdi className="wrap-anywhere">{home.person.full_name || home.person.email}</bdi>
+          )
+        }
       />
       {!home.person && (
         <SectionCard title={t('Sign in with email', 'ای میل سے داخل ہوں')}>
