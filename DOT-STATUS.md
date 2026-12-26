@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 05:05 PKT — Two new drafts, no rollout
+
+- [PR #3000](https://github.com/RealDevFathom/devfathom-commercial/pull/3000) `546d57f62e5413449fb7edede96adbd9585d9821`: 23 guided workflows across five verticals, using synthetic captures. PR reports 454 focused tests and 16 Playwright cases. Draft review and integration remain pending.
+- [PR #3001](https://github.com/RealDevFathom/devfathom-commercial/pull/3001) `8dffa72ab2c90d19c114ea32873e2cb5ed33baa6`: cash checkout, prescription review, pickup and delivery for #2429. PR reports 241 focused checks, 29 restricted PostgreSQL order/refill tests, 458 fresh database migrations, and synthetic Chromium acceptance. Full TypeScript validation and independent review are not confirmed. Wider permission inventory reports two failures shared with the base around existing Warehouse procedures. No live send, publication, or deployment. Main integration turn `01a2af94-529e-727c-98a6-e750f2354071` remains active; do not start overlapping implementation or review without reconciling its claims.
+- Snapshot: 36 issues and 32 PRs open, 63 PRs merged into develop and 9 issues closed since Dec 19. No new merge or closure.
+
 ## 25 December 2026 · 22:48 PKT — Both storefront findings resolved on merged code
 
 [Independent follow-up](codex://threads/6b2e7854-b3f8-83ee-afa8-e74b7c3ff050?hostId=durable), turn `01a2ae4e-f4ea-7291-85c5-c2d09a9f9e4e`, passed both findings at `5207d2b8f464c92d5f3672448b0e21bcd8ae0782`. Public visibility, prices and stock share a repeatable-read snapshot in `src/lib/pharmacy/store/catalog/read.ts:138–142`. Owner deactivation sends only the saved key and revision, retains unsaved edits, and changes only publication and revision under the existing owner and audit rules in `src/lib/pharmacy/store/catalog/settings.ts:173–245`. Source and regression tests reviewed; concurrency browser evidence remains Main’s reported run, not a fresh rerun. No production state or legal clearance established. Keep #2429 open for ordering, prescription intake, checkout, payment/COD and fulfilment. Public named-product listings, indexing, domain mapping, deployment and live messaging remain held pending their separate gates. No new code push or closure.
