@@ -1,5 +1,13 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 08:05 PKT — Agency merge; University and Hotel candidates
+
+- [PR #3006](https://github.com/RealDevFathom/devfathom-commercial/pull/3006) merged into develop at `4d658311f99403edc3f86868ae96d51aed4f3b7d`. PR reports passing full TypeScript, production build, 14 Chromium acceptance/invoice cases and 368 layouts. Its migration is now on develop; Main must reconcile the matching timestamp still on University LMS #3002 before combining.
+- [PR #3007](https://github.com/RealDevFathom/devfathom-commercial/pull/3007) advanced to `29c850dd363be9dc080e8510de429624a9df891a`. PR reports final-head browser journeys, 133 University tests and 873 related checks, build and TypeScript passing. Live providers, physical devices and representative sustained load remain outside that proof. Still open.
+- [PR #3008](https://github.com/RealDevFathom/devfathom-commercial/pull/3008), `428756d43e87977ffa1057169ddb5cfa426aefc7`, is the implementation follow-up for Hotel QA #3004. PR reports 1,322 tests, 528 Chromium checks and the three blockers retested locally. Still open; independent approval and live acceptance are not inferred. No duplicate Hotel task launched.
+
+Snapshot: 36 issues and 37 PRs open, 65 PRs merged into develop and nine issues closed since Dec 19. 0 tracked turns running or queued.
+
 ## 26 December 2026 · 07:55 PKT — Agency and University QA fixes; fallback update
 
 - [PR #3006](https://github.com/RealDevFathom/devfathom-commercial/pull/3006) `6f86fb4d28a7cbfcc2b8197e333bdfda357acdfd`: Agency billing, dates, permissions and UX. Targeted component/router/PostgreSQL checks reported passing; production build, full TypeScript and browser verification are not yet confirmed. Its migration `20270112000200_agency_task_completion_utc` shares prefix `20270112000200` with still-open University LMS #3002; Main must reconcile ordering before combining the PRs.
