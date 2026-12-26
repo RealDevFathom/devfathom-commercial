@@ -12,6 +12,7 @@ import {
 const apiError = (
   statusCode: number | undefined,
   extra: {
+    url?: string;
     body?: string;
     headers?: Record<string, string>;
     data?: unknown;
@@ -21,7 +22,7 @@ const apiError = (
 ) =>
   new APICallError({
     message: extra.message ?? `HTTP ${statusCode ?? 'none'}`,
-    url: 'https://provider.invalid/v1',
+    url: extra.url ?? 'https://provider.invalid/v1',
     requestBodyValues: {},
     statusCode,
     responseHeaders: extra.headers,
@@ -216,6 +217,38 @@ describe('failover classification, row by row', () => {
       'abort',
     ];
     expect(Object.keys(FAILURE_POLICY).sort()).toEqual([...kinds].sort());
+  });
+});
+
+describe('Anthropic first-event errors wrapped by the SDK as HTTP 500', () => {
+  const url = 'https://api.anthropic.com/v1/messages';
+  const credit = 'Your credit balance is too low to access the Anthropic API.';
+  const event = { type: 'billing_error', message: 'Payment required' };
+  const billing = JSON.stringify(event);
+
+  it.each([
+    billing,
+    JSON.stringify({ type: 'invalid_request_error', message: credit + ' Go to Plans & Billing.' }),
+  ])('skips retries for a billing event %s', (body) => {
+    const error = apiError(500, { url, body, isRetryable: false, headers: { 'retry-after': '1' } });
+    const failure = classifyProviderError(error);
+    expect(failure.kind).toBe('billing');
+    expect(retryDelayMs(failure, () => 0)).toBeNull();
+    expect(kind(error, true)).toBe('abort');
+  });
+
+  it.each([
+    ['an actual server failure', { body: billing, isRetryable: true }],
+    ['another provider', { url: 'https://api.openai.com/v1/responses', body: billing }],
+    ['unstructured text', { body: credit }],
+    ['an unrelated error', { body: JSON.stringify({ type: 'api_error', message: credit }) }],
+    [
+      'a validation error',
+      { body: JSON.stringify({ type: 'invalid_request_error', message: 'Missing billing field' }) },
+    ],
+    ['a nested HTTP response', { body: JSON.stringify({ type: 'error', error: event }) }],
+  ])('preserves 500 retry behavior for %s', (_label, extra) => {
+    expect(kind(apiError(500, { url, isRetryable: false, ...extra }))).toBe('retryable');
   });
 });
 

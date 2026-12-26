@@ -3,7 +3,7 @@ import type { AITier } from './tiers';
 
 type Env = Record<string, string | undefined>;
 
-/** The weekly owner summary: written by the deep model, on Anthropic only, never failed over. */
+/** Weekly summaries use the deep tier on Anthropic with OpenAI as backup. */
 export const WEEKLY_OWNER_SUMMARY_FEATURE = 'weekly-owner-summary';
 
 /**
@@ -48,8 +48,7 @@ export function needsDeepStrategyOptIn(feature: string, tier: AITier): boolean {
  * - `cheap` uses the small model only with AF_HAIKU_LOOKUPS=true; otherwise standard.
  * - `deep` uses the deep model for the weekly owner summary (always) or when the
  *   organization opted in to deep strategy; otherwise standard.
- * - The weekly owner summary runs on Anthropic only and never fails over. The
- *   SuperAdmin Disabled switch still stops it (the router checks that first).
+ * - Weekly summaries try Anthropic then OpenAI, subject to platform routing settings.
  */
 export function resolveWorkload(input: {
   feature: string;
@@ -62,8 +61,8 @@ export function resolveWorkload(input: {
     return {
       requestedTier: input.tier,
       tier: 'deep',
-      providers: ['anthropic'],
-      failover: false,
+      providers: ['anthropic', 'openai'],
+      failover: true,
       escalateToStandard: false,
     };
   }

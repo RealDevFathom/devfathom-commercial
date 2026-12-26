@@ -81,6 +81,7 @@ const MARKETPLACE_TEXT =
 
 type ErrorLike = {
   name?: unknown;
+  url?: unknown;
   message?: unknown;
   code?: unknown;
   cause?: unknown;
@@ -98,6 +99,29 @@ function asObject(value: unknown): ErrorLike | null {
 
 function isApiCallError(error: ErrorLike): boolean {
   return APICallError.isInstance(error) || error.name === 'AI_APICallError';
+}
+
+// The Anthropic SDK turns an error in the first Messages stream event into a
+// synthetic 500 with just the inner error object. Genuine 5xx responses retry.
+function isAnthropicStreamBilling(error: ErrorLike): boolean {
+  if (
+    error.isRetryable !== false ||
+    typeof error.url !== 'string' ||
+    !error.url.endsWith('/messages') ||
+    typeof error.responseBody !== 'string'
+  )
+    return false;
+  try {
+    const event = JSON.parse(error.responseBody) as { type?: unknown; message?: unknown } | null;
+    return (
+      typeof event?.message === 'string' &&
+      (event.type === 'billing_error' ||
+        (event.type === 'invalid_request_error' &&
+          event.message.startsWith('Your credit balance is too low to access the Anthropic API.')))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function header(headers: unknown, name: string): string | undefined {
@@ -205,6 +229,7 @@ export function classifyProviderError(
   if (status === 403) return failure(MARKETPLACE_TEXT.test(body) ? 'billing' : 'permission');
   if (status === 404) return failure(MARKETPLACE_TEXT.test(body) ? 'billing' : 'permission');
   if (status === 429) return failure(BILLING_TEXT.test(body) ? 'billing' : 'rate-limit');
+  if (status === 500 && apiCall && isAnthropicStreamBilling(candidate)) return failure('billing');
   if (status === 408 || status >= 500) return failure('retryable');
   if (status === 400 && BILLING_TEXT.test(body)) return failure('billing');
   return failure('surface');
