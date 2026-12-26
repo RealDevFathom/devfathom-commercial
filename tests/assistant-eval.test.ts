@@ -94,7 +94,7 @@ it('routes follow-ups using the last two user turns and resolves language from t
       userId: 'fixture-employee',
       role: 'EMPLOYEE',
       vertical: 'AGENCY',
-      enabledModules: ['clients'],
+      enabledModules: ['clients', 'projects'],
       locale: 'en',
       timeZone: 'UTC',
     },
