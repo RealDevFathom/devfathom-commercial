@@ -1,5 +1,19 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 08:35 PKT — Five QA and provider PRs merged
+
+GitHub confirms all five merges into `develop`:
+
+- [PR #3010](https://github.com/RealDevFathom/devfathom-commercial/pull/3010) `07bd5927ac73ec9eafeb91f0480c8286889b7d0e` merged as `b36ec7e9e55d8e5fb7e64f6e061438c7d132878c`: Fix Restaurant order safety, customer workflows, accessibility and demo regressions.
+- [PR #3009](https://github.com/RealDevFathom/devfathom-commercial/pull/3009) `7699a9421ed60dd9d8030b9b3391473348111084` merged as `1e4079ea2a79003620f54d3cb1d220500e830ea5`: Fix Pharmacy reporting, pharmacist review, payment notices and checkout reconciliation.
+- [PR #3007](https://github.com/RealDevFathom/devfathom-commercial/pull/3007) `29c850dd363be9dc080e8510de429624a9df891a` merged as `4ef6baed8ec3981396b6f28ff93ace8075551193`: Fix all 20 University pilot findings across finance, admissions, teaching and mobile UX.
+- [PR #3005](https://github.com/RealDevFathom/devfathom-commercial/pull/3005) `be930f44ad53d988c8765415e858cd3262239093` merged as `4eed2c50a23a1814ea6bbf17e71889ed9de636de`: Use GPT-6.2 Sol for Claude billing failures and weekly summary fallback.
+- [PR #3008](https://github.com/RealDevFathom/devfathom-commercial/pull/3008) `b68ae60cdc4cc8e97432a09ae4bc4e7e76d26559` merged as `79298a3c35836ce2706e43fd7418fa78966ee102`: Fix Hotel booking, inventory, event, messaging and print issues from QA #3004.
+
+Existing PR test reports are not evidence of a fresh combined gate, physical-device checks, formal approvals or live rollout. #3000, #3002, #3003 and #3004 remain open. #3002 still needs to reconcile its migration timestamp with merged Agency #3006. No deployment or live sends made by this run. Main retains integration ownership.
+
+Snapshot: 36 issues and 34 PRs open; 70 PRs merged into develop and nine issues closed since Dec 19. No new issue closures; no tracked turns running or queued.
+
 ## 26 December 2026 · 08:25 PKT — Restaurant QA fixes opened
 
 [PR #3010](https://github.com/RealDevFathom/devfathom-commercial/pull/3010) `07bd5927ac73ec9eafeb91f0480c8286889b7d0e` is open against develop. PR addresses 25 Restaurant findings and reports passing evidence for all 112 Playwright scenarios across initial runs and targeted reruns, 448 layouts, and passing full TypeScript and production build. Five-seat provisioning, repeated browser-driven resets and physical printers are unverified. The PR also changes shared overflow behavior used by the Pharmacy Counter; Main must reconcile that with existing Counter ownership before integration. No parallel Restaurant implementation or merge was started.
