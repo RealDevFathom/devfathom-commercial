@@ -1,5 +1,12 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 07:35 PKT — Hotel QA evidence and provider-default candidate
+
+- [PR #3004](https://github.com/RealDevFathom/devfathom-commercial/pull/3004) `cfef95eba40714ed589c1c594deb70b2e65226cb` is evidence only. It documents three open Hotel rollout blockers: stale refresh can overwrite newer space prices and meal entitlements; a confirmed function can block a hall but be absent from the diary; Central reservations drops the selected departure date. No product fixes or rollout clearance. PR reports 1,168 Hotel and 78 support-session tests passed. Hotel remains outside Dot implementation scope.
+- [PR #3005](https://github.com/RealDevFathom/devfathom-commercial/pull/3005) `9d4283ea1dcec1b57543e331ae464d6712023a52` changes the product’s shared OpenAI fallback to GPT-6.2 Sol; this is not a change to the Astra-only Codex worker rule. PR reports 1,910 passing checks and one existing expected failure addressed separately in #3003. Provider calls were simulated; account access and rollout remain unverified. Both PRs are open against develop. Main remains the integration coordinator.
+
+Snapshot: 36 issues and 35 PRs open; 64 PRs merged into develop and nine issues closed since Dec 19. No new merges or closures, and no tracked turns running or queued.
+
 ## 26 December 2026 · 07:25 PKT — Cross-vertical AI audit candidate pushed
 
 [PR #3003](https://github.com/RealDevFathom/devfathom-commercial/pull/3003) `3105f66af6f8ac438bb674187a73d5af877faaf1` is open against `develop`. The PR addresses or retests all 33 audit findings, including protections already on base. PR reports 7,593 passing checks and 25 pre-existing expected failures, a separate 262/262 updated audit replay, passing full TypeScript and a production build. Test runs overlap. No paid model calls or customer deliveries; credentialed staging verification remains outstanding. Review and claims remain to be reconciled with Main; no duplicate implementation or merge. Main turn `01a2b01b-cf39-7671-95e0-0dafe24133d0` separately reported a private Punjab Pharmacy demo using fictional data, with visual browser verification still outstanding. This demo is not a product deployment or a live pharmacy checkout.
