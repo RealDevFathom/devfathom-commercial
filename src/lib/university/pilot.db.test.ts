@@ -328,6 +328,109 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
             const enrollment = await asLearner((ctx) =>
               academic.registerStudent(ctx, person, section.id)
             );
+            // Native course activity and an external roster/grade connector share a section.
+            const [session] = await db.$queryRaw<
+              { zone: string }[]
+            >`SELECT current_setting('TimeZone') AS zone`;
+            await db.$executeRaw`SET LOCAL TIME ZONE 'Asia/Karachi'`;
+            const learning = await import('./learning');
+            const asInstructor = async () => {
+              await db.$queryRaw`SELECT set_config('app.current_user_id',${actors.faculty},true)`;
+              const ctx = await access.universityStaffContext(
+                db,
+                org,
+                actors.faculty,
+                entitlements
+              );
+              await access.bindOfficeScope(ctx, academic.academicsOffice);
+              return ctx;
+            };
+            const asStudent = async () =>
+              asLearner(async (ctx) => ({
+                ...ctx,
+                admin: false,
+                roleKey: 'university-learner',
+                entitlements,
+              }));
+            const studentView = async () =>
+              learning.readLearnerCourse(await asStudent(), section.id);
+            const { universityModuleSetup } = await import('./readiness');
+            const setup = async () =>
+              (await universityModuleSetup(db, org)).map((step) => step.ready);
+            expect(await setup()).toEqual([true, true, false, true]);
+            const request = {
+              action: 'draft',
+              kind: 'ASSIGNMENT',
+              title: 'A short response',
+              body: 'Describe your approach.',
+              dueAt: day(5) + 'T17:00',
+              sectionId: section.id,
+              clientRequestKey: randomUUID(),
+            };
+            const activity = await learning.writeStaffCourse(await asInstructor(), request);
+            expect((await studentView()).items).toEqual([]);
+            const answer = {
+              sectionId: section.id,
+              itemId: activity.id,
+              revision: 0,
+              body: 'My initial approach',
+            };
+            await expect(
+              learning.submitCourseWork(await asStudent(), answer)
+            ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+            await learning.writeStaffCourse(await asInstructor(), {
+              action: 'publish',
+              sectionId: section.id,
+              itemId: activity.id,
+              revision: 1,
+            });
+            expect(await setup()).toEqual([true, true, true, true]);
+            expect((await studentView()).items[0].dueAt?.toISOString()).toBe(
+              day(5) + 'T12:00:00.000Z'
+            );
+            await expect(
+              learning.submitCourseWork(await asStudent(), { ...answer, sectionId: 'unassigned' })
+            ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+            const work = await learning.submitCourseWork(await asStudent(), answer);
+            const revision = { ...answer, revision: 1, body: 'Revised approach' };
+            expect(await learning.submitCourseWork(await asStudent(), revision)).toEqual(work);
+            const submissions = await learning.readStaffCourse(
+              await asInstructor(),
+              section.id,
+              activity.id
+            );
+            expect(submissions.reviews).toMatchObject([
+              { id: work.id, body: revision.body, revision: 2, feedback: null },
+            ]);
+            const feedback = {
+              action: 'feedback',
+              sectionId: section.id,
+              submissionId: work.id,
+              revision: 2,
+              feedback: 'Good reasoning.',
+            };
+            await expect(
+              learning.writeStaffCourse(await asInstructor(), { ...feedback, revision: 1 })
+            ).rejects.toMatchObject({ code: 'STALE' });
+            await learning.writeStaffCourse(await asInstructor(), feedback);
+            expect((await studentView()).items[0].submission?.feedback).toEqual(feedback.feedback);
+            await expect(
+              learning.submitCourseWork(await asStudent(), { ...answer, revision: 3 })
+            ).rejects.toMatchObject({ code: 'CLOSED' });
+            // A learner cannot access the section under another person's identity.
+            await expect(
+              learning.readLearnerCourse(
+                { ...(await asStudent()), userId: actors.registrar },
+                section.id
+              )
+            ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+            await expect(
+              learning.readStaffCourse(
+                { ...(await asInstructor()), userId: actors.examiner },
+                section.id
+              )
+            ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+            await db.$queryRaw`SELECT set_config('TimeZone',${session.zone},true)`;
             const lms = await connector('student.registered', actors.registrar);
             const { permitsUniversityDelivery } = await import('./delivery-access');
             expect(await permitsUniversityDelivery(lms, 'student.registered')).toBe(true);
@@ -399,6 +502,7 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
               expect.objectContaining({ id: award.id, credential_number: 'PILOT-001' }),
             ]);
             expect(verified.programs[0].status).toBe('GRADUATED');
+            await expect(studentView()).rejects.toMatchObject({ code: 'UNAVAILABLE' });
             expect((await universityReadiness(db, org)).blocking).toEqual([]);
             const { liveOperations } = await import('./reporting');
             const operations = await liveOperations(
@@ -457,6 +561,12 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
             });
           });
           await inTenant(tx, other, async (db) => {
+            expect(
+              await db.$queryRaw`SELECT id FROM university_learning_items WHERE organization_id=${org}`
+            ).toEqual([]);
+            expect(
+              await db.$queryRaw`SELECT id FROM university_learning_submissions WHERE organization_id=${org}`
+            ).toEqual([]);
             expect((await academic.readStudentAcademics(db, org, person)).awards).toEqual([]);
             expect(
               await db.$queryRaw`SELECT entry_key FROM university_finance_entries WHERE organization_id=${org}`

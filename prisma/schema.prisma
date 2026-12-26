@@ -4415,6 +4415,8 @@ model User {
   universityRetentionReviewsApprovedBy UniversityRetentionReview[] @relation("UniversityRetentionReviewApprovedBy")
   universityRetentionReviewsCreatedBy UniversityRetentionReview[] @relation("UniversityRetentionReviewCreatedBy")
   universityRetentionReviewsFinishedBy UniversityRetentionReview[] @relation("UniversityRetentionReviewFinishedBy")
+  universityLearningItems UniversityLearningItem[]
+  universityLearningReviews UniversityLearningSubmission[]
   universitySections UniversitySection[]
   universityStaffAppointments UniversityStaffAppointment[]
   universityStaffScopes UniversityStaffScope[]
@@ -19551,6 +19553,7 @@ model UniversityDocument {
 }
 
 model UniversityEnrollment {
+  learningSubmissions UniversityLearningSubmission[]
   classAttendance UniversityClassAttendance[]
   scores          UniversityScore[]
   organizationId  String                      @map("organization_id")
@@ -20327,6 +20330,7 @@ model UniversitySeatCategory {
 }
 
 model UniversitySection {
+  learningItems      UniversityLearningItem[]
   additionalMeetings UniversitySectionMeeting[]
   assessments        UniversityAssessment[]
   organizationId     String                     @map("organization_id")
@@ -20878,4 +20882,51 @@ model PharmacyShopOrder {
   @@index([organizationId, branchId, customerId, createdAt], map: "shop_order_tracking")
   @@index([organizationId, branchId, status, createdAt], map: "shop_order_queue")
   @@map("pharmacy_shop_orders")
+}
+
+model UniversityLearningItem {
+  organizationId String                         @map("organization_id")
+  id             String                         @default(dbgenerated("(gen_random_uuid())::text"))
+  sectionId      String                         @map("section_id")
+  createdBy      String                         @map("created_by")
+  requestKey     String                         @map("request_key") @db.Uuid
+  createdAt      DateTime                       @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  kind           String
+  title          String
+  body           String
+  dueAt          DateTime?                      @map("due_at") @db.Timestamptz(6)
+  publishedAt    DateTime?                      @map("published_at") @db.Timestamptz(6)
+  revision       Int                            @default(1)
+  section        UniversitySection              @relation(fields: [organizationId, sectionId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction)
+  author         User                           @relation(fields: [organizationId, createdBy], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction)
+  submissions    UniversityLearningSubmission[]
+
+  @@id([organizationId, id])
+  @@unique([organizationId, sectionId, createdBy, requestKey], map: "university_learning_items_organization_id_section_id_create_key")
+  @@unique([organizationId, sectionId, id, kind], map: "university_learning_items_organization_id_section_id_id_kin_key")
+  @@map("university_learning_items")
+}
+
+model UniversityLearningSubmission {
+  organizationId   String                 @map("organization_id")
+  id               String                 @default(dbgenerated("(gen_random_uuid())::text"))
+  sectionId        String                 @map("section_id")
+  itemId           String                 @map("item_id")
+  kind             String                 @default("ASSIGNMENT")
+  personId         String                 @map("person_id")
+  body             String
+  revision         Int                    @default(1)
+  firstSubmittedAt DateTime               @default(dbgenerated("clock_timestamp()")) @map("first_submitted_at") @db.Timestamptz(6)
+  submittedAt      DateTime               @default(dbgenerated("clock_timestamp()")) @map("submitted_at") @db.Timestamptz(6)
+  feedback         String?
+  reviewedAt       DateTime?              @map("reviewed_at") @db.Timestamptz(6)
+  reviewedBy       String?                @map("reviewed_by")
+  item             UniversityLearningItem @relation(fields: [organizationId, sectionId, itemId, kind], references: [organizationId, sectionId, id, kind], onDelete: NoAction, onUpdate: NoAction, map: "university_learning_submissio_organization_id_section_id_i_fkey")
+  enrollment       UniversityEnrollment   @relation(fields: [organizationId, personId, sectionId], references: [organizationId, personId, sectionId], onDelete: NoAction, onUpdate: NoAction, map: "university_learning_submissio_organization_id_person_id_se_fkey")
+  reviewer         User?                  @relation(fields: [organizationId, reviewedBy], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "university_learning_submission_organization_id_reviewed_by_fkey")
+
+  @@id([organizationId, id])
+  @@unique([organizationId, itemId, personId], map: "university_learning_submissio_organization_id_item_id_perso_key")
+  @@index([organizationId, itemId, firstSubmittedAt, id], map: "university_learning_review_queue")
+  @@map("university_learning_submissions")
 }

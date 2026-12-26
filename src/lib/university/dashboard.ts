@@ -1,6 +1,6 @@
 import { bindOfficeScope, canAccessOffice, type StaffContext } from './access';
 import { universityOffices } from './offices';
-import { universityReadiness } from './readiness';
+import { universityReadiness, universityModuleSetup } from './readiness';
 import { hasModule } from '@/lib/entitlements';
 
 export async function universityDashboard(ctx: StaffContext) {
@@ -66,10 +66,15 @@ export async function universityDashboard(ctx: StaffContext) {
       );
     }
   }
-  const checklist =
+  const checklist: Awaited<ReturnType<typeof universityReadiness>>['steps'] =
     ctx.admin && offices.some((o) => o.key === 'scopes')
-      ? (await universityReadiness(db, org)).steps.filter((step) =>
-          offices.some((o) => o.key === step.office)
+      ? [
+          ...(await universityReadiness(db, org)).steps,
+          ...(await universityModuleSetup(db, org)),
+        ].filter(
+          (step) =>
+            offices.some((o) => o.key === step.office) &&
+            (!('requiresOffice' in step) || offices.some((o) => o.key === step.requiresOffice))
         )
       : [];
   return {

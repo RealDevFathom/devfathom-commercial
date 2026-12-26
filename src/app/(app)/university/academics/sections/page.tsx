@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
@@ -28,7 +28,10 @@ export default async function SectionsPage({
   const data = await withUniversityStaff(async (ctx) => {
     if (!canAccessOffice(ctx, academicsOffice)) throw new UniversityAccessError();
     await bindOfficeScope(ctx, academicsOffice);
-    return readClass(ctx, query);
+    return {
+      ...(await readClass(ctx, query)),
+      instructor: ctx.roleKey === 'university-instructor',
+    };
   }).catch((err) => {
     if (err instanceof UniversityAccessError) notFound();
     throw err;
@@ -110,7 +113,21 @@ export default async function SectionsPage({
           <SectionCard
             eyebrow={current.term}
             title={current.label}
-            actions={current.closed ? <StatusPill status="Closed" /> : undefined}
+            actions={
+              (data.instructor || current.closed) && (
+                <>
+                  {current.closed && <StatusPill status="Closed" />}
+                  {data.instructor && (
+                    <Link
+                      className={buttonVariants({ variant: 'outline', size: 'touch' })}
+                      href={{ pathname: path + '/course', query: { section: current.id } }}
+                    >
+                      Course materials
+                    </Link>
+                  )}
+                </>
+              )
+            }
           >
             <nav
               aria-label="Teaching registers"

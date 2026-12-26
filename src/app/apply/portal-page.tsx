@@ -642,33 +642,36 @@ function AcademicRecords({ home, t, language }: { home: Home; t: Translate; lang
           {t('Guardian and sponsor access', 'سرپرست اور مالی معاون کی رسائی')}
         </Link>
       )}
-      <SectionCard title={t('Fee challans', 'فیس چالان')}>
-        {home.finance.length === 0 && (
-          <p>{t('You have no fee challans to view.', 'کوئی فیس چالان دستیاب نہیں۔')}</p>
-        )}
-        {home.finance.map((c) => (
-          <article key={c.reference} className="space-y-2 border-b border-border-subtle py-3">
-            <h3>
-              {portalLabel(c.feeHead, language)} · <bdi>{c.reference}</bdi>
-            </h3>
-            {c.term && (
+      {home.financeEnabled && (
+        <SectionCard title={t('Fee challans', 'فیس چالان')}>
+          {home.finance.length === 0 && (
+            <p>{t('You have no fee challans to view.', 'کوئی فیس چالان دستیاب نہیں۔')}</p>
+          )}
+          {home.finance.map((c) => (
+            <article key={c.reference} className="space-y-2 border-b border-border-subtle py-3">
+              <h3>
+                {portalLabel(c.feeHead, language)} · <bdi>{c.reference}</bdi>
+              </h3>
+              {c.term && (
+                <p>
+                  {t('Term', 'مدت')} · <bdi>{c.term}</bdi> · {t('Installment', 'قسط')}{' '}
+                  {c.installment}
+                </p>
+              )}
               <p>
-                {t('Term', 'مدت')} · <bdi>{c.term}</bdi> · {t('Installment', 'قسط')} {c.installment}
+                {t('Outstanding', 'باقی رقم')} <bdi>{pkr(c.balancePaisa, language)}</bdi> ·{' '}
+                {t('Due', 'آخری تاریخ')} <bdi>{c.dueDate}</bdi>
               </p>
-            )}
-            <p>
-              {t('Outstanding', 'باقی رقم')} <bdi>{pkr(c.balancePaisa, language)}</bdi> ·{' '}
-              {t('Due', 'آخری تاریخ')} <bdi>{c.dueDate}</bdi>
-            </p>
-            <Link
-              className="underline"
-              href={'/student/challan/' + encodeURIComponent(c.reference) + '?lang=' + language}
-            >
-              {t('View printable challan', 'پرنٹ کے لیے چالان دیکھیں')}
-            </Link>
-          </article>
-        ))}
-      </SectionCard>
+              <Link
+                className="underline"
+                href={'/student/challan/' + encodeURIComponent(c.reference) + '?lang=' + language}
+              >
+                {t('View printable challan', 'پرنٹ کے لیے چالان دیکھیں')}
+              </Link>
+            </article>
+          ))}
+        </SectionCard>
+      )}
     </>
   );
 }
@@ -707,13 +710,15 @@ export async function UniversityPortal({
         aria-label={t('University portal', 'یونیورسٹی پورٹل')}
         className="flex flex-wrap items-center gap-1 py-3"
       >
-        <Link
-          className={navLink}
-          aria-current={mode === 'apply' ? 'page' : undefined}
-          href={'/apply?lang=' + language}
-        >
-          {t('Admissions', 'داخلے')}
-        </Link>
+        {home.admissionsEnabled && (
+          <Link
+            className={navLink}
+            aria-current={mode === 'apply' ? 'page' : undefined}
+            href={'/apply?lang=' + language}
+          >
+            {t('Admissions', 'داخلے')}
+          </Link>
+        )}
         <Link
           className={navLink}
           aria-current={mode === 'student' ? 'page' : undefined}
@@ -721,6 +726,11 @@ export async function UniversityPortal({
         >
           {t('Student portal', 'طلبہ پورٹل')}
         </Link>
+        {home.academics?.programs.some((program) => program.status === 'ACTIVE') && (
+          <Link className={navLink} href={'/student/courses?lang=' + language}>
+            {t('My courses', 'میرے کورسز')}
+          </Link>
+        )}
         <Link
           className={navLink + ' ms-auto underline'}
           lang={language === 'ur' ? 'en' : 'ur'}

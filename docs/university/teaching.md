@@ -8,6 +8,19 @@ Schedule a section against the approved curriculum and its instructor. Add all w
 
 Registration checks the active program, dates, credit limit, timetable, course duplication, holds, leave, prerequisites and examination clashes. A waitlisted place consumes no credits. When a seat opens, the first eligible learner in the queue takes it. A learner who becomes eligible after dropping a different course can also move off its waitlist. When a campus or unit officer clears a hold or publishes a prerequisite, an institution-wide registrar can repeat the registration to recheck the full timetable without losing the queue position. Recorded scores or a submitted grade prevent an ordinary drop.
 
+## Publish lessons and review assignments
+
+Course materials are part of University Academics. They use the existing section, assigned instructor and enrollment records. No external LMS token is needed to teach a class here.
+
+1. As the assigned instructor, open **Teaching workspace** at `/university/academics/sections`, select a section and open **Course materials**. Choose **New lesson** or **New assignment**. For an assignment, enter a future deadline in Pakistan time.
+2. Save a draft. Check the title, text and deadline before publishing. You can edit a draft. Publishing makes it visible to active, enrolled students and locks the material. Each section can have up to 100 materials including drafts.
+3. As a student, sign in at `/student`, choose **My courses** and select the section. Use the English or Urdu controls to read the material and submit a text answer. Course content stays in the language in which it was written. Students can replace their own answer until the deadline or instructor review, whichever comes first.
+4. As the instructor, open the published assignment and read the latest answer. **Send feedback** returns a private comment to the student and locks both the answer and the comment. If the answer has changed, reload and review the latest version before sending. A closed term allows reading only.
+
+Lessons, instructions and answers use plain text up to 12,000 characters. Feedback is limited to 4,000 characters. Record marks separately in **Assessments**. Feedback does not publish a grade. Existing external LMS connections can still receive enrollment events and submit draft grades through [Integration deliveries](pakistan.md#reconcile-external-systems). This workflow does not synchronize lesson text, answers or comments with other providers.
+
+To rehearse with synthetic data, run `tests/e2e/university-learning.spec.ts` against the disposable university pilot with local email capture. The test publishes materials and returns feedback to a sample student.
+
 ## Teach and examine
 
 Use **Teaching workspace** at `/university/academics/sections` to find a section. Choose a class meeting that has already started, record attendance and save the page before moving on. A blank entry remains unmarked. A late arrival counts as attended. Excused absences are excluded from the attendance calculation. If another staff member changes a record, reload and check the changes before saving again.
