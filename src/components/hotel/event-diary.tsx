@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, type FormEvent } from 'react';
+import { useState, useRef, useEffect, type FormEvent } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import type { EventRequest } from '@/server/hotel-events';
@@ -37,6 +37,15 @@ export function EventDiary(selection: HotelSelection) {
     stayQuery
   );
   const reload = () => void diary.refetch();
+  const newEvent = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (creating) restoreFocus.current = true;
+    else if (restoreFocus.current && newEvent.current) {
+      restoreFocus.current = false;
+      newEvent.current.focus();
+    }
+  }, [creating, diary.data]);
   if (diary.error) return <StayFailure error={diary.error} retry={reload} />;
   if (!diary.data) return <StayLoading label="Event diary" />;
   const data = diary.data;
@@ -59,6 +68,8 @@ export function EventDiary(selection: HotelSelection) {
       {creating ? (
         <EventBuilder
           diary={data}
+          reload={reload}
+          refreshing={diary.isFetching}
           branchId={branchId}
           onBack={() => setCreating(false)}
           onSaved={update}
@@ -72,6 +83,7 @@ export function EventDiary(selection: HotelSelection) {
               !support && (
                 <Button
                   size="touch"
+                  ref={newEvent}
                   disabled={!data.spaces.length}
                   onClick={() => {
                     setNotice('');
@@ -154,13 +166,18 @@ const tariffs = {
   hourlyMinor: 'Per started hour',
   dailyMinor: 'Per day',
 } as const;
+type EventDetails = { title: string; organizer: string };
 function EventBuilder({
   diary,
+  reload,
+  refreshing,
   branchId,
   onBack,
   onSaved,
 }: {
   diary: Diary;
+  reload: () => void;
+  refreshing: boolean;
   branchId: string;
   onBack: () => void;
   onSaved: Notice;
@@ -168,7 +185,24 @@ function EventBuilder({
   const [spaceId, setSpace] = useState(diary.spaces[0]?.id ?? '');
   const space = diary.spaces.find((s) => s.id === spaceId);
   const [request, setRequest] = useState<EventRequest>();
-  const book = trpc.hotelEvents.book.useMutation({ gcTime: 0 });
+  const [details, setDetails] = useState<EventDetails>({ title: '', organizer: '' });
+  const [review, setReview] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const heading = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+  const book = trpc.hotelEvents.book.useMutation({
+    gcTime: 0,
+    onError: (error) => {
+      if (error.data?.code !== 'CONFLICT') return;
+      // Discard the stale key, never the organizer's details. The diary
+      // supplies the unit prices, independently of the quote totals.
+      setRequest(undefined);
+      setReview(true);
+      reload();
+    },
+  });
   const busy = book.isPending || book.isSuccess;
   const reset = () => {
     setRequest(undefined);
@@ -185,7 +219,12 @@ function EventBuilder({
   );
   function check(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy || refreshing) return;
     const form = new FormData(e.currentTarget);
+    book.reset();
+    // A repeated check with identical inputs must still fetch a fresh quote.
+    if (request) reload();
+    setAttempt((n) => n + 1);
     setRequest({
       branchId,
       spaceId,
@@ -203,7 +242,11 @@ function EventBuilder({
   return (
     <div className="space-y-4">
       <SectionCard
-        title="New event"
+        title={
+          <span tabIndex={-1} ref={heading} className="focus-visible:outline-ring">
+            New event
+          </span>
+        }
         eyebrow={'Local times · ' + diary.timezone}
         actions={
           <Button size="touch" variant="outline" onClick={onBack} disabled={busy}>
@@ -296,15 +339,19 @@ function EventBuilder({
               </fieldset>
             </details>
           )}
-          <Button size="touch" type="submit" disabled={!rates.length || busy}>
+          <Button size="touch" type="submit" disabled={!rates.length || busy || refreshing}>
             Check availability and quote
           </Button>
         </form>
       </SectionCard>
       {request && (
         <EventQuote
+          key={attempt}
           input={request}
-          busy={busy}
+          busy={busy || refreshing}
+          review={review}
+          details={details}
+          setDetails={setDetails}
           confirm={(quoteKey, title, organizer) =>
             book.mutate(
               { request, quoteKey, title, organizer },
@@ -319,17 +366,23 @@ function EventBuilder({
 }
 
 function EventQuote({
+  details,
+  setDetails,
+  review,
   input,
   busy,
   confirm,
 }: {
+  details: EventDetails;
+  setDetails: (value: EventDetails) => void;
+  review: boolean;
   input: EventRequest;
   busy: boolean;
   confirm: (key: string, title: string, organizer: string) => void;
 }) {
   const quote = trpc.hotelEvents.quote.useQuery(input, stayQuery);
   if (quote.error) return <StayFailure error={quote.error} retry={() => void quote.refetch()} />;
-  if (!quote.data) return <StayLoading label="Event quote" />;
+  if (!quote.data || quote.isFetching) return <StayLoading label="Event quote" />;
   const { snapshot: q, quoteKey } = quote.data;
   return (
     <SectionCard
@@ -359,12 +412,43 @@ function EventQuote({
         className={fields}
         onSubmit={(e) => {
           e.preventDefault();
+          if (busy) return;
           const form = new FormData(e.currentTarget);
+          if (review && form.get('reviewed') !== quoteKey) return;
           confirm(quoteKey, text(form, 'title'), text(form, 'organizer'));
         }}
       >
-        <Field label="Event name" name="title" minLength={2} maxLength={160} />
-        <Field label="Organizer" name="organizer" minLength={2} maxLength={120} />
+        <Field
+          label="Event name"
+          name="title"
+          minLength={2}
+          maxLength={160}
+          value={details.title}
+          onChange={(e) => setDetails({ ...details, title: e.target.value })}
+          disabled={busy}
+        />
+        <Field
+          label="Organizer"
+          name="organizer"
+          minLength={2}
+          maxLength={120}
+          value={details.organizer}
+          onChange={(e) => setDetails({ ...details, organizer: e.target.value })}
+          disabled={busy}
+        />
+        {review && (
+          <label className="flex min-h-11 items-center gap-2 text-sm font-medium" key={quoteKey}>
+            <input
+              type="checkbox"
+              required
+              name="reviewed"
+              value={quoteKey}
+              disabled={busy}
+              className="size-4 accent-primary focus-visible:outline-ring"
+            />
+            I reviewed the updated total of {money(q.totalMinor, q.currency)}.
+          </label>
+        )}
         <Button size="touch" type="submit" disabled={busy || quote.isFetching}>
           {busy ? 'Booking…' : 'Confirm booking'}
         </Button>

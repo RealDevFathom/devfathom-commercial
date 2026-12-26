@@ -146,6 +146,11 @@ describe.each([
     }
   });
 
+  it('rejects pre-arrival offers for recurring charges on the offer field', () => {
+    const result = schema.safeParse({ ...input, recurring: 'PER_NIGHT', upsellable: true });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(expect.objectContaining({ path: ['upsellable'] }));
+  });
   it('allows an upsellable item to use its shelf price', () => {
     const extra = schema.parse({ ...input, upsellable: true, upsellPriceMinor: null });
     expect(hotelExtraOfferPriceMinor(extra)).toBe(catalogItem.priceMinor);

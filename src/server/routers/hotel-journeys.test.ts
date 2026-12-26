@@ -48,10 +48,12 @@ const db = {
   hotelProperty: { findFirst: vi.fn() },
   hotelReservation: { findFirst: vi.fn() },
   hotelGuestConsent: { create: vi.fn() },
-  hotelGuestOffer: { updateMany: vi.fn() },
+  hotelGuestOffer: { updateMany: vi.fn(), create: vi.fn() },
+  hotelExtra: { findMany: vi.fn(), findFirst: vi.fn() },
+  hotelJourneyMessage: { findMany: vi.fn() },
   hotelFolio: { findFirst: vi.fn() },
   hotelFolioEntry: { create: vi.fn() },
-  hotelJourneyTemplate: { findFirst: vi.fn() },
+  hotelJourneyTemplate: { findFirst: vi.fn(), count: vi.fn() },
 };
 const context = (enabledModules = ['hotel-core', 'hotel-upsell', 'hotel-folio']) => ({
   db,
@@ -106,6 +108,38 @@ describe('Property-scoped journey writes', () => {
       code: 'FORBIDDEN',
     });
     expect(db.hotelGuestConsent.create).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a declined add-on in history and removes it from available choices', async () => {
+    const extra = {
+      ...offer.extra,
+      id: offer.extraId,
+      name: 'Breakfast',
+      priceMinor: 500,
+      upsellPriceMinor: null,
+      postingRule: { taxBasisPoints: 1000 },
+    };
+    db.hotelReservation.findFirst.mockResolvedValue({
+      ...stay,
+      currency: 'PKR',
+      offers: [{ ...offer, decidedAt: new Date() }],
+    });
+    db.hotelExtra.findMany.mockResolvedValue([
+      extra,
+      { ...extra, id: 'other', name: 'Airport transfer' },
+    ]);
+    db.hotelExtra.findFirst.mockResolvedValue(extra);
+    db.hotelJourneyMessage.findMany.mockResolvedValue([]);
+    db.hotelJourneyTemplate.count.mockResolvedValue(1);
+    const detail = await caller().detail(ref);
+    expect(detail.extras).toEqual([
+      { id: 'other', name: 'Airport transfer', amount: 550, currency: 'PKR' },
+    ]);
+    expect(detail.offers).toMatchObject([{ id: 'offer', status: 'Declined' }]);
+    // A stale tab can replay a request without creating another offer.
+    await expect(caller().offer({ ...ref, extraId: 'extra' })).resolves.toMatchObject({
+      id: 'offer',
+    });
+    expect(db.hotelGuestOffer.create).not.toHaveBeenCalled();
   });
   it('requires a second folio grant, posts only the server quote and replays an accepted offer without a second charge', async () => {
     const command = { ...ref, offerId: 'offer', accept: true };

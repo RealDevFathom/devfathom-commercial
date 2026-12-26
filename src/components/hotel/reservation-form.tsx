@@ -33,7 +33,7 @@ const cycleNames: Record<string, string> = {
 };
 const kindNames: Record<string, string> = { ROOM: 'Room', BED: 'Bed', UNIT: 'Unit' };
 
-type Initial = { arrival: string; roomTypeId: string };
+type Initial = { arrival: string; departure?: string; roomTypeId: string };
 export function ReservationForm({
   selection,
   initial,
@@ -90,7 +90,22 @@ function Booking({
   const [quantity, setQuantity] = useState(1);
   const [planId, setPlanId] = useState('');
   const [arrival, setArrival] = useState(firstDay);
-  const [departure, setDeparture] = useState(afterDays(firstDay, 1));
+  const [departure, setDeparture] = useState(() =>
+    initial?.arrival === firstDay &&
+    initial.departure &&
+    /^\d{4}-\d{2}-\d{2}$/.test(initial.departure) &&
+    afterDays(initial.departure, 0) === initial.departure &&
+    initial.departure > firstDay &&
+    initial.departure <= afterDays(firstDay, 60)
+      ? initial.departure
+      : afterDays(firstDay, 1)
+  );
+  const [dateNotice, setDateNotice] = useState(
+    (initial?.arrival && initial.arrival !== firstDay) ||
+      (initial?.departure && initial.departure !== departure)
+      ? 'The requested dates are outside the booking range. Review the suggested dates before booking.'
+      : ''
+  );
   const [request, setRequest] = useState<ReservationQuoteRequest>();
   const [guest, setGuest] = useState<Guest>();
   const lastAttempt = useRef<{ payload: string; key: string } | null>(null);
@@ -125,9 +140,24 @@ function Booking({
     create.reset();
     waitlist.reset();
   }
+  function adjustDeparture(nextArrival: string, nights: number) {
+    const earliestDate = afterDays(nextArrival, nights);
+    if (departure < earliestDate) {
+      setDeparture(earliestDate);
+      setDateNotice(
+        'Departure moved to ' +
+          earliestDate +
+          ' to meet the minimum stay of ' +
+          nights +
+          (nights === 1 ? ' night.' : ' nights.')
+      );
+    } else setDateNotice('');
+  }
   function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!type || !plan || busy) return;
+    create.reset();
+    waitlist.reset();
     const values = new FormData(event.currentTarget);
     const gender = values.get('gender');
     const next: ReservationQuoteRequest = {
@@ -179,6 +209,10 @@ function Booking({
       });
     else
       create.mutate(input, {
+        onError: (error) => {
+          // A rejected hold invalidates the quote. Keep the guest details for the next search.
+          if (error.data?.code === 'CONFLICT') setRequest(undefined);
+        },
         onSuccess: (result) => router.replace(stayLink('/hotel/reservations', branchId, result.id)),
       });
   }
@@ -233,8 +267,7 @@ function Booking({
                   setPlanId(id);
                   clearQuote();
                   const days = type?.plans.find((p) => p.id === id)?.minimumNights ?? 1;
-                  const min = afterDays(arrival, Math.max(days, 1));
-                  if (departure < min) setDeparture(min);
+                  adjustDeparture(arrival, Math.max(days, 1));
                 }}
               >
                 <option value="" disabled>
@@ -259,7 +292,7 @@ function Booking({
                 onChange={(event) => {
                   const next = event.target.value;
                   setArrival(next);
-                  if (departure < afterDays(next, minimum)) setDeparture(afterDays(next, minimum));
+                  adjustDeparture(next, minimum);
                 }}
               />
             </label>
@@ -271,7 +304,10 @@ function Booking({
                   name="departureDate"
                   className="mt-2 h-11"
                   value={departure}
-                  onChange={(event) => setDeparture(event.target.value)}
+                  onChange={(event) => {
+                    setDeparture(event.target.value);
+                    setDateNotice('');
+                  }}
                   min={earliest}
                   max={afterDays(arrival, 60)}
                   required
@@ -370,6 +406,11 @@ function Booking({
                   />
                 </label>
               </>
+            )}
+            {dateNotice && !slot && (
+              <p role="status" className="text-sm text-text-muted sm:col-span-2">
+                {dateNotice}
+              </p>
             )}
             <div className="sm:col-span-2">
               <Button
@@ -501,6 +542,8 @@ function Booking({
           {create.error && (
             <p role="alert" className="text-sm text-destructive">
               {explainFailure(create.error)}
+              {create.error.data?.code === 'CONFLICT' &&
+                ' Check availability again to review current options.'}
             </p>
           )}
           {waitlist.error && (

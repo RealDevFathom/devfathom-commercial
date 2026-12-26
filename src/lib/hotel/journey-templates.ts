@@ -199,7 +199,8 @@ export type HotelJourneyTemplateErrorCode =
 export class HotelJourneyTemplateError extends Error {
   constructor(
     readonly code: HotelJourneyTemplateErrorCode,
-    message: string
+    message: string,
+    readonly field?: 'subject' | 'body'
   ) {
     super(message);
     this.name = 'HotelJourneyTemplateError';
@@ -219,7 +220,10 @@ export type HotelJourneyTemplateShape = {
  * Every placeholder a piece of copy names, in order of first appearance, with a
  * broken `{{` refused rather than passed through to a guest.
  */
-export function journeyPlaceholdersUsed(text: string): string[] {
+export function journeyPlaceholdersUsed(
+  text: string,
+  field: 'subject' | 'body' = 'body'
+): string[] {
   const found: string[] = [];
   let complete = 0;
   for (const match of text.matchAll(PLACEHOLDER_PATTERN)) {
@@ -228,7 +232,8 @@ export function journeyPlaceholdersUsed(text: string): string[] {
     if (!name)
       throw new HotelJourneyTemplateError(
         'MALFORMED_PLACEHOLDER',
-        'A placeholder is empty. Write the name inside the braces, for example {{guest_name}}.'
+        'A placeholder is empty. Write the name inside the braces, for example {{guest_name}}.',
+        field
       );
     if (!found.includes(name)) found.push(name);
   }
@@ -236,7 +241,8 @@ export function journeyPlaceholdersUsed(text: string): string[] {
   if (opened > complete)
     throw new HotelJourneyTemplateError(
       'MALFORMED_PLACEHOLDER',
-      'A placeholder is not closed. Every placeholder looks like {{guest_name}}.'
+      'A placeholder is not closed. Every placeholder looks like {{guest_name}}.',
+      field
     );
   return found;
 }
@@ -265,18 +271,18 @@ export function validateJourneyTemplate(template: HotelJourneyTemplateShape): vo
   }
 
   const allowed = HOTEL_JOURNEY_PLACEHOLDERS[template.moment];
-  const used = [
-    ...journeyPlaceholdersUsed(template.subject ?? ''),
-    ...journeyPlaceholdersUsed(template.body),
-  ];
-  const unknown = used.find((name) => !allowed.includes(name));
-  if (unknown !== undefined)
-    throw new HotelJourneyTemplateError(
-      'UNKNOWN_PLACEHOLDER',
-      `{{${unknown}}} is not available at "${HOTEL_JOURNEY_MOMENT_LABELS[template.moment]}". Available: ${allowed
-        .map((name) => `{{${name}}}`)
-        .join(', ')}.`
-    );
+  for (const field of ['subject', 'body'] as const) {
+    const used = journeyPlaceholdersUsed(template[field] ?? '', field);
+    const unknown = used.find((name) => !allowed.includes(name));
+    if (unknown !== undefined)
+      throw new HotelJourneyTemplateError(
+        'UNKNOWN_PLACEHOLDER',
+        `{{${unknown}}} is not available at "${HOTEL_JOURNEY_MOMENT_LABELS[template.moment]}". Available: ${allowed
+          .map((name) => `{{${name}}}`)
+          .join(', ')}.`,
+        field
+      );
+  }
 }
 
 export type HotelJourneyRenderContext = Readonly<Record<string, string | number>>;

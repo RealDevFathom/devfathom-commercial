@@ -116,6 +116,7 @@ describe('HotelMealPlansPanel', () => {
     expect(within(card).getByText('Dinner — per room · 2 outlets')).toBeInTheDocument();
     expect(within(card).getByText('صرف کمرہ')).toBeInTheDocument();
     expect(within(card).getAllByText('Industry code')).toHaveLength(3);
+    expect(within(card).getAllByText('Industry code')[0]).toHaveClass('text-text-muted');
     expect(within(card).getAllByText('On sale')).toHaveLength(2);
     expect(within(card).getByText('Not sold')).toBeInTheDocument();
     expect(card.textContent).not.toMatch(/per_person|cutoff_time|plan_cp|BREAKFAST/);
@@ -271,6 +272,46 @@ describe('HotelMealPlansPanel', () => {
     expect(screen.queryByRole('form', { name: 'Edit MAP' })).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Saved.');
     expect(within(rowOf('MAP')).getByRole('button', { name: 'Edit MAP' })).toHaveFocus();
+  });
+
+  it('does not adopt another editor’s revision on refresh while renaming a plan', async () => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit MAP' }));
+    const form = screen.getByRole('form', { name: 'Edit MAP' });
+    fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'New name' } });
+    h.fetchList.mockResolvedValueOnce(
+      view([
+        { ...map, meals: map.meals.slice(0, 1), updatedAt: new Date(version.getTime() + 1000) },
+      ])
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh plans' }));
+    });
+    expect(rowOf('MAP')).not.toHaveTextContent('Dinner');
+    fireEvent.submit(form);
+    expect(h.mutate.update).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedUpdatedAt: version, name: 'New name' }),
+      expect.anything()
+    );
+  });
+
+  it('restores focus only once the trigger is enabled following a save', async () => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit CP' }));
+    const form = screen.getByRole('form', { name: 'Edit CP' });
+    let resolve!: (plans: HotelMealPlansView) => void;
+    h.fetchList.mockReturnValueOnce(
+      new Promise<HotelMealPlansView>((done) => {
+        resolve = done;
+      })
+    );
+    fireEvent.submit(form);
+    act(() => lastCallbacks('update').onSuccess!({ plan: cp }, undefined));
+    expect(screen.getByRole('button', { name: 'Edit CP' })).toBeDisabled();
+    await act(async () => {
+      resolve(view());
+    });
+    expect(screen.getByRole('button', { name: 'Edit CP' })).toHaveFocus();
   });
 
   it('closes the editor with Escape and reports a conflict without losing the entries', () => {

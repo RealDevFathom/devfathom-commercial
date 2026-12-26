@@ -141,7 +141,7 @@ function asTrpcError(error: unknown): never {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: error.message,
-      cause: fieldError(ERROR_FIELDS[error.code], error.message),
+      cause: fieldError(error.field ?? ERROR_FIELDS[error.code], error.message),
     });
   }
   throw error;

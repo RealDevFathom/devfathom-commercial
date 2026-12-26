@@ -2104,7 +2104,12 @@ export default async function OrganizationDetailPage({
               <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-text-muted">
                 Recent provisioning events
               </p>
-              <div className="mt-3 overflow-x-auto">
+              <div
+                className="mt-3 overflow-x-auto"
+                role="region"
+                aria-label="Recent provisioning events"
+                tabIndex={0}
+              >
                 <table className="w-full min-w-[620px] text-left text-xs">
                   <thead className="font-mono text-[9px] uppercase tracking-[0.12em] text-text-muted">
                     <tr>

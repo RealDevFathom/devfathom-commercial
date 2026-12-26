@@ -122,7 +122,12 @@ function JourneyDetail({
   };
   const consent = api.consent.useMutation({ onSuccess: refresh });
   const offer = api.offer.useMutation({ onSuccess: refresh });
-  const decide = api.decide.useMutation({ onSuccess: refresh });
+  const decide = api.decide.useMutation({
+    onSuccess: async () => {
+      offer.reset();
+      await refresh();
+    },
+  });
   const run = api.run.useMutation({ onSuccess: refresh });
   const disabled =
     support ||
@@ -135,6 +140,7 @@ function JourneyDetail({
   if (query.error) return <StayFailure error={query.error} retry={() => void query.refetch()} />;
   const { consents, canOffer, extras, offers, outbox, quiet, approved, finance, timezone } =
     query.data;
+  const prepared = offers.find((item) => item.id === offer.data?.id);
   const current = consents.find((c) => c.channel === channel && c.purpose === purpose);
   return (
     <>
@@ -254,7 +260,7 @@ function JourneyDetail({
         )}
         {canOffer && extras.length > 0 && (
           <form
-            className="mt-4 flex flex-wrap items-end gap-3"
+            className="mt-4 grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
             onSubmit={(e) => {
               e.preventDefault();
               offer.mutate({
@@ -263,7 +269,18 @@ function JourneyDetail({
               });
             }}
           >
-            <Choice name="extra" label="Add-on" defaultValue="" disabled={disabled}>
+            <Choice
+              key={offers.length}
+              name="extra"
+              label="Add-on"
+              wrapLabels
+              defaultValue=""
+              disabled={disabled}
+              onChange={() => {
+                offer.reset();
+                decide.reset();
+              }}
+            >
               <option value="" disabled>
                 Choose an add-on
               </option>
@@ -280,10 +297,21 @@ function JourneyDetail({
         )}
         {canOffer && !extras.length && (
           <p className="mt-2 text-sm">
-            Mark an active extra as available for offers in the extras catalog.
+            {offers.length
+              ? 'No further add-ons are available for this stay. Each add-on can be offered once.'
+              : 'Choose an active one-off charge with a tax rate and enable pre-arrival offers in the extras catalog.'}
           </p>
         )}
-        <Outcome mutation={offer} message="Offer available below." />
+        <Outcome
+          mutation={offer}
+          message={
+            prepared?.status === 'Open'
+              ? 'Offer available below.'
+              : prepared
+                ? `This offer is already ${prepared.status.toLowerCase()}.`
+                : 'Review the current offers for this stay.'
+          }
+        />
         {offers.map((item) => (
           <div className={line} key={item.id}>
             <div>

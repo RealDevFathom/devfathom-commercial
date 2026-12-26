@@ -285,11 +285,26 @@ describe('space availability', () => {
     });
     const message = unavailableReason('Crystal Hall', result, (value) => value.toISOString());
     expect(message).toContain('Crystal Hall');
-    // 16:00 end + 60 minutes of teardown.
-    expect(message).toContain('2026-10-01T17:00:00.000Z');
+    // 16:00 end + 60 minutes of teardown + 90 of setup.
+    expect(message).toContain('2026-10-01T18:30:00.000Z');
     expect(
       unavailableReason('Crystal Hall', { ...result, available: true, conflicts: [] }, String)
     ).toBeNull();
+  });
+
+  it('allows the suggested start, but not one minute earlier', async () => {
+    const { db } = fakeDb(booked);
+    const check = (time: string) =>
+      spaceAvailability(
+        db,
+        ORG,
+        BRANCH,
+        { ...space, setupMinutes: 30, teardownMinutes: 15 },
+        { startsAt: at('2026-10-01T' + time + ':00.000Z'), endsAt: at('2026-10-01T20:00:00.000Z') }
+      );
+    const early = await check('16:44');
+    expect(unavailableReason('Hall', early, (v) => v.toISOString())).toContain('16:45');
+    expect((await check('16:45')).available).toBe(true);
   });
 
   it('denies a space from another property before reading its bookings', async () => {
@@ -571,7 +586,7 @@ describe('bookings', () => {
     const db = { hotelSpaceBooking: { deleteMany } } as unknown as FunctionSpaceDb;
     expect(await releaseSpaceHold(db, ORG, BRANCH, 'booking_1')).toBe(1);
     expect(deleteMany).toHaveBeenCalledWith({
-      where: { organizationId: ORG, branchId: BRANCH, id: 'booking_1', kind: 'HOLD' },
+      where: { organizationId: ORG, branchId: BRANCH, id: 'booking_1', kind: 'HOLD', event: null },
     });
   });
 

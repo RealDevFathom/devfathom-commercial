@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HotelPropertySettingsForm } from './property-settings-form';
 type Callbacks = {
-  onSuccess: (result: { activationSummary: string }) => void;
+  onSuccess: (
+    result: { activationSummary: string } | { updatedAt: Date },
+    variables?: { expectedUpdatedAt: Date }
+  ) => void;
   onError: (error: unknown) => void;
 };
 const h = vi.hoisted(() => ({
@@ -150,10 +153,20 @@ describe('Hotel facts and mode snapshot safety', () => {
       mode: 'HOSTEL',
       expectedUpdatedAt: view().property.updatedAt,
     });
-    await act(async () => h.callbacks.mode.onSuccess({ activationSummary: 'Saved' }));
+    const updatedAt = new Date('2026-09-01T12:00:00.000Z');
+    await act(async () => h.callbacks.mode.onSuccess({ updatedAt }, h.mode.mock.calls[0][0]));
     expect(screen.getByLabelText('Property name')).toHaveValue('Draft');
     save();
-    expect(h.update.mock.lastCall?.[0].expectedUpdatedAt).toEqual(view().property.updatedAt);
+    expect(h.update.mock.lastCall?.[0].expectedUpdatedAt).toEqual(updatedAt);
+    // The intervening refresh returned someone else's newer facts.
+    await act(async () =>
+      h.callbacks.mode.onSuccess(
+        { updatedAt: new Date('2026-09-03') },
+        { expectedUpdatedAt: new Date('2026-09-02') }
+      )
+    );
+    save();
+    expect(h.update.mock.lastCall?.[0].expectedUpdatedAt).toEqual(updatedAt);
   });
   it('only explicit reload advances facts values and version together', async () => {
     mount();

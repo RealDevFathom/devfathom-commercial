@@ -32,3 +32,30 @@ export function calculateFolioBalance(
     charges
   );
 }
+
+/**
+ * Stay timestamps are instants. Keep the booked civil dates separate and
+ * render actual dates in the property's zone even when reprinting elsewhere.
+ * A cancelled, expired or legacy folio may have no checkout. Its last
+ * update is the transition to CLOSED, not evidence that a guest stayed.
+ */
+export function folioDates(
+  folio: {
+    status: 'OPEN' | 'CLOSED';
+    updatedAt: Date;
+    reservation: { checkedInAt: Date | null; checkedOutAt: Date | null };
+  },
+  timezone: string
+) {
+  const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone });
+  const { checkedInAt, checkedOutAt } = folio.reservation;
+  const checkInDate = checkedInAt ? calendar.format(checkedInAt) : null;
+  const checkOutDate = checkedOutAt ? calendar.format(checkedOutAt) : null;
+  return {
+    timezone,
+    checkInDate,
+    checkOutDate,
+    invoiceDate:
+      folio.status === 'CLOSED' ? (checkOutDate ?? calendar.format(folio.updatedAt)) : null,
+  };
+}

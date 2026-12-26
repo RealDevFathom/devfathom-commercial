@@ -135,7 +135,7 @@ async function refuseATakenCode(
 ) {
   const clash = await ctx.db.hotelExtra.findFirst({
     where: { organizationId: ctx.entitlements.organizationId, branchId, code },
-    select: { id: true, name: true },
+    select: { id: true, name: true, active: true },
   });
   if (!clash || clash.id === exceptId) return;
   throw new TRPCError({
@@ -143,7 +143,9 @@ async function refuseATakenCode(
     message: `The code ${code} is already used by “${clash.name}”.`,
     cause: hotelExtraFieldError(
       'code',
-      `This property already charges ${code} — it is “${clash.name}”. Retire that item or choose another code.`
+      clash.active === false
+        ? `The retired item “${clash.name}” still uses ${code}. Select “Show retired items” to restore it, or choose another code.`
+        : `The code ${code} belongs to “${clash.name}”. Edit that item or choose another code. Retiring an item keeps its code reserved.`
     ),
   });
 }
@@ -551,24 +553,26 @@ export const hotelPropertyRouter = router({
             message: 'Choose a property to continue.',
           });
         const organizationId = ctx.entitlements.organizationId;
-        await ctx.db.$transaction(async (db) => {
+        const updated = await ctx.db.$transaction(async (db) => {
           // Same tenant transaction and property lock as assignment changes.
           await db.$queryRaw`SELECT "branchId" FROM "hotel_properties"
             WHERE "organizationId" = ${organizationId} AND "branchId" = ${branchId}
             FOR UPDATE`;
           await requireHotelPropertyScope({ ...ctx, db }, branchId, 'hotel:property-admin');
-          const result = await db.hotelProperty.updateMany({
+          const [result] = await db.hotelProperty.updateManyAndReturn({
+            select: { updatedAt: true },
             where: { organizationId, branchId, active: true, updatedAt: input.expectedUpdatedAt },
             data: {
               mode: input.mode,
               ...(input.overrides !== undefined ? { modeOverrides: input.overrides } : {}),
             },
           });
-          if (result.count !== 1)
+          if (!result)
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'This property changed. Reload its settings and try again.',
             });
+          return result;
         });
         annotateAudit(ctx, {
           targetType: 'HotelProperty',
@@ -580,7 +584,7 @@ export const hotelPropertyRouter = router({
             overridesReplaced: input.overrides !== undefined,
           },
         });
-        return { mode: input.mode };
+        return { mode: input.mode, updatedAt: updated.updatedAt };
       }),
   }),
 

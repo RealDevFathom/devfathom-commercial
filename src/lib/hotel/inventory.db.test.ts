@@ -436,15 +436,18 @@ describeIfDatabase('inventory with restricted runtime and forced RLS', () => {
 
   it('records actor and reason with each status change; history cannot be changed, deleted or forged', async () => {
     const room = await makeRoom();
+    const before = Date.now();
     await within(
       scope,
-      (tx) =>
-        setInventoryStatus(tx, scope, 'bed', {
+      async (tx) => {
+        await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Karachi'`;
+        return setInventoryStatus(tx, scope, 'bed', {
           id: room.beds[0].id,
           expectedStatus: 'VACANT_DIRTY',
           status: 'VACANT_CLEAN',
           reason: 'Cleaned',
-        }),
+        });
+      },
       'Cleaned'
     );
     const event = await within(scope, (tx) =>
@@ -452,6 +455,8 @@ describeIfDatabase('inventory with restricted runtime and forced RLS', () => {
         where: { bedId: room.beds[0].id, toStatus: 'VACANT_CLEAN' },
       })
     );
+    expect(event.createdAt.getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(event.createdAt.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
     expect(event).toMatchObject({
       fromStatus: 'VACANT_DIRTY',
       toStatus: 'VACANT_CLEAN',

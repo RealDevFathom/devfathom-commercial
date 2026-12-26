@@ -67,7 +67,7 @@ export function SupportAccessForm({ organizationId }: { organizationId: string }
           <StudioSelect
             value={duration}
             onChange={(event) => setDuration(event.target.value)}
-            className="h-11 w-full rounded-lg border border-border-default bg-card px-3 text-xs"
+            className="h-11 w-full rounded-lg border border-border-default bg-card px-3 text-xs text-foreground dark:bg-card dark:hover:bg-surface-sunken"
           >
             <option value="15">15 minutes</option>
             <option value="30">30 minutes</option>

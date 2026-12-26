@@ -111,7 +111,7 @@ function Statement({
   const refund = trpc.hotelPayments.refund.useMutation({ onSuccess: refresh });
   if (query.error) return <StayFailure error={query.error} retry={() => void query.refetch()} />;
   if (!query.data) return <StayLoading label="Guest bill" />;
-  const { folio: f, balanceMinor, day, extras, pending } = query.data;
+  const { folio: f, balanceMinor, day, dates, extras, pending } = query.data;
   const once = extras.filter((t) => t.recurring === 'NONE');
   const services = extras.filter(
     (t) => t.recurring !== 'NONE' && !f.stayExtras.some((x) => x.catalogItemId === t.id)
@@ -135,9 +135,9 @@ function Statement({
   const printable = f.status === 'CLOSED' ? 'Final invoice' : 'Interim statement';
   const pendingTotal = pending.reduce((s, n) => s + n.totalMinor, BigInt(0));
   return (
-    <div className="space-y-5">
+    <div data-report-print="" className="space-y-5">
       <SectionCard
-        eyebrow={printable + ' · ' + day}
+        eyebrow={printable + ' · ' + (dates.invoiceDate ?? day)}
         title={f.folioNumber}
         actions={
           <div className="flex flex-wrap gap-2 print:hidden">
@@ -154,9 +154,18 @@ function Statement({
         }
       >
         <p className="mb-4 text-sm text-text-muted">
-          {query.data.property} · Booking {f.reservation.confirmationNumber} ·{' '}
-          {f.reservation.arrivalDate.toISOString().slice(0, 10)} –{' '}
-          {f.reservation.departureDate.toISOString().slice(0, 10)}
+          {query.data.property} · Booking {f.reservation.confirmationNumber}
+          <span className="block">
+            Booked for {f.reservation.arrivalDate.toISOString().slice(0, 10)} –{' '}
+            {f.reservation.departureDate.toISOString().slice(0, 10)}
+          </span>
+          {(dates.checkInDate || dates.checkOutDate) && (
+            <span className="block">
+              {dates.checkInDate && <>Checked in {dates.checkInDate} · </>}
+              {dates.checkOutDate && <>Checked out {dates.checkOutDate} · </>}
+              {dates.timezone}
+            </span>
+          )}
         </p>
         <div className="grid gap-4 sm:grid-cols-3">
           <Stat label="Posted charges" valueClassName="text-xl" value={price(charges)} />

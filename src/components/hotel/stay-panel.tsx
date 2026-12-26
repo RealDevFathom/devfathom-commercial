@@ -31,7 +31,7 @@ type PanelProps = {
   creating: boolean;
   id: string;
   availability?: boolean;
-  initial?: { arrival: string; roomTypeId: string; group: string };
+  initial?: { arrival: string; departure?: string; roomTypeId: string; group: string };
 };
 
 export function StayPanel({ selection, creating, id, availability, initial }: PanelProps) {

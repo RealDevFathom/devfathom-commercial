@@ -2,8 +2,6 @@
 
 import { zonedInputToDate } from '@/lib/hotel/property-time';
 
-import { SelectField as StudioSelect } from '@/components/ui/select-field';
-
 /**
  * PROP-07 — the function spaces surface: the halls, lawns and boardrooms a
  * property sells, how each can be laid out, what it costs, how long it takes to
@@ -45,14 +43,10 @@ type RouterOutputs = inferRouterOutputs<AppRouter>;
 export type HotelFunctionSpacesView = RouterOutputs['hotelProperty']['spaces']['list'];
 type Space = HotelFunctionSpacesView['spaces'][number];
 type Booking = HotelFunctionSpacesView['bookings'][number];
-type BookingKind = HotelFunctionSpacesView['kindOptions'][number]['value'];
 type SpacesSelection = { branchId: string; organizationId: string; userId: string };
 
 const labelClass =
   'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
-const selectClass =
-  'mt-1 min-h-11 w-full rounded-md border border-border-strong bg-surface px-3 py-2 text-sm focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive';
-
 function Field({
   children,
   error,
@@ -233,7 +227,8 @@ export function HotelFunctionSpacesPanel({
   );
 }
 
-type RowEditor = { kind: 'edit' | 'hold'; spaceId: string } | null;
+// Keep the displayed draft and its optimistic revision together across list refreshes.
+type RowEditor = { kind: 'edit' | 'hold'; space: Space } | null;
 
 function SelectedSpaces({
   initial,
@@ -411,9 +406,10 @@ function SelectedSpaces({
         </p>
         {view.spaces.length === 0 ? (
           <p className="text-sm text-text-muted">
-            No function spaces yet. A space is a hall, a lawn or a boardroom with the layouts it can
-            be set in and how long it takes to turn around; add the first one below and the diary
-            fills from its holds and functions.
+            No function spaces yet.{' '}
+            {view.enabled
+              ? 'Add a hall, lawn or boardroom below to start booking it.'
+              : 'Enable function spaces in property settings to add one.'}
           </p>
         ) : (
           <div className="@container relative overflow-x-auto">
@@ -436,10 +432,10 @@ function SelectedSpaces({
                     key={space.id}
                     space={space}
                     bookings={view.bookings.filter((booking) => booking.spaceId === space.id)}
-                    kindOptions={view.kindOptions}
+                    diaryHref={`/hotel/banquets?branchId=${encodeURIComponent(branchId)}`}
                     timezone={view.timezone}
                     enabled={view.enabled}
-                    open={editor?.spaceId === space.id ? editor.kind : null}
+                    editor={editor?.space.id === space.id ? editor : null}
                     rowErrors={errors[`row:${space.id}`] ?? {}}
                     busy={busy}
                     onEditor={(next) => {
@@ -447,13 +443,13 @@ function SelectedSpaces({
                       setErrors((current) => ({ ...current, [`row:${space.id}`]: {} }));
                       setSaved(null);
                     }}
-                    onSave={(fields) =>
+                    onSave={(fields, draft) =>
                       update.mutate(
                         {
                           branchId,
                           id: space.id,
-                          expectedUpdatedAt: space.updatedAt,
-                          active: space.active,
+                          expectedUpdatedAt: draft.updatedAt,
+                          active: draft.active,
                           ...fields,
                         },
                         rowCallbacks(space.id, 'Saved.')
@@ -478,18 +474,24 @@ function SelectedSpaces({
                     onHold={(fields) =>
                       hold.mutate(
                         { branchId, spaceId: space.id, ...fields },
-                        rowCallbacks(
-                          space.id,
-                          fields.kind === 'FUNCTION'
-                            ? `${space.name} is booked: ${fields.label}.`
-                            : `${space.name} is held: ${fields.label}.`
-                        )
+                        rowCallbacks(space.id, `${space.name} is held for ${fields.label}.`)
                       )
                     }
                     onRelease={(booking) =>
                       release.mutate(
-                        { branchId, bookingId: booking.id },
-                        rowCallbacks(space.id, 'The hold is released; the time is free again.')
+                        {
+                          branchId,
+                          bookingId: booking.id,
+                          ...(booking.standaloneFunction
+                            ? { standaloneFunction: true as const }
+                            : {}),
+                        },
+                        rowCallbacks(
+                          space.id,
+                          booking.standaloneFunction
+                            ? 'Standalone function cancelled. The space is available again.'
+                            : 'The hold is released. The time is free again.'
+                        )
                       )
                     }
                   />
@@ -530,7 +532,7 @@ type SpaceFields = {
   setupMinutes: number;
   teardownMinutes: number;
 };
-type HoldFields = { label: string; kind: BookingKind; startsAt: Date; endsAt: Date };
+type HoldFields = { label: string; kind: 'HOLD'; startsAt: Date; endsAt: Date };
 
 function pricingLines(space: Space): string[] {
   const lines = [
@@ -545,10 +547,10 @@ function pricingLines(space: Space): string[] {
 function SpaceRow({
   space,
   bookings,
-  kindOptions,
+  diaryHref,
   timezone,
   enabled,
-  open,
+  editor,
   rowErrors,
   busy,
   onEditor,
@@ -559,35 +561,38 @@ function SpaceRow({
 }: {
   space: Space;
   bookings: Booking[];
-  kindOptions: HotelFunctionSpacesView['kindOptions'];
+  diaryHref: string;
   timezone: string;
   enabled: boolean;
-  open: 'edit' | 'hold' | null;
+  editor: RowEditor;
   rowErrors: Record<string, string>;
   busy: boolean;
   onEditor: (next: RowEditor) => void;
-  onSave: (fields: SpaceFields) => void;
+  onSave: (fields: SpaceFields, draft: Space) => void;
   onToggle: () => void;
   onHold: (fields: HoldFields) => void;
   onRelease: (booking: Booking) => void;
 }) {
+  const open = editor?.kind ?? null;
   const editTrigger = useRef<HTMLButtonElement>(null);
   const holdTrigger = useRef<HTMLButtonElement>(null);
   const lastTrigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     // The editor closed and took the focused control with it: hand focus back
     // to the action that opened it rather than letting it fall to the body.
-    if (open !== null || typeof document === 'undefined') return;
+    if (open !== null || busy || typeof document === 'undefined') return;
+    const trigger = lastTrigger.current;
+    lastTrigger.current = null;
     if (document.activeElement && document.activeElement !== document.body) return;
-    lastTrigger.current?.focus();
-  }, [open]);
+    trigger?.focus();
+  }, [open, busy]);
   const toggle = (trigger: { current: HTMLButtonElement | null }, kind: 'edit' | 'hold') => {
     if (open === kind) {
       onEditor(null);
       return;
     }
     lastTrigger.current = trigger.current;
-    onEditor({ kind, spaceId: space.id });
+    onEditor({ kind, space });
   };
   const prices = pricingLines(space);
   const closeEditor = () => onEditor(null);
@@ -639,7 +644,7 @@ function SpaceRow({
                   className="min-h-11"
                   disabled={(busy && open !== 'hold') || !space.active}
                   aria-expanded={open === 'hold'}
-                  aria-label={`${open === 'hold' ? 'Close booking of' : 'Book'} ${space.name}`}
+                  aria-label={`${open === 'hold' ? 'Close booking of' : 'Book time for'} ${space.name}`}
                   onClick={() => toggle(holdTrigger, 'hold')}
                 >
                   {open === 'hold' ? 'Close' : 'Book time'}
@@ -688,16 +693,16 @@ function SpaceRow({
           />
         </td>
       </tr>
-      {open === 'edit' ? (
+      {editor?.kind === 'edit' ? (
         <tr>
           <td colSpan={6} className="bg-surface-sunken px-3 py-4">
             <SpaceForm
               idPrefix={`space-${space.id}`}
-              space={space}
+              space={editor.space}
               errors={rowErrors}
               busy={busy}
               pending={busy}
-              onSubmit={onSave}
+              onSubmit={(fields) => onSave(fields, editor.space)}
               onCancel={closeEditor}
             />
           </td>
@@ -708,7 +713,7 @@ function SpaceRow({
           <td colSpan={6} className="bg-surface-sunken px-0 py-4">
             <HoldForm
               space={space}
-              kindOptions={kindOptions}
+              diaryHref={diaryHref}
               timezone={timezone}
               errors={rowErrors}
               busy={busy}
@@ -738,6 +743,7 @@ function Diary({
   busy: boolean;
   onRelease: (booking: Booking) => void;
 }) {
+  const [confirming, setConfirming] = useState<string | null>(null);
   if (bookings.length === 0) {
     return (
       <p className="text-xs text-text-muted" aria-label={`Diary of ${space.name}`}>
@@ -757,6 +763,45 @@ function Diary({
             {formatSpan(booking.startsAt, booking.endsAt, timezone)}
           </span>
           <span className="text-text-strong">{booking.label ?? 'Unlabelled claim'}</span>
+          {enabled &&
+            booking.standaloneFunction &&
+            (confirming === booking.id ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Cancel this standalone function and free the space?</span>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="touch"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirming(null);
+                    onRelease(booking);
+                  }}
+                >
+                  Confirm cancellation
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="touch"
+                  disabled={busy}
+                  onClick={() => setConfirming(null)}
+                >
+                  Keep booking
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="touch"
+                disabled={busy}
+                aria-label={`Cancel function ${booking.label ?? ''} on ${space.name}`}
+                onClick={() => setConfirming(booking.id)}
+              >
+                Cancel function
+              </Button>
+            ))}
           {enabled && booking.kind === 'HOLD' ? (
             <Button
               type="button"
@@ -843,7 +888,7 @@ function SpaceForm({
   const price = (minor: number | undefined) => (minor === undefined ? '' : String(minor / 100));
   return (
     <form
-      className="space-y-4"
+      className={space ? 'sticky left-3 max-w-[calc(100cqi-1.5rem)] space-y-4' : 'space-y-4'}
       onSubmit={submit}
       onKeyDown={onCancel ? closeOnEscape(onCancel) : undefined}
       aria-busy={pending}
@@ -992,10 +1037,10 @@ function SpaceForm({
   );
 }
 
-/** Claim a space's time: a label, the kind, and a span in the property's own zone. */
+/** Place a tentative hold in the property's own time zone. */
 function HoldForm({
   space,
-  kindOptions,
+  diaryHref,
   timezone,
   errors,
   busy,
@@ -1003,7 +1048,7 @@ function HoldForm({
   onCancel,
 }: {
   space: Space;
-  kindOptions: HotelFunctionSpacesView['kindOptions'];
+  diaryHref: string;
   timezone: string;
   errors: Record<string, string>;
   busy: boolean;
@@ -1042,12 +1087,11 @@ function HoldForm({
     }
     onSubmit({
       label: text('label'),
-      kind: text('kind') as BookingKind,
+      kind: 'HOLD',
       startsAt: startsAt!,
       endsAt: endsAt!,
     });
   };
-  // Size the Claim trigger and its popup to the visible scroller, even when the row is wider.
   return (
     <form
       className="sticky left-0 max-w-[100cqi] space-y-4 px-3"
@@ -1076,21 +1120,16 @@ function HoldForm({
             required
           />
         </Field>
-        <Field htmlFor={`${prefix}-kind`} label="Claim" error={message('kind')}>
-          <StudioSelect
-            id={`${prefix}-kind`}
-            name="kind"
-            className={selectClass}
-            defaultValue={kindOptions[0]?.value}
-            {...fieldProps('kind', false)}
+        <p className="text-sm text-text-muted">
+          This creates a tentative hold. Confirm bookings in{' '}
+          <a
+            href={diaryHref}
+            className="inline-flex min-h-11 items-center underline focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {kindOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </StudioSelect>
-        </Field>
+            Banquets and events
+          </a>
+          .
+        </p>
         <Field
           htmlFor={`${prefix}-startsAt`}
           label="From"
@@ -1129,7 +1168,7 @@ function HoldForm({
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className="min-h-11" disabled={busy}>
-          {busy ? 'Saving…' : 'Book the space'}
+          {busy ? 'Saving…' : 'Place hold'}
         </Button>
         <Button
           type="button"
