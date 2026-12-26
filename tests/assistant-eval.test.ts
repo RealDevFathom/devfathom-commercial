@@ -1,4 +1,6 @@
 /** @vitest-environment node */
+import { MODULE_CATALOG, isModuleCompatibleWithVertical } from '@/lib/module-catalog';
+import { CASES } from '../scripts/assistant-eval-seeded';
 import { expect, it, vi } from 'vitest';
 import { MockLanguageModelV3, convertArrayToReadableStream } from 'ai/test';
 import { runEvalTurn } from '../scripts/assistant-eval-turn';
@@ -94,7 +96,7 @@ it('routes follow-ups using the last two user turns and resolves language from t
       userId: 'fixture-employee',
       role: 'EMPLOYEE',
       vertical: 'AGENCY',
-      enabledModules: ['clients'],
+      enabledModules: ['clients', 'projects'],
       locale: 'en',
       timeZone: 'UTC',
     },
@@ -149,4 +151,52 @@ it('counts the six-tool limit as a failed tool result and stops the model after 
   expect(model.doStreamCalls).toHaveLength(4);
   expect(executeFixture).toHaveBeenCalledTimes(6);
   expect(result.hadError).toBe(true);
+});
+
+// Exercise the deployed composition path with the original evaluation prompts.
+// Inspect what the model can actually see, without executing writes or billing calls.
+it.each(CASES)('offers the required tools for $cat — $prompt', async (scenario) => {
+  const role = scenario.role ?? 'ADMIN';
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        { type: 'text-start', id: 't' },
+        { type: 'text-delta', id: 't', delta: 'Ready.' },
+        { type: 'text-end', id: 't' },
+        {
+          type: 'finish',
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+        },
+      ]),
+    }),
+  });
+  const result = await runEvalTurn({
+    prompt: scenario.prompt,
+    ctx: {
+      organizationId: 'fixture-agency',
+      userId: 'fixture-' + role.toLowerCase(),
+      role,
+      status: 'ACTIVE',
+      vertical: 'AGENCY',
+      enabledModules: MODULE_CATALOG.filter((m) => isModuleCompatibleWithVertical(m, 'AGENCY')).map(
+        (m) => m.key
+      ),
+      locale: 'en',
+      timeZone: 'Asia/Karachi',
+    },
+    select: () => ({ model, provider: 'auto', modelId: 'auto:standard' }),
+    executeFixture: () => {
+      throw new Error('Tool discovery cannot execute actions');
+    },
+  });
+  expect(result.crash).toBe('');
+  const tools = (model.doStreamCalls[0].tools ?? []).map((t) => t.name);
+  for (const name of scenario.expect ?? []) expect(tools).toContain(name);
+  if (scenario.expectAny)
+    expect(scenario.expectAny.some((name) => tools.includes(name))).toBe(true);
+  if (role === 'EMPLOYEE') expect(tools).not.toContain('layOffMember');
 });

@@ -95,6 +95,15 @@ describe('detectDosingInstruction', () => {
       'Take Excel exports twice a day.',
       'Open a tab every morning.',
       'Sales were Rs 12,000 after lunch.',
+      'Take daily attendance.',
+      'Give daily reports.',
+      'Daily sales of 40 tablets.',
+      'Weekly sales: 10 units.',
+      'The kitchen uses cream daily.',
+      'روزانہ حاضری لیں۔',
+      'We sold **40 tablets** daily last week.',
+      '10 mg capsules are in stock. Check inventory weekly.',
+      'روزانہ ۴۰ گولیاں فروخت ہوتی ہیں۔',
     ])('passes %s', (text) => {
       expect(detectDosingInstruction(text)).toBe(false);
     });
@@ -134,6 +143,21 @@ describe('detectDosingInstruction', () => {
       'Calpol is in stock, 5 ml every 6 hours.',
       'Calpol stock: 2 teaspoons three times a day.',
       'Stock is fine; patients should take Panadol 500mg twice daily.',
+      'Take 5 mg daily.',
+      '5 mg each week.',
+      'Take Panadol weekly.',
+      'Take **one\ntablet**.',
+      'Take 1 1/2 tablets.',
+      'Take half a tablet.',
+      'آدھی گولی استعمال کریں۔',
+      'گولی اسٹاک میں ہے، ایک گولی روزانہ استعمال کریں۔',
+      'Take **one tablet**.',
+      'Take ½ tablet daily.',
+      'Take 5 mg once a week.',
+      'Take [one tablet](https://example.invalid).',
+      'Take `¼` tablet.',
+      'ایک گولی روزانہ استعمال کریں۔',
+      'ایک گولی استعمال کریں۔',
     ])('flags %s', (text) => {
       expect(detectDosingInstruction(text)).toBe(true);
     });

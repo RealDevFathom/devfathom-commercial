@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasSensitiveClaim, hasUnsupportedOffer } from './customer-copy';
 
 /**
  * Google Business Profile health checklist (DEV-13). The owner enters what the
@@ -131,14 +132,11 @@ export function reviewSentiment(rating: number): ReviewSentiment {
 }
 
 /**
- * Public review replies must never confirm that someone is a patient, mention
- * health information or name a medicine. This rejects clinical vocabulary;
- * tenant medicine names are checked separately on the server.
+ * Public replies must not confirm customer status, disclose health information
+ * or promise compensation. Tenant medicine names are checked on the server.
  */
 export function isSafeReviewReply(body: string) {
-  return !/prescri|condition|allerg|medic|diagnos|patient|drug|pill|tablet|dose|treat|symptom|illness|\brx\b/i.test(
-    body
-  );
+  return !hasSensitiveClaim(body) && !hasUnsupportedOffer(body);
 }
 
 const TEMPLATE_BODIES: Record<

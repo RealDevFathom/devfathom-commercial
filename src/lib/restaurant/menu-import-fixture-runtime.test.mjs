@@ -107,7 +107,7 @@ function setup(node = 'test', selected = 'FIXTURE') {
       getUpload: effect('read', Buffer.from('inert')),
       deleteUpload: effect('delete'),
     },
-    '@/lib/ai/provider': { readAIAvailability: () => ({ available: selected === 'VISION' }) },
+    '@/lib/ai/provider': { readAIProviderReadiness: () => ({ ready: selected === 'VISION' }) },
     '@/lib/tenancy/demo-isolation': { isDemoTenant: async () => node === 'demo' },
     '@/lib/restaurant/menu-extraction-vision': {
       createVisionMenuExtractionAdapter: () => {

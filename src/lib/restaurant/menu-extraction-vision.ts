@@ -1,11 +1,12 @@
 import 'server-only';
 
-import { generateObject, NoObjectGeneratedError } from 'ai';
+import { generateText, NoObjectGeneratedError, NoOutputGeneratedError, Output } from 'ai';
 import { z } from 'zod';
 
-import { createAIModel, readAIAvailability, type AIModelSelection } from '@/lib/ai/provider';
+import { createAIModel, readAIProviderReadiness, type AIModelSelection } from '@/lib/ai/provider';
 import {
   MenuExtractionError,
+  hasCompleteMenuCoverage,
   normalizeExtraction,
   type MenuExtractionAdapter,
   type MenuExtractionRequest,
@@ -18,7 +19,7 @@ import {
  * It reuses the existing `@/lib/ai/provider` seam, so the vendor is an
  * environment decision (`AI_PROVIDER`), never a code
  * decision. Nothing below is provider-specific: one structured-output call with
- * a zod schema, one image or file part, and the same normalizer every other
+ * a zod schema, one file part, and the same normalizer every other
  * adapter goes through.
  *
  * SECURITY POSTURE — the uploaded menu is attacker-controlled content:
@@ -35,10 +36,7 @@ import {
  *    first line of defence; the normalizer is the one that actually holds.
  */
 
-export const VISION_ADAPTER_VERSION = '2026-08-27.1';
-
-/** Media types this adapter can hand to a vision model. */
-const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+export const VISION_ADAPTER_VERSION = '2026-12-26.1';
 
 const PRICE_SCHEMA = z
   .object({
@@ -126,9 +124,6 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 
 /** Build the single user message carrying the upload as a content part. */
 function contentPart(request: MenuExtractionRequest) {
-  if (IMAGE_MEDIA_TYPES.has(request.mimeType)) {
-    return { type: 'image' as const, image: request.content, mediaType: request.mimeType };
-  }
   return {
     type: 'file' as const,
     data: request.content,
@@ -140,21 +135,23 @@ function contentPart(request: MenuExtractionRequest) {
 export function createVisionMenuExtractionAdapter(
   options: VisionAdapterOptions = {}
 ): MenuExtractionAdapter {
-  const selectModel =
-    options.selectModel ??
-    (() => createAIModel(process.env, { feature: 'restaurant-menu-vision' }));
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   return {
     name: 'VISION',
     version: VISION_ADAPTER_VERSION,
     async extract(request: MenuExtractionRequest): Promise<MenuExtractionResult> {
-      if (!readAIAvailability().available) {
+      if (!readAIProviderReadiness().ready) {
         throw new MenuExtractionError('Menu extraction is unavailable.', 'ADAPTER_UNAVAILABLE');
       }
       let selection: AIModelSelection;
       try {
-        selection = selectModel();
+        selection = options.selectModel
+          ? options.selectModel()
+          : createAIModel(process.env, {
+              feature: 'restaurant-menu-vision',
+              organizationId: request.organizationId,
+            });
       } catch {
         // A missing AI_PROVIDER/API key is a configuration fault, not a bad
         // menu — it must not burn the job's retry budget as a provider failure.
@@ -166,11 +163,11 @@ export function createVisionMenuExtractionAdapter(
         ? AbortSignal.any([request.signal, timeout])
         : (timeout as AbortSignal);
 
-      let object: z.infer<typeof EXTRACTION_SCHEMA>;
+      let object: z.infer<typeof EXTRACTION_SCHEMA> | null;
       try {
-        ({ object } = await generateObject({
+        const response = await generateText({
           model: selection.model,
-          schema: EXTRACTION_SCHEMA,
+          output: Output.object({ schema: EXTRACTION_SCHEMA }),
           system: SYSTEM_PROMPT,
           messages: [
             {
@@ -184,9 +181,11 @@ export function createVisionMenuExtractionAdapter(
           maxRetries: 0,
           abortSignal: signal,
           providerOptions: selection.providerOptions,
-        }));
+        });
+        // Access the SDK's structured output only after a normal completion.
+        object = response.finishReason === 'stop' ? response.output : null;
       } catch (error) {
-        if (NoObjectGeneratedError.isInstance(error)) {
+        if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
           throw new MenuExtractionError(
             'The vision provider did not return a usable menu structure.',
             'MALFORMED_OUTPUT'
@@ -195,6 +194,16 @@ export function createVisionMenuExtractionAdapter(
         throw new MenuExtractionError(
           `The vision provider failed: ${error instanceof Error ? error.message : String(error)}`,
           'PROVIDER_FAILED'
+        );
+      }
+
+      if (
+        !object ||
+        !hasCompleteMenuCoverage(request.pageCount, object.pages, (page) => page.lines.length)
+      ) {
+        throw new MenuExtractionError(
+          'The transcription is incomplete. Check the source and re-upload the menu in smaller parts.',
+          'MALFORMED_OUTPUT'
         );
       }
 

@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
+import { resolveApprovalTargets } from '../approval-targets';
+import { writeScope } from '../approval-scope';
 import { buildProjectsTools } from './projects';
 import type { AssistantHelpers } from '@/lib/ai/context';
 
-type Member = { projectId: string; userId: string; role: string; name: string };
+type Member = { id?: string; projectId: string; userId: string; role: string; name: string };
 type ToolResult = { error?: string };
 
 function testHarness(
@@ -16,10 +18,12 @@ function testHarness(
     isAdmin: true,
   }
 ) {
-  const members = initialMembers ?? [
+  const members: Member[] = initialMembers ?? [
     { projectId: 'project-1', userId: 'lead-a', role: 'LEAD', name: 'Lead A' },
     { projectId: 'project-1', userId: 'lead-b', role: 'LEAD', name: 'Lead B' },
   ];
+  // The user directory outlives individual project memberships.
+  const directory = members.map((member) => ({ id: member.userId, name: member.name }));
   const queryRaw = vi.fn();
   const projectMember = {
     findMany: vi.fn(async () =>
@@ -58,29 +62,11 @@ function testHarness(
         return member;
       }
     ),
-    upsert: vi.fn(
-      async ({
-        where,
-        create,
-        update,
-      }: {
-        where: { projectId_userId: Member };
-        create: Omit<Member, 'name'>;
-        update: { role: string };
-      }) => {
-        const key = where.projectId_userId;
-        const member = members.find(
-          (candidate) => candidate.projectId === key.projectId && candidate.userId === key.userId
-        );
-        if (member) {
-          member.role = update.role;
-          return member;
-        }
-        const created = { ...create, name: create.userId };
-        members.push(created);
-        return created;
-      }
-    ),
+    create: vi.fn(async ({ data }: { data: Omit<Member, 'name'> }) => {
+      const created = { ...data, id: 'new-membership', name: data.userId };
+      members.push(created);
+      return created;
+    }),
   };
 
   let lockTail = Promise.resolve();
@@ -105,6 +91,7 @@ function testHarness(
   });
   const db = {
     $transaction: transaction,
+    user: { findMany: vi.fn(async () => directory) },
     project: { findMany: vi.fn(async () => [{ id: 'project-1', name: 'Project' }]) },
     projectMember,
   };
@@ -112,13 +99,17 @@ function testHarness(
     db,
     now: vi.fn(() => new Date()),
     isAdmin: actor.isAdmin,
-    ctx: { userId: actor.userId, name: actor.name },
+    ctx: {
+      userId: actor.userId,
+      name: actor.name,
+      vertical: 'AGENCY',
+      enabledModules: ['projects'],
+    },
+    can: vi.fn(async () => true),
     canManageProject: vi.fn(async () => true),
     resolvePerson: vi.fn(async (name: string) => {
-      const member = members.find((candidate) => candidate.name === name);
-      return member
-        ? { kind: 'resolved', value: { id: member.userId, name: member.name } }
-        : { kind: 'notfound' };
+      const member = directory.find((candidate) => candidate.name === name);
+      return member ? { kind: 'resolved', value: member } : { kind: 'notfound' };
     }),
     resolveNamed: vi.fn((name: string, candidates: { id: string; name: string }[]) => {
       const candidate = candidates.find((item) => item.name === name);
@@ -132,7 +123,7 @@ function testHarness(
     { execute: (input: Record<string, unknown>) => Promise<ToolResult> }
   >;
 
-  return { members, queryRaw, tools, transaction };
+  return { members, queryRaw, tools, transaction, helpers, projectMember };
 }
 
 describe('assistant project lead invariant', () => {
@@ -213,5 +204,67 @@ describe('assistant project lead invariant', () => {
     expect(waitingChange.error).toBe('Only the project lead or an admin can change roles.');
     expect(members.find((member) => member.userId === 'lead-b')?.role).toBe('LEAD');
     expect(queryRaw).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('addProjectMember approvals', () => {
+  const input = { project: 'Project', person: 'Lead A' };
+  const original = {
+    id: 'join-a',
+    projectId: 'project-1',
+    userId: 'lead-a',
+    name: 'Lead A',
+    role: 'MEMBER',
+  };
+  function scenario(request: typeof input & { role?: 'LEAD' } = input) {
+    const { members, helpers, tools, projectMember } = testHarness([
+      { ...original },
+      { id: 'join-b', projectId: 'project-1', userId: 'lead-b', role: 'LEAD', name: 'Lead B' },
+    ]);
+    return {
+      members,
+      projectMember,
+      preview: () => resolveApprovalTargets(helpers, 'addProjectMember', request),
+      run: () => tools.addProjectMember.execute(request),
+    };
+  }
+
+  it.each(['added as lead', 'promoted', 'demoted', 'removed', 'rejoined'])(
+    'rejects a stale approval if the person was %s while waiting for the lock',
+    async (change) => {
+      const { members, projectMember, preview, run } = scenario(
+        change === 'demoted' ? { ...input, role: 'LEAD' } : input
+      );
+      if (change === 'added as lead') members.shift();
+      if (change === 'demoted') members[0].role = 'LEAD';
+      const before = await preview();
+      if (change === 'added as lead') members.push({ ...original, role: 'LEAD' });
+      if (change === 'promoted') members[0].role = 'LEAD';
+      if (change === 'demoted') members[0].role = 'MEMBER';
+      if (change === 'removed') members.shift();
+      if (change === 'rejoined') members[0].id = 'replacement';
+      expect(await preview()).not.toEqual(before);
+      const result = await writeScope.run(before, run);
+      expect(result.error).toContain('membership changed');
+      expect(projectMember.create).not.toHaveBeenCalled();
+      expect(projectMember.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps an unchanged add distinct from a confirmed role change', async () => {
+    const { members, projectMember, preview, run } = scenario();
+    members[0].role = 'LEAD';
+    const before = await preview();
+    expect(before.targets).toContainEqual({ kind: 'Membership', id: 'join-a', name: 'LEAD' });
+    expect((await writeScope.run(before, run)).error).toBeUndefined();
+    expect(projectMember.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'join-a', role: 'LEAD' }),
+        data: { role: 'MEMBER' },
+      })
+    );
+    members.shift();
+    expect((await writeScope.run(await preview(), run)).error).toBeUndefined();
+    expect(projectMember.create).toHaveBeenCalledOnce();
   });
 });

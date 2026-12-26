@@ -25,6 +25,7 @@ import {
   workspaceToday,
   workspaceTimezone,
 } from '@/lib/timezone';
+import { approvedVersion, approvedTarget } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
@@ -500,7 +501,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
   tools.createInvoice = tool({
     description: `Create a DRAFT invoice. ${clientsEnabled ? 'Use clientName for an existing client or billingName for a standalone recipient.' : 'Use billingName for the recipient. The Clients directory is unavailable.'} Provide line items as [{ description, quantity, unitPrice }] and a due date. Tax, discount and currency are optional. ADMIN ONLY.`,
     inputSchema: z.object({
-      clientName: z.string().nullish().describe('Existing client to bill (fuzzy name match)'),
+      clientName: z.string().nullish().describe('Existing client to bill (exact name)'),
       billingName: z.string().nullish().describe('Recipient name for a standalone invoice'),
       billingEmail: z.string().nullish().describe('Optional email for a standalone invoice'),
       projectName: z.string().nullish().describe('Optional project to attach the invoice to'),
@@ -666,7 +667,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
 
       const matches = await db.invoice.findMany({
-        where: { invoiceNumber: { contains: invoiceNumber, mode: 'insensitive' } },
+        where: { invoiceNumber: { equals: invoiceNumber.trim(), mode: 'insensitive' } },
         select: { id: true, invoiceNumber: true, status: true },
         take: 6,
       });
@@ -675,6 +676,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         return {
           needsClarification: `Which invoice — ${matches.map((m) => m.invoiceNumber).join(', ')}?`,
         };
+      if (!approvedTarget(matches[0].id))
+        return { error: 'That invoice changed. Please ask again.' };
       const priorStatus = matches[0].status;
 
       if (status === 'PAID') return { error: PAID_STATUS_ERROR };
@@ -696,7 +699,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       }
 
       const changed = await db.invoice.updateMany({
-        where: { id: matches[0].id, status: priorStatus },
+        where: { id: matches[0].id, ...approvedVersion(matches[0].id), status: priorStatus },
         data: invoiceStatusUpdate(priorStatus, status, now()),
       });
       if (changed.count !== 1) {
@@ -844,7 +847,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
 
       const existing = await db.transaction.findUnique({
-        where: { id },
+        where: { id, ...approvedVersion(id) },
         select: {
           id: true,
           description: true,
@@ -887,7 +890,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       }
 
       const transaction = await db.transaction.update({
-        where: { id },
+        where: { id, ...approvedVersion(id) },
         data,
         include: linkedRecords,
       });
@@ -926,7 +929,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     execute: async ({ id }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
       const existing = await db.transaction.findUnique({
-        where: { id },
+        where: { id, ...approvedVersion(id) },
         select: {
           id: true,
           type: true,
@@ -940,7 +943,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       const lockedError = paymentLedgerDeleteError(existing);
       if (lockedError) return { error: lockedError };
 
-      await db.transaction.delete({ where: { id } });
+      await db.transaction.delete({ where: { id, ...approvedVersion(id) } });
 
       h.audit({
         category: 'FINANCE',
@@ -1025,13 +1028,16 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     execute: async ({ id }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
       const existing = await db.recurringExpense.findUnique({
-        where: { id },
+        where: { id, ...approvedVersion(id) },
         select: { id: true, name: true, active: true },
       });
       if (!existing) return { error: 'That recurring expense was not found.' };
 
       // Soft-delete: mark inactive (mirrors the tRPC mutation).
-      await db.recurringExpense.update({ where: { id }, data: { active: false } });
+      await db.recurringExpense.update({
+        where: { id, ...approvedVersion(id) },
+        data: { active: false },
+      });
 
       h.audit({
         category: 'FINANCE',

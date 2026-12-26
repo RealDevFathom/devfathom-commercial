@@ -53,7 +53,13 @@ beforeEach(() => {
   mocks.can.mockResolvedValue(true);
   query.mockResolvedValue([]);
   const db = {
-    organization: { findFirst: vi.fn(async () => ({ vertical: 'RESTAURANT' })) },
+    organization: {
+      findFirst: vi.fn(async () => ({
+        vertical: 'RESTAURANT',
+        locale: 'ur',
+        timezone: 'Asia/Karachi',
+      })),
+    },
     restaurantBranch: { findFirst: vi.fn(async () => ({ id: 'branch-a' })) },
     $queryRawUnsafe: query,
   };
@@ -79,6 +85,8 @@ describe('composed Restaurant growth entry points', () => {
       status: 'AVAILABLE',
       items: [],
       truncated: false,
+      locale: 'ur',
+      timeZone: 'Asia/Karachi',
     });
     await expect(
       loadGrowthReview({ branchId: 'branch-a', insightId: 'insight-a' })

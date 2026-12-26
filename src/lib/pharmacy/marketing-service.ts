@@ -8,7 +8,9 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { z } from 'zod';
+import { detectReplyLocale, type AssistantReplyLocale } from '@/lib/ai/reply-locale';
 import { lockCustomerConsent } from './consent-writer';
+import { hasSensitiveClaim, hasUnfilledPlaceholder, hasUnsupportedOffer } from './customer-copy';
 import { readTenantMedicineNames } from './medicine-names';
 import {
   isQuietHour,
@@ -130,13 +132,40 @@ export class WhatsAppComplianceError extends MarketingWorkflowError {
 }
 const DAY = 86_400_000;
 
-export function validateMarketingBody(body: string) {
-  if (/prescription|condition|allerg|medicine|diagnos|patient|drug|\brx\b/i.test(body))
+// A standalone final instruction keeps "Stop by today" or "Do not reply STOP"
+// from satisfying consent requirements. Both Urdu forms are in use.
+const OPT_OUT = {
+  en: /(?:^|[.!?۔؟]\s*|\n\s*)reply\s+STOP(?:\s+at\s+any\s+time)?\s+to\s+opt[ -]out[.!]?$/iu,
+  ur: /(?:^|[.!?۔؟]\s*|\n\s*)(?:STOP\s+لکھ\s+کر\s+جواب\s+دیں|بند\s+کرنے\s+کے\s+لیے\s+STOP\s+لکھیں)[۔.!]?$/iu,
+};
+
+export function validateMarketingBody(body: string, locale?: AssistantReplyLocale) {
+  if (hasSensitiveClaim(body))
     throw new MarketingWorkflowError(
       'Use generic retail copy without clinical or medicine content.'
     );
-  if (!body.toUpperCase().includes('STOP'))
-    throw new MarketingWorkflowError('Include STOP opt-out instructions in the template.');
+  if (hasUnfilledPlaceholder(body))
+    throw new MarketingWorkflowError('Remove unfilled placeholders from the template.');
+  const copy = body.trim();
+  const language = OPT_OUT.ur.test(copy) ? 'ur' : 'en';
+  const instruction = OPT_OUT[language].exec(copy);
+  const message = copy.slice(0, instruction?.index).trim();
+  if (
+    !instruction ||
+    !/\p{L}/u.test(message) ||
+    detectReplyLocale(message) !== language ||
+    (locale && locale !== language)
+  )
+    throw new MarketingWorkflowError(
+      'End the message with STOP opt-out instructions in its language.'
+    );
+}
+
+/** Generic campaigns have no verified offer. Vouchers validate amounts separately. */
+export function validateMarketingTemplate(body: string, locale?: AssistantReplyLocale) {
+  validateMarketingBody(body, locale);
+  if (hasUnsupportedOffer(body))
+    throw new MarketingWorkflowError('Remove unsupported offers or discounts from the template.');
 }
 
 /** DEV-29: lint a marketing body against this tenant's catalogue names and the static list. */
@@ -152,6 +181,8 @@ export async function lintMarketingBody(
     catalogNames: await readTenantMedicineNames(db),
   });
   if (result.outcome === 'BLOCK') throw new WhatsAppComplianceError(result, subject, subjectId);
+  if (result.reasons.some((reason) => reason.code === 'HEALTH_CLAIM'))
+    throw new MarketingWorkflowError('Remove health claims from the message.');
   return result;
 }
 const whereScope = (scope: MarketingScope) => ({
@@ -196,10 +227,10 @@ export async function approveMarketingTemplate(
   now = new Date()
 ) {
   const parsed = marketingTemplateInput.parse(input);
-  validateMarketingBody(parsed.body);
   const featuredMedicineIds = [...new Set(parsed.featuredMedicineIds)];
   await assertPromotableTemplateItems(db, scope, featuredMedicineIds);
   const compliance = await lintMarketingBody(db, parsed.body, 'MARKETING_TEMPLATE', null);
+  validateMarketingTemplate(parsed.body);
   const id = await lockMarketingSubmission(db, scope, 'template', parsed.requestId);
   if (id) {
     const prior = await db.pharmacyMarketingTemplate.findFirst({
@@ -234,7 +265,7 @@ async function templateFor(db: ScopedDb, scope: MarketingScope, templateId: stri
   });
   if (!template || !template.approvedByUserId || !template.approvedAt)
     throw new MarketingWorkflowError('Select a reviewed template in this branch.');
-  validateMarketingBody(template.body);
+  validateMarketingTemplate(template.body);
   await assertPromotableTemplateItems(db, scope, template.featuredMedicineIds);
   return template;
 }

@@ -58,6 +58,7 @@ const DAILY_SELECT = {
   branch: { select: { name: true, timezone: true } },
   sourceDailyClose: {
     select: {
+      manualCardSummary: true,
       grossSales: true,
       netSales: true,
       compTotal: true,
@@ -110,6 +111,7 @@ type DailyRow = {
   updatedAt: Date;
   branch: { name: string; timezone: string };
   sourceDailyClose: {
+    manualCardSummary: Prisma.JsonValue | null;
     grossSales: Prisma.Decimal;
     netSales: Prisma.Decimal;
     compTotal: Prisma.Decimal;

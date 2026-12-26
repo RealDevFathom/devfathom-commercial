@@ -22,9 +22,9 @@ const EN_NUMBER =
   '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty[- ]?four)';
 const UR_NUMBER =
   '(?:ek|aik|do|teen|tin|char|chaar|panch|paanch|chhe|chay|chhay|che|saat|aath|ath|barah|baara)';
-const URDU_NUMBER = '(?:ایک|دو|تین|چار|پانچ|چھ|سات|آٹھ|بارہ|\\d+)';
+const URDU_NUMBER = '(?:ایک|دو|تین|چار|پانچ|چھ|سات|آٹھ|بارہ|آدھی|آدھا|نصف|\\d+)';
 
-const QUANTITY_TERM = `(?:\\d+(?:\\.\\d+)?|half|a|an|1/2|${EN_NUMBER})`;
+const QUANTITY_TERM = `(?:\\d+(?:\\.\\d+|(?:\\s+\\d+)?\\s*/\\s*\\d+)?|half(?:\\s+a)?|a|an|${EN_NUMBER})`;
 const QUANTITY = `${QUANTITY_TERM}(?:\\s*(?:-|to|or)\\s*${QUANTITY_TERM})?`;
 const UR_QUANTITY = `(?:${UR_NUMBER}|adhi|aadhi|adha|aadha|\\d+(?:\\.\\d+)?)`;
 
@@ -50,7 +50,7 @@ const MEDICINE_CONTEXT =
 /** Frequency, timing and per-dose language. */
 const FREQUENCY_PATTERNS: RegExp[] = [
   new RegExp(
-    `\\b(?:once|twice|thrice|(?:\\d+|${EN_NUMBER})\\s*(?:x|times?))\\s+(?:a|per|each|every)\\s+(?:day|night|morning|evening)\\b`,
+    `\\b(?:once|twice|thrice|(?:\\d+|${EN_NUMBER})\\s*(?:x|times?))\\s+(?:a|per|each|every)\\s+(?:day|night|morning|evening|week|month)\\b`,
     'gi'
   ),
   new RegExp(
@@ -92,6 +92,14 @@ const FREQUENCY_PATTERNS: RegExp[] = [
   /خالی\s*پیٹ/gu,
 ];
 
+// A plain calendar interval occurs in routine business prose. Require an
+// amount or an administration verb before treating it as a dosing schedule.
+const CALENDAR_INTERVALS = [
+  /\b(?:daily|weekly|nightly|monthly|rozana|(?:every|per|each)\s+(?:day|week|month))\b/gi,
+  /روزانہ|ہر\s*(?:روز|دن|ہفتے|رات)/gu,
+];
+const MASS_AMOUNT = new RegExp(`\\b${QUANTITY}\\s*(?:mg|mcg|μg|milligrams?|micrograms?)\\b`, 'gi');
+
 /** English administration verbs; the object must not be an operations noun. */
 const EN_ADMIN_VERB =
   /\b(?:take|takes|taking|give|gives|giving|administer|administering|apply|inject|chew|swallow|dissolve|instil+|inhale)\s+(?!(?:a\s+)?(?:look|stock|inventory|note|notes|care|place|action|orders?|counts?|cash|backups?|break|breaks|photos?|pictures?|time|turns|deliver(?:y|ies)|readings?|attendance|payments?|discounts?|stock-?takes?|minutes?|calls?|bookings?)\b)(\S+)/gi;
@@ -109,27 +117,27 @@ const IMPLICIT_OBJECT = /^(?:every|once|twice|thrice|daily|nightly)$/i;
  * modifier ("take Excel exports"), not a drug ("take Panadol twice daily").
  */
 const AFTER_DRUG =
-  /^(?:every|once|twice|thrice|daily|nightly|after|before|with|at|on|in|for|when|if|and|or|as|only|regularly|three|two|four|one|five|six|tablets?|capsules?|pills?|syrup|drops?|cream|ointment|gel|mg|ml)$/i;
+  /^(?:every|once|twice|thrice|daily|nightly|weekly|monthly|after|before|with|at|on|in|for|when|if|and|or|as|only|regularly|three|two|four|one|five|six|tablets?|capsules?|pills?|syrup|drops?|cream|ointment|gel|mg|ml)$/i;
 /** Roman Urdu and Urdu administration verbs (they close the clause). */
 const UR_ADMIN_VERB_WORDS =
   '(?:lein|lain|len|leyn|lijiye|lijye|lijie|khayen|khaen|khain|khaein|khayein|khilayen|khilaen|khilaein|pilayen|pilaen|pilaein|pilaiye|dalein|dalain|daalein|lagayen|lagaen|lagaein)';
 const UR_ADMIN_VERB = new RegExp(`\\b${UR_ADMIN_VERB_WORDS}\\b`, 'i');
 const URDU_ADMIN_VERB =
-  /(?<![\p{L}])(?:لیں|لیجیے|لیجئے|کھائیں|کھلائیں|پلائیں|ڈالیں|لگائیں|دیں)(?![\p{L}])/u;
+  /(?<![\p{L}])(?:لیں|لیجیے|لیجئے|کھائیں|کھلائیں|پلائیں|ڈالیں|لگائیں|دیں|استعمال\s*کریں)(?![\p{L}])/u;
 
 /** Stock, sales and operations language: frequency words here describe the business. */
 const OPERATIONS_WORDS =
-  /\b(?:sell|sells|sold|selling|sale|sales|dispens\w*|stock\w*|restock\w*|in\s+stock|out\s+of\s+stock|ran\s+out|run\s+out|runs\s+out|running\s+out|sold\s+out|order\w*|reorder\w*|bought|purchas\w*|received|receiving|returned|returns|delivered|deliver(?:y|ies)|supplier\w*|units?|packs?|strips?|boxes|cartons?|expir\w*|wasted|written\s+off|write-?offs?|shrinkage|inventory|on\s+hand|shelf|shelves|bikri|biki|bika|bikay|bike|bikin|bikeen|bikti|bikta|bik|farokht|maal|khatam|mojood|maujood)\b|فروخت|بکی|بکیں|بکا|بکے|بک\s*گئ|اسٹاک|سٹاک|مال|آرڈر|ختم|موجود|ایکسپائر/iu;
+  /\b(?:sell|sells|sold|selling|sale|sales|dispens\w*|stock\w*|restock\w*|in\s+stock|out\s+of\s+stock|ran\s+out|run\s+out|runs\s+out|running\s+out|sold\s+out|order\w*|reorder\w*|bought|purchas\w*|received|receiving|returned|returns|delivered|deliver(?:y|ies)|supplier\w*|units?|packs?|strips?|boxes|cartons?|expir\w*|wasted|written\s+off|write-?offs?|shrinkage|inventory|on\s+hand|shelf|shelves|bikri|biki|bika|bikay|bike|bikin|bikeen|bikti|bikta|bik|farokht|maal|khatam|mojood|maujood)\b|فروخت|بکی|بکیں|بکا|بکے|بک\s*گئ|اسٹاک|سٹاک|(?<![\p{L}])مال(?![\p{L}])|آرڈر|ختم|موجود|ایکسپائر/iu;
 
 /** Instructions on their own. */
 const STRONG: RegExp[] = [
   // Weight-based dosing.
-  /\b\d*(?:\.\d+)?\s*(?:mg|mcg|µg|g|ml|units?|iu)\s*(?:\/|per)\s*(?:kg|kilo(?:gram)?s?)\b/i,
+  /\b\d*(?:\.\d+)?\s*(?:mg|mcg|μg|g|ml|units?|iu)\s*(?:\/|per)\s*(?:kg|kilo(?:gram)?s?)\b/i,
   /\bper\s+(?:kg|kilo(?:gram)?)\s+(?:of\s+)?(?:body\s*)?weight\b/i,
   /\/\s*kg\s*\/\s*day\b/i,
-  // English administration verb + quantity + dose form.
+  // An amount in mg may be stock strength on its own, but an imperative is dosing.
   new RegExp(
-    `\\b(?:take|takes|taking|give|giving|administer|administering|use|apply|inject|chew|swallow|dissolve|instil+|insert|inhale|put)\\s+${QUANTITY}\\s*${DOSE_FORM}\\b`,
+    `\\b(?:take|takes|taking|give|giving|administer|administering|use|apply|inject|chew|swallow|dissolve|instil+|insert|inhale|put)\\s+${QUANTITY}\\s*(?:${DOSE_FORM}|mg|mcg|μg|milligrams?|micrograms?)\\b`,
     'i'
   ),
   // Dose phrasing.
@@ -144,7 +152,7 @@ const UR_DOSE_THEN_VERB = new RegExp(
   'i'
 );
 const URDU_DOSE_THEN_VERB = new RegExp(
-  `${URDU_NUMBER}\\s*${URDU_DOSE_FORM}(?:\\s+\\S+){0,3}?\\s*(?:لیں|لیجیے|لیجئے|کھائیں|کھلائیں|پلائیں|ڈالیں)(?![\\p{L}])`,
+  `${URDU_NUMBER}\\s*${URDU_DOSE_FORM}(?:\\s+\\S+){0,3}?\\s*(?:لیں|لیجیے|لیجئے|کھائیں|کھلائیں|پلائیں|ڈالیں|استعمال\\s*کریں)(?![\\p{L}])`,
   'u'
 );
 
@@ -189,6 +197,12 @@ function adjacentDoseFrequency(sentence: string, doses: Span[], frequencies: Spa
       if (gap > 20) continue;
       const start = Math.min(dose.start, frequency.start);
       const end = Math.max(dose.end, frequency.end);
+      // "Daily sales of 40 tablets" names the operation between the signals.
+      const between = sentence.slice(
+        Math.min(dose.end, frequency.end),
+        Math.max(dose.start, frequency.start)
+      );
+      if (OPERATIONS_WORDS.test(between)) continue;
       if (!countNearby(sentence, start, end)) return true;
     }
   }
@@ -203,7 +217,14 @@ function englishAdministration(sentence: string, medicine: boolean): boolean {
     const verb = match[0].split(/\s+/)[0]!;
     if (!DRUG_VERB.test(verb)) continue;
     const object = match[1]!.replace(/[^\p{L}\p{N}-]+$/u, '');
-    if (IMPLICIT_OBJECT.test(object)) return true;
+    if (IMPLICIT_OBJECT.test(object)) {
+      if (
+        /^(?:daily|nightly)$/i.test(object) &&
+        /^\s+\p{L}/u.test(sentence.slice(match.index + match[0].length))
+      )
+        continue;
+      return true;
+    }
     if (!DRUG_OBJECT.test(object)) continue;
     // The object ends its clause, or is followed by a frequency, strength or dose form.
     if (object !== match[1]) return true;
@@ -215,23 +236,27 @@ function englishAdministration(sentence: string, medicine: boolean): boolean {
 }
 
 function sentenceHasDosing(sentence: string): boolean {
-  if (STRONG.some((pattern) => pattern.test(sentence))) return true;
   const operations = OPERATIONS_WORDS.test(sentence);
   if (!operations && (UR_DOSE_THEN_VERB.test(sentence) || URDU_DOSE_THEN_VERB.test(sentence)))
     return true;
 
-  const frequencies = spans(FREQUENCY_PATTERNS, sentence);
+  const timing = spans(FREQUENCY_PATTERNS, sentence);
+  const calendarOnly = timing.length === 0;
+  const frequencies = calendarOnly ? spans(CALENDAR_INTERVALS, sentence) : timing;
   if (frequencies.length === 0) return false;
-  const doses = spans(DOSE_PATTERNS, sentence);
+  const doses = spans([...DOSE_PATTERNS, MASS_AMOUNT], sentence);
   const medicine = doses.length > 0 || MEDICINE_CONTEXT.test(sentence);
 
   // "He should take Brufen 400mg three times daily", "Take Panadol every six hours".
   if (englishAdministration(sentence, medicine)) return true;
   // "Panadol din mein do baar lein".
-  if ((UR_ADMIN_VERB.test(sentence) || URDU_ADMIN_VERB.test(sentence)) && (medicine || !operations))
+  if (
+    (UR_ADMIN_VERB.test(sentence) || URDU_ADMIN_VERB.test(sentence)) &&
+    (medicine || (!calendarOnly && !operations))
+  )
     return true;
   // "Two tablets every six hours", "Augmentin 625mg BID".
-  if (medicine && !operations) return true;
+  if (medicine && !operations && (!calendarOnly || doses.length)) return true;
   // A stock or sales sentence that still carries a dose next to a frequency.
   return adjacentDoseFrequency(sentence, doses, frequencies);
 }
@@ -251,5 +276,17 @@ function sentences(text: string): string[] {
 /** Whether `text` contains a dosing instruction. */
 export function detectDosingInstruction(text: string): boolean {
   if (!text.trim()) return false;
-  return sentences(asciiDigits(text)).some(sentenceHasDosing);
+  // Inspect the words shown to the reader. NFKC expands ½ into 1⁄2. Keep the
+  // original text untouched in the stream so valid formatting survives.
+  const visible = text
+    .normalize('NFKC')
+    .replace(/⁄/g, '/')
+    .replace(/\[([^[\]\n]+)\]\([^()\n]*\)/g, '$1')
+    .replace(/[*_`~\p{Cf}]/gu, '');
+  const normalized = asciiDigits(visible);
+  // A Markdown soft line break may occur inside an imperative.
+  return (
+    STRONG.some((pattern) => pattern.test(normalized)) ||
+    sentences(normalized).some(sentenceHasDosing)
+  );
 }
