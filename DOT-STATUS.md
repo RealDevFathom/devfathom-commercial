@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 08:15 PKT — Pharmacy QA candidate opened
+
+[PR #3009](https://github.com/RealDevFathom/devfathom-commercial/pull/3009) `7699a9421ed60dd9d8030b9b3391473348111084` is open against develop. PR covers ten prior QA findings and two user stories: Finance report scope and dates, pharmacist review, controlled register references, payment self-approval notices and checkout/receipt reconciliation. Two protections already on develop were retested. PR reports 562 focused tests, 72 PostgreSQL tests, passing build and TypeScript, and 192 synthetic layout combinations. No live money movement, physical printing, or human screen-reader verification. Main should reconcile Finance, Counter and clinical ownership and verify exact current-base evidence before integration. No duplicate work or merge started.
+
+Snapshot: 36 issues and 38 PRs open; 65 merged into develop and nine issues closed since Dec 19. No new merge or closure; 0 tracked turns running or queued.
+
 ## 26 December 2026 · 08:05 PKT — Agency merge; University and Hotel candidates
 
 - [PR #3006](https://github.com/RealDevFathom/devfathom-commercial/pull/3006) merged into develop at `4d658311f99403edc3f86868ae96d51aed4f3b7d`. PR reports passing full TypeScript, production build, 14 Chromium acceptance/invoice cases and 368 layouts. Its migration is now on develop; Main must reconcile the matching timestamp still on University LMS #3002 before combining.
