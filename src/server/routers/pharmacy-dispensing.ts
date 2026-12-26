@@ -222,21 +222,39 @@ export const pharmacyDispensingRouter = router({
       ctx.entitlements?.organizationId,
       items.map((item) => item.prescriptionLineId)
     );
+    // The review references its sale line by id. Only read bill status for those scoped lines.
+    const lines = await ctx.db.pharmacySaleLine.findMany({
+      where: {
+        organizationId: ctx.entitlements?.organizationId,
+        id: { in: items.map((item) => item.saleLineId) },
+      },
+      select: { id: true, sale: { select: { status: true } } },
+    });
+    const billStatus = new Map(lines.map(({ id, sale }) => [id, sale.status]));
     return {
       currentUserId: user.id,
-      items: items.map((item) => ({
-        ...item,
-        release: reviewReleaseState(
-          reviewRelease(latestGatingOf(item.decisions), lineRefusals.get(item.prescriptionLineId))
-        ),
-        line: {
-          ...item.line,
-          prescription: {
-            prescriber: item.line.prescription.prescriber,
-            patient: canViewPatients ? item.line.prescription.patient : { displayName: null },
+      items: items.map((item) => {
+        const decision = latestGatingOf(item.decisions);
+        const release = reviewReleaseState(
+          reviewRelease(decision, lineRefusals.get(item.prescriptionLineId))
+        );
+        const status = billStatus.get(item.saleLineId) ?? null;
+        return {
+          ...item,
+          release,
+          billStatus: status,
+          // As in pharmacy_rx_review_pending, a refusal needs action only on a live bill.
+          awaitingReview:
+            !decision || (release === 'refused' && (status === 'OPEN' || status === 'HELD')),
+          line: {
+            ...item.line,
+            prescription: {
+              prescriber: item.line.prescription.prescriber,
+              patient: canViewPatients ? item.line.prescription.patient : { displayName: null },
+            },
           },
-        },
-      })),
+        };
+      }),
     };
   }),
   // DEV-35: the substitution workspace opens for a dispensing pharmacist or a

@@ -106,6 +106,24 @@ it('#2396 refreshes only the saved photo’s tender without retrying or printing
   }
 });
 
+it('keeps one thermal printer when a playback-enabled counter changes sales', async () => {
+  const input = props({ branchId: 'branch-1' });
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ branches: ['branch-1'] }));
+  try {
+    const view = render(<CounterReceiptView {...input} />);
+    await screen.findByRole('button', { name: 'Watch recording' });
+    const next = { ...input.receipt!, saleId: 'sale-2', receiptNumber: 13 };
+    view.rerender(<CounterReceiptView {...input} receipt={next} />);
+    expect(screen.getAllByText('Thermal print queue')).toHaveLength(1);
+    expect(thermal.props).toHaveBeenLastCalledWith(expect.objectContaining({ saleId: 'sale-2' }));
+    expect(screen.getByRole('button', { name: 'Watch recording' })).toBeVisible();
+  } finally {
+    request.mockRestore();
+  }
+});
+
 it('keeps payment photos separate from playback of the settled sale', async () => {
   const input = props({ branchId: 'branch-1' });
   input.receipt!.tenders = [

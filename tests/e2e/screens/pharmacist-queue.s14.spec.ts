@@ -267,7 +267,7 @@ for (const width of widths) {
       await expect(empty.or(waiting)).toBeVisible({ timeout: 30_000 });
       const action = (await empty.isVisible())
         ? main.getByRole('link', { name: 'Go to Counter', exact: true })
-        : main.getByRole('button', { name: 'Sign', exact: true });
+        : main.locator('button[aria-current="true"]');
       await expect(action).toBeVisible();
       await expect(screen.locator('html')).toHaveAttribute('data-theme', theme);
       await screen.evaluate(() => document.fonts.ready);
@@ -349,6 +349,9 @@ async function openSyntheticReview(context: BrowserContext, ownerCookies: OwnerC
           {
             id: 'review_pharmacy_s14_fixture',
             requestedByUserId: PHARMACY_E2E.cashierId,
+            release: 'in review',
+            awaitingReview: true,
+            billStatus: 'OPEN',
             line: {
               medicine: { productName: 'Sample medicine' },
               directions: 'Sample directions for visual testing only.',

@@ -4,7 +4,10 @@ import { validPayeeCharacters, payeeCharacterMessage } from '@/lib/pharmacy/acco
 import { revalidatePath } from 'next/cache';
 import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
-import { supplierPaymentRefusalNotice } from '@/lib/pharmacy/action-error-message';
+import {
+  PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE,
+  supplierPaymentRefusalNotice,
+} from '@/lib/pharmacy/action-error-message';
 import { AP_INVOICE_MAX_MINOR } from '@/lib/pharmacy/accounts/ap-invoices-schema';
 import { parseMajorToMinor } from '@/lib/pharmacy/khata-payment-slip';
 import { workspaceInstantFromInput } from '@/lib/timezone';
@@ -64,8 +67,7 @@ function failure(error: unknown, reasons: Record<string, string>, fallback: stri
   if (error instanceof TRPCError && ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code)) {
     return {
       status: 'error' as const,
-      message:
-        'Only an owner with Pharmacy Finance access to this branch can record supplier expense invoices and payments.',
+      message: PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE,
     };
   }
   const reason = error instanceof TRPCError ? reasons[error.message] : undefined;

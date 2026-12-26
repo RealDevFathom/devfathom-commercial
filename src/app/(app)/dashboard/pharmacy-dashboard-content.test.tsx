@@ -18,6 +18,7 @@ const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
 
 const state = vi.hoisted(() => ({
   search: '',
+  tradeToday: '2026-10-31',
   comparisonInput: undefined as unknown,
   tradeInputs: [] as unknown[],
   tradeError: null as { message: string; data: { code: string } } | null,
@@ -84,6 +85,7 @@ vi.mock('@/lib/trpc', () => ({
             state.loadingSeries || state.tradeError?.data.code === 'PRECONDITION_FAILED'
               ? undefined
               : {
+                  today: state.tradeToday,
                   points: state.series,
                   cashRefundTotalsOnly: state.cashRefundTotalsOnly,
                   closedDays: 2,
@@ -561,6 +563,7 @@ it('plots the report’s cumulative expiry values for the next 30, 60 and 90 day
 
 describe('owner chart dashboard', () => {
   beforeEach(() => {
+    state.tradeToday = '2026-10-31';
     state.branches = query({
       owner: true,
       branches: [
@@ -614,9 +617,59 @@ describe('owner chart dashboard', () => {
     const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
     const bars = within(chart).getAllByRole('button', { name: /sales Rs/ });
     expect(bars).toHaveLength(30);
+    for (const bar of bars) {
+      expect(bar.getAttribute('aria-label')?.startsWith(bar.textContent + ', ')).toBe(true);
+    }
+    expect(bars[0]).toHaveAccessibleName(/T 1, Thu 1 Oct 2026: sales Rs\s100, margin Rs\s20/);
     fireEvent.focus(bars[0]!);
     expect(within(chart).getByRole('status')).toHaveTextContent('Rs 100');
     expect(screen.getByRole('button', { name: 'Live' })).toHaveAttribute('aria-pressed', 'true');
+  });
+  it('uses the printed date once in the accessible name of a seven-day chart', () => {
+    state.series = state.series.slice(0, 7);
+    show();
+    const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
+    const first = within(chart).getAllByRole('button')[0];
+    expect(first).toHaveTextContent('Thu 1 Oct');
+    expect(first).toHaveAccessibleName(/^Thu 1 Oct 2026: sales Rs\s100, margin Rs\s20$/);
+  });
+  it('reconciles fractional amounts on tiles, chart, and branch comparison without rounding to rupees', () => {
+    Object.assign(state.series.at(-1)!, {
+      salesMinor: 123449,
+      marginMinor: 4075,
+      refundsMinor: 1250,
+      cashVarianceMinor: -51,
+    });
+    Object.assign(state.compare[0]!, { salesMinor: 123449, marginMinor: 4075 });
+    show();
+    for (const [label, amount] of [
+      ['Sales today', 'Rs 1,234.49'],
+      ['Margin today', 'Rs 40.75'],
+      ['Refunds today', 'Rs 12.50'],
+      ['Cash over or short', '−Rs 0.51'],
+    ] as const) {
+      expect(screen.getByText(label).nextElementSibling).toHaveTextContent(amount);
+    }
+    const chart = within(screen.getByRole('region', { name: 'Sales and margin by day' }));
+    expect(chart.getByRole('status')).toHaveTextContent('Sales Rs 1,234.49');
+    expect(chart.getByRole('status')).toHaveTextContent('Margin Rs 40.75');
+    expect(chart.getAllByRole('button').at(-1)).toHaveAccessibleName(
+      /sales Rs\s1,234\.49, margin Rs\s40\.75$/
+    );
+    const comparison = within(screen.getByRole('table', { name: 'Branches today' }));
+    expect(comparison.getByRole('row', { name: /^Main / })).toHaveTextContent('Rs 1,234.49');
+  });
+  it('reports current business-day sales instead of ranking earlier days without sales', () => {
+    state.tradeToday = '2026-10-30';
+    state.series = state.series.map((point) => ({
+      ...point,
+      salesMinor: point.date === state.tradeToday ? 9400 : 0,
+    }));
+    show();
+    const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
+    expect(chart).toHaveTextContent('Sales today total Rs 94. No earlier sales to compare.');
+    expect(chart).not.toHaveTextContent('was the best day');
+    expect(within(chart).getByRole('status')).toHaveTextContent('Today so far');
   });
   it('opens Live for today by default and asks the server for exactly that', () => {
     show();
@@ -848,7 +901,9 @@ describe('owner chart dashboard', () => {
     state.search = 'view=live&preset=last-month';
     show();
     const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
-    expect(chart).toHaveTextContent('A typical day brings in Rs 115. Fri 30 Oct was the best day.');
+    expect(chart).toHaveTextContent(
+      'A typical day brings in Rs 114.50. Fri 30 Oct was the best day.'
+    );
     expect(chart).not.toHaveTextContent('No sales recorded in this period.');
   });
   it('shows an empty trading day and no invented comparison for a new business', () => {

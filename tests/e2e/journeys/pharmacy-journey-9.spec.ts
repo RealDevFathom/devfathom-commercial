@@ -284,7 +284,7 @@ for (const [width, height, isMobile] of [
             await ownQueue.goto('/pharmacy/pharmacist-queue');
             await selectReview(ownQueue, patientName, directions);
             await expect(ownQueue.getByRole('note')).toContainText(
-              'the cashier who requested this review cannot approve or sign it'
+              'You requested this check and cannot approve or sign it here.'
             );
             await expect(ownQueue.getByRole('button', { name: 'Sign', exact: true })).toHaveCount(
               0
@@ -313,6 +313,20 @@ for (const [width, height, isMobile] of [
             await reviewPage.getByRole('button', { name: 'Sign', exact: true }).click();
             await reviewPage.getByRole('button', { name: 'Confirm sign', exact: true }).click();
             await expect(history.getByText('Signed release', { exact: true })).toBeVisible();
+            await reviewPage.reload();
+            await selectReview(reviewPage, patientName, directions);
+            const waiting = reviewPage.getByRole('list', { name: 'Waiting' });
+            const reviewed = reviewPage.getByRole('list', { name: 'Review history' });
+            await expect(waiting).not.toContainText(patientName);
+            const signed = reviewed.getByRole('button', { name: new RegExp(patientName) });
+            await expect(signed).toContainText('signed');
+            await expect(signed).toContainText('Open bill');
+            await expect(reviewPage.getByRole('button', { name: /^(Sign|Refuse)$/ })).toHaveCount(
+              0
+            );
+            await expect(
+              reviewPage.getByRole('button', { name: 'Add a clinical update' })
+            ).toBeVisible();
           } finally {
             await reviewer.close();
           }

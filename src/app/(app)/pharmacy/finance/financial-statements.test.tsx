@@ -34,7 +34,9 @@ async function renderJournal(
       timeZone: 'Asia/Karachi',
       dayEnd,
       caller: {
-        financialStatements: async () => ({
+        financialStatements: async ({ from, to }: { from: string; to: string }) => ({
+          from,
+          to,
           accounts: [],
           cashflow: [],
           profitAndLoss: [],
@@ -66,6 +68,11 @@ describe('accounting journal presentation', () => {
   });
   it('looks an entry up from the branch day-end hour, so an entry after midnight is inside the window', async () => {
     const container = await renderJournal({}, undefined, 4);
+    expect(container.textContent).toContain('From (04:00, PKT)');
+    expect(container.textContent).toContain('Until (04:00, PKT, not included)');
+    expect(container.textContent).toContain(
+      '3 Nov 2026, 4:00 AM PKT to 5 Nov 2026, 4:00 AM PKT (end exclusive)'
+    );
     const link = [...container.querySelectorAll('a')].find(
       (a) => a.textContent === 'Look up this entry'
     )!;

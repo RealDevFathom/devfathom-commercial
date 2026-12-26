@@ -26,7 +26,9 @@ async function render(journalLabels?: unknown) {
       from: '2026-11-03',
       to: '2026-11-05',
       caller: {
-        financialStatements: async () => ({
+        financialStatements: async ({ from, to }: { from: string; to: string }) => ({
+          from,
+          to,
           accounts: [],
           cashflow: [],
           profitAndLoss: [],

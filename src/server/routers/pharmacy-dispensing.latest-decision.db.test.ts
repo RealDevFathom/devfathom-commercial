@@ -997,6 +997,12 @@ describeIfDatabase('what counts as awaiting review (DEV-1071)', () => {
           SELECT pharmacy_rx_review_pending(${ids.org}, ${bill.reviewItemId}) AS pending`;
         const onTile = (scope.id as { in: string[] }).in.includes(bill.reviewItemId);
         expect(onTile).toBe(rule!.pending);
+        const queue = await pharmacyDispensingRouter
+          .createCaller({ db, ...context(ids.p1) } as never)
+          .reviewQueue();
+        expect(queue.items.find((item) => item.id === bill.reviewItemId)?.awaitingReview).toBe(
+          onTile
+        );
         return onTile;
       },
       { timeout: 60_000, userId: ids.p1 }

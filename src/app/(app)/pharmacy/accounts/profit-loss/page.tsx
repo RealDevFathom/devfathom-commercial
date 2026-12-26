@@ -1,4 +1,7 @@
-import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
+import {
+  MAX_PHARMACY_REPORT_DAYS,
+  operationalReportsHref,
+} from '@/lib/pharmacy/operational-reports-href';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -13,7 +16,11 @@ import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
 import { ProfitAndLossReport } from './report';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
-import { pharmacyCalendarDayOffset, pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
+import {
+  pharmacyCalendarDayOffset,
+  pharmacyCalendarDayRange,
+  shiftPharmacyDay,
+} from '@/lib/pharmacy/business-day';
 import { plainReportSource } from '@/lib/pharmacy/report-labels';
 
 export const metadata: Metadata = { title: 'Profit and loss · Pharmacy accounts' };
@@ -86,6 +93,10 @@ export default async function ProfitAndLossPage({
   }
   const { from, to } = defaults();
   const zone = timeZone ? workspaceZoneLabel(timeZone) : 'workspace timezone';
+  // Operational reports include their final date. Count calendar days across clock changes.
+  const tooLong =
+    result && Date.parse(to) - Date.parse(from) > MAX_PHARMACY_REPORT_DAYS * 86_400_000;
+  const reportBranch = branches.find((branch) => branch.id === branchId)?.id;
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -93,14 +104,27 @@ export default async function ProfitAndLossPage({
         heading="Profit and loss"
         description="Posted-ledger result by recorded currency, before unrecorded tax and other sources."
       />
-      <Link
-        className="text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
-        href={operationalReportsHref(query)}
-      >
-        Back to reports
-      </Link>
+      {tooLong ? (
+        <p role="status" className="text-sm text-text-muted">
+          Choose a period of {MAX_PHARMACY_REPORT_DAYS} days or less to open operational reports.
+        </p>
+      ) : (
+        <Link
+          className="text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
+          href={operationalReportsHref({
+            branch: reportBranch,
+            ...(result ? { from, to: shiftPharmacyDay(to, -1) } : {}),
+          })}
+        >
+          Back to reports
+        </Link>
+      )}
       <SectionCard title="Branch and posting window">
-        <form action="/pharmacy/accounts/profit-loss" className="flex flex-wrap items-end gap-3">
+        <form
+          action="/pharmacy/accounts/profit-loss"
+          method="get"
+          className="flex flex-wrap items-end gap-3"
+        >
           <label className="grid min-w-0 max-w-full gap-2 text-sm">
             Branch
             <StudioSelect
@@ -129,7 +153,7 @@ export default async function ProfitAndLossPage({
             To, exclusive ({zone})
             <Input className="min-h-11" name="to" type="date" defaultValue={to} required />
           </label>
-          <Button className="min-h-11" disabled={!branches.length}>
+          <Button type="submit" size="touch" disabled={!branches.length}>
             Read profit and loss
           </Button>
         </form>

@@ -288,9 +288,11 @@ describe('financial statements on the organisation clock', () => {
       renderToStaticMarkup(
         await FinancialStatements({
           caller: {
-            financialStatements: async (input: unknown) => {
+            financialStatements: async (input: { from: string; to: string }) => {
               caller.financialStatements(input);
               return {
+                from: input.from,
+                to: input.to,
                 accounts: [],
                 cashflow: [],
                 profitAndLoss: [],

@@ -106,11 +106,21 @@ function reportActionRedirect(
   copy.set(kind, state);
   return `/pharmacy/reports?${copy.toString()}`;
 }
-/** Keeps the report's branch scope on a metric drill-through (DEV-58). */
-function scopedDrillThrough(path: string, branch: string | undefined) {
-  if (!branch) return path;
+/** Stock filters belong to operations. Adding them to visual reports would switch views. */
+function scopedDrillThrough(path: string, filters: URLSearchParams) {
   const url = new URL(path, 'https://reports.invalid');
-  url.searchParams.set('branch', branch);
+  const operations = url.pathname === '/pharmacy/reports/operations';
+  const period = ['branch', 'from', 'to'];
+  const names = operations
+    ? [...period, 'supplier', 'ingredient', 'batch']
+    : url.pathname === '/pharmacy/reports'
+      ? period
+      : ['branch'];
+  for (const name of names) {
+    const value = filters.get(name);
+    if (value || (operations && name === 'branch' && value === ''))
+      url.searchParams.set(name, value);
+  }
   return `${url.pathname}${url.search}`;
 }
 
@@ -1086,7 +1096,7 @@ export default async function PharmacyReportsPage({
               </div>
               <Link
                 className="mt-4 inline-flex text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                href={operationalReportsHref({ ...query, branch })}
+                href={scopedDrillThrough('/pharmacy/reports/operations', returnQuery)}
               >
                 {screenCopy.reports.backToOverview}
               </Link>
@@ -1609,7 +1619,7 @@ export default async function PharmacyReportsPage({
                           {contract.drillThrough ? (
                             <Link
                               className="mt-2 inline-flex text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              href={scopedDrillThrough(contract.drillThrough, branch)}
+                              href={scopedDrillThrough(contract.drillThrough, returnQuery)}
                             >
                               {screenCopy.reports.drillThrough}
                             </Link>

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
 // the person reaches every branch the page lists.
-const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+const reachMock = vi.hoisted((): { reaches: (id: string) => boolean } => ({ reaches: () => true }));
 vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
   reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
@@ -253,6 +253,67 @@ describe('finance parent GET filter round-trip', () => {
 });
 
 describe('shared Finance posting window', () => {
+  it('submits both statement dates for the working branch and starts the new window on page one', async () => {
+    const preserved = {
+      branch: 'branch_2',
+      ledgerAt: '2026-09-01',
+      ledgerBy: 'product',
+      profitBy: 'item',
+      marginFrom: '2026-08-01',
+      marginTo: '2026-08-15',
+    };
+    const initial = await PharmacyFinancePage({
+      searchParams: Promise.resolve({ ...preserved, journalPage: '3', notice: 'old notice' }),
+    });
+    const read = async ({ from, to, page }: { from: string; to: string; page: number }) => ({
+      from,
+      to,
+      page,
+      accounts: [],
+      cashflow: [],
+      profitAndLoss: [],
+      journalCount: 55,
+      freshness: { retrievedAt: new Date() },
+      journal: [],
+    });
+    mocks.financialStatements.mockImplementationOnce(read).mockImplementationOnce(read);
+    const form = getForm(await FinancialStatements(sectionProps(initial, FinancialStatements)));
+    form.querySelector<HTMLInputElement>('[name="ledgerFrom"]')!.value = '2026-11-01';
+    form.querySelector<HTMLInputElement>('[name="ledgerTo"]')!.value = '2026-11-08';
+    let submitted: Query = {};
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitted = submit(form);
+    });
+    document.body.append(form);
+    form.querySelector('button')!.click();
+    form.remove();
+    expect(submitted).toEqual({ ...preserved, ledgerFrom: '2026-11-01', ledgerTo: '2026-11-08' });
+
+    const next = await PharmacyFinancePage({ searchParams: Promise.resolve(submitted) });
+    const statements = await FinancialStatements(sectionProps(next, FinancialStatements));
+    expect(mocks.financialStatements).toHaveBeenLastCalledWith({
+      branchId: 'branch_2',
+      from: '2026-11-01T00:00:00Z',
+      to: '2026-11-08T00:00:00Z',
+      page: 1,
+    });
+    expect(sectionProps(next, LedgerReportsSection)).toMatchObject({
+      from: '2026-11-01',
+      to: '2026-11-08',
+    });
+    const container = document.createElement('div');
+    container.innerHTML = renderToStaticMarkup(statements);
+    expect(container.textContent).toContain(
+      '1 Nov 2026, 12:00 AM UTC to 8 Nov 2026, 12:00 AM UTC (end exclusive)'
+    );
+    const nextPage = container.querySelector<HTMLAnchorElement>('nav a')!;
+    expect(Object.fromEntries(new URL(nextPage.href).searchParams)).toEqual({
+      ...submitted,
+      journalPage: '2',
+    });
+  });
+
   it.each([
     [{}, '2026-08-13', '2026-09-13'],
     [{ ledgerFrom: '2026-09-01' }, '2026-09-01', '2026-09-13'],
@@ -286,6 +347,38 @@ describe('shared Finance posting window', () => {
       at: '2026-09-12T00:00:00.000Z',
     });
   });
+});
+
+it('describes the audited self-approval exception on the supplier draft posting action', async () => {
+  mocks.workspace.mockResolvedValue({
+    ...(await mocks.workspace()),
+    maySelfApproveSupplierPayment: true,
+    transactions: [
+      {
+        id: 'pending-supplier',
+        reference: 'PAY-1',
+        kind: 'SUPPLIER_PAYMENT',
+        amountMinor: 1000,
+        currency: 'PKR',
+        status: 'PENDING',
+        supplierDraftFunding: 'CASH',
+      },
+    ],
+  });
+  const root = document.createElement('div');
+  root.innerHTML = renderToStaticMarkup(
+    await PharmacyFinancePage({
+      searchParams: Promise.resolve({ branch: 'branch_1' }),
+    })
+  );
+  const submit = root.querySelector(
+    'button[aria-describedby="supplier-approval-pending-supplier"]'
+  );
+  expect(submit?.textContent).toBe('Post payment');
+  expect(root.querySelector('#supplier-approval-pending-supplier')?.textContent).toContain(
+    'self-approved'
+  );
+  expect(submit?.closest('form')?.querySelector('[name="pin"]')).toBeNull();
 });
 
 describe('DEV-103 native AP payments in recent transactions', () => {
@@ -354,6 +447,7 @@ it('keeps one set of payment actions when an exact draft lookup also matches a r
     branchId: 'branch_1',
     draftReference: 'PAY-RECENT',
   });
+  expect(html).toContain('If you recorded this draft, another person must post the payment.');
   expect(html).toContain('This draft is in Recent transactions below.');
   expect(html.match(/>Post payment<\/button>/g)).toHaveLength(1);
   expect(html.match(/>Cancel draft<\/button>/g)).toHaveLength(1);
