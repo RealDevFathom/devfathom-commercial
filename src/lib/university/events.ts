@@ -1,4 +1,4 @@
-import { eventModule } from './connector-topics';
+import { deliveryPolicy, eventModule } from './connector-topics';
 export { eventModule } from './connector-topics';
 import type { UniversityContext, UniversityOffice } from './office-types';
 
@@ -50,14 +50,24 @@ export const integrationOffice: UniversityOffice = {
       run: async (ctx, input) => {
         if (!/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/.test(input.kind) || !eventModule(input.kind))
           throw new Error('Enter a supported event kind.');
+        // One token owns the topic. Outbound deliveries must poll and acknowledge
+        // the pending queue. Inbound commands only need write access.
+        const outbound = Boolean(deliveryPolicy(input.kind));
         const assigned = await ctx.db.$executeRaw`
         INSERT INTO university_connector_topics (organization_id, kind, token_id)
-        SELECT ${ctx.organizationId}, ${input.kind}, id FROM api_tokens
-         WHERE "organizationId" = ${ctx.organizationId} AND id = ${input.tokenId}
-         AND ('university:integrations:read' = ANY(scopes) OR 'university:integrations:write' = ANY(scopes))
+        SELECT t."organizationId", ${input.kind}, t.id FROM api_tokens t
+        JOIN users u ON (u."organizationId",u.id)=(t."organizationId",t."userId")
+         WHERE t."organizationId" = ${ctx.organizationId} AND t.id = ${input.tokenId}
+         AND u.status = 'ACTIVE' AND (t."expiresAt" IS NULL OR t."expiresAt" > now())
+         AND 'university:integrations:write' = ANY(t.scopes)
+         AND (NOT ${outbound} OR 'university:integrations:read' = ANY(t.scopes))
         ON CONFLICT (organization_id, kind) DO UPDATE SET token_id = excluded.token_id`;
         if (!assigned)
-          throw new Error('Select a university integration token with integration access.');
+          throw new Error(
+            outbound
+              ? 'Select an unexpired token for an active staff member with university:integrations:read and university:integrations:write.'
+              : 'Select an unexpired token for an active staff member with university:integrations:write.'
+          );
         return { kind: input.kind, tokenId: input.tokenId };
       },
     },

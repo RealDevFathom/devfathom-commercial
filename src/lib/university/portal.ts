@@ -361,6 +361,7 @@ export async function getPortalHome(mode: 'apply' | 'student') {
           : [];
       return {
         institution: org.displayName,
+        admissionsEnabled: hasModule(ent, 'university-admissions'),
         financeEnabled: hasModule(ent, 'university-finance'),
         person,
         support,
