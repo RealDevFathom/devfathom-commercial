@@ -87,6 +87,9 @@ export const hotelJourneysRouter = router({
     const where = journeyScope(p);
     const stay = await guestStay(ctx.db, p, input.reservationId);
     const finance = await mayPost(ctx, input.branchId);
+    // A stay can have one offer per extra. Completed and expired offers
+    // stay visible in history but cannot be prepared a second time.
+    const offered = new Set(stay.offers.map((offer) => offer.extraId));
     const extras = await ctx.db.hotelExtra.findMany({
       where: { ...where, active: true, upsellable: true, recurring: 'NONE' },
       select: {
@@ -128,6 +131,7 @@ export const hotelJourneysRouter = router({
       canOffer: stay.status === 'CONFIRMED' && stay.arrivalDate >= new Date(businessDate(p)),
       consents: latestGuestConsents(stay.primaryGuest.consentEvents),
       extras: extras.flatMap((e) => {
+        if (offered.has(e.id)) return [];
         const price = hotelOfferPrice(e);
         return price
           ? [{ id: e.id, name: e.name, amount: price.grossMinor, currency: stay.currency }]

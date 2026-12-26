@@ -301,6 +301,12 @@ describe('HotelInventoryPanel', () => {
     mount(view({ enabled: [] }));
     expect(screen.queryByRole('form', { name: 'Add a room type' })).not.toBeInTheDocument();
     expect(screen.getByText(/not configured to sell rooms, beds or units/)).toBeInTheDocument();
+    expect(screen.queryByRole('form', { name: 'Add a room' })).not.toBeInTheDocument();
+    cleanup();
+    mount(view({ enabled: [], rooms: [], roomTypes: [] }));
+    expect(
+      screen.queryByText(/Add a room type first|Add the first one|Add the rooms sold/)
+    ).not.toBeInTheDocument();
   });
 
   it('refuses a non-numeric occupancy locally and lands server field errors under their inputs', () => {
@@ -558,8 +564,9 @@ describe('HotelInventoryPanel', () => {
         target: { value: 'OUT_OF_SERVICE' },
       }
     );
+    expect(within(block).getByText('Withheld on purpose.')).toBeVisible();
     fireEvent.change(within(block).getByLabelText('From'), { target: { value: '2026-11-01' } });
-    fireEvent.change(within(block).getByLabelText('Back on sale from'), {
+    fireEvent.change(within(block).getByLabelText('Block ends on'), {
       target: { value: '2026-11-03' },
     });
     fireEvent.change(within(block).getByLabelText('Reason'), { target: { value: 'Repaint' } });
@@ -590,16 +597,58 @@ describe('HotelInventoryPanel', () => {
       within(screen.getByRole('form', { name: 'Withhold room 101' })).getByLabelText('From')
     ).toHaveAttribute('aria-invalid', 'true');
 
-    expect(screen.queryByRole('button', { name: 'Block room 201' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Block room 201' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Release the block on room 201' }));
     const release = screen.getByRole('form', { name: 'Release the block on room 201' });
-    expect(release).toHaveTextContent('Withheld since 2026-10-10: Leak');
-    fireEvent.change(within(release).getByLabelText('Why it is back on sale'), {
+    expect(release).toHaveTextContent('2026-10-10 → 2026-10-12 · Leak');
+    fireEvent.change(within(release).getByLabelText('Reason for releasing this block'), {
       target: { value: 'Repaired' },
     });
     fireEvent.submit(release);
     expect(h.mutate.releaseBlock).toHaveBeenCalledWith(
       { branchId: 'branch', id: 'block_1', reason: 'Repaired' },
+      expect.any(Object)
+    );
+  });
+
+  it('keeps an unrelated type draft after commissioning a room', async () => {
+    mount();
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft type' } });
+    await act(async () =>
+      h.hookCallbacks.createRoom.onSuccess!({ room: { number: '301', beds: [] } }, {})
+    );
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft type');
+  });
+
+  it('keeps operational withdrawal distinct from dated blocks and releases the selected range', () => {
+    const later = {
+      ...room201.blocks[0],
+      id: 'later',
+      startDate: new Date('2026-12-20'),
+      endDate: new Date('2026-12-22'),
+    };
+    mount(
+      view({
+        rooms: [
+          { ...room101, status: 'OUT_OF_ORDER' },
+          { ...room201, blocks: [...room201.blocks, later] },
+        ],
+      })
+    );
+    expect(screen.getByText(/Off sale until/)).toBeVisible();
+    expect(screen.getByText('No dated blocks')).toBeVisible();
+    expect(screen.queryByText('On sale')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Block room 201' })).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Release the block on room 201 from 2026-12-20' })
+    );
+    const form = screen.getByRole('form', { name: 'Release the block on room 201' });
+    fireEvent.change(within(form).getByLabelText('Reason for releasing this block'), {
+      target: { value: 'Work done' },
+    });
+    fireEvent.submit(form);
+    expect(h.mutate.releaseBlock).toHaveBeenCalledWith(
+      { branchId: 'branch', id: 'later', reason: 'Work done' },
       expect.any(Object)
     );
   });
@@ -647,6 +696,11 @@ describe('HotelInventoryPanel', () => {
     expect(list).toHaveTextContent('Commissioned as vacant, dirty');
     expect(list).toHaveTextContent('Unknown member');
     expect(list.textContent).not.toContain('gone');
+    h.fetchHistory.mockResolvedValue([]);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh rooms' })));
+    expect(h.fetchHistory).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Hotel General Manager')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'History of room 201' })).toBeVisible();
   });
 
   it.each(['FORBIDDEN', 'UNAUTHORIZED'])(

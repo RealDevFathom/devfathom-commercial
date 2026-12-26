@@ -1,4 +1,3 @@
-import { selectFieldControl } from '@/lib/testing/select-field';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -167,6 +166,7 @@ describe('HotelFunctionSpacesPanel', () => {
     expect(within(card).getByText('کرسٹل ہال')).toBeInTheDocument();
     const diary = within(card).getByRole('list', { name: 'Diary of Crystal Hall' });
     expect(within(diary).getByText('Confirmed function')).toBeInTheDocument();
+    expect(within(diary).queryByRole('button', { name: /Cancel function/ })).toBeNull();
     expect(within(diary).getByText('Tentative hold')).toBeInTheDocument();
     expect(within(diary).getByText('Thu, 1 Oct 2026, 19:00 – 23:00')).toBeInTheDocument();
     expect(
@@ -253,21 +253,25 @@ describe('HotelFunctionSpacesPanel', () => {
     expect(h.fetchList).toHaveBeenCalledWith({ branchId: 'branch' }, { staleTime: 0 });
   });
 
-  it('keeps the hidden Actions header and the Claim field in the table scroll area', () => {
+  it('keeps the hidden Actions header and the booking form in the table scroll area', () => {
     mount();
     const table = within(spacesCard()).getByRole('table');
     expect(within(table).getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument();
     // The absolutely positioned screen-reader label must scroll with the table on phones.
     expect(table.parentElement).toHaveClass('@container', 'relative', 'overflow-x-auto');
-    fireEvent.click(within(table).getByRole('button', { name: 'Book Crystal Hall' }));
+    fireEvent.click(within(table).getByRole('button', { name: 'Book time for Crystal Hall' }));
     const form = within(table).getByRole('form', { name: 'Book Crystal Hall' });
     expect(form).toHaveClass('sticky', 'left-0', 'max-w-[100cqi]');
-    expect(within(form).getByRole('combobox', { name: 'Claim' })).toBeVisible();
+    expect(within(form).queryByRole('combobox', { name: 'Claim' })).not.toBeInTheDocument();
+    expect(within(form).getByRole('link', { name: 'Banquets and events' })).toHaveAttribute(
+      'href',
+      '/hotel/banquets?branchId=branch'
+    );
   });
 
   it('books a space in the property’s zone with the kind named, and refuses a busy hall on the start field', async () => {
     mount();
-    const book = screen.getByRole('button', { name: 'Book Crystal Hall' });
+    const book = screen.getByRole('button', { name: 'Book time for Crystal Hall' });
     fireEvent.click(book);
     expect(book).toHaveAttribute('aria-expanded', 'true');
     const form = screen.getByRole('form', { name: 'Book Crystal Hall' });
@@ -276,14 +280,6 @@ describe('HotelFunctionSpacesPanel', () => {
     fireEvent.change(within(form).getByLabelText('What for'), {
       target: { value: 'Board meeting' },
     });
-    fireEvent.change(
-      selectFieldControl(
-        within(form).getByLabelText('Claim', {
-          selector: ':not([data-select-field-native][aria-hidden="true"])',
-        })
-      ),
-      { target: { value: 'FUNCTION' } }
-    );
     fireEvent.change(within(form).getByLabelText('From'), {
       target: { value: '2026-10-03T19:00' },
     });
@@ -296,7 +292,7 @@ describe('HotelFunctionSpacesPanel', () => {
         branchId: 'branch',
         spaceId: 'space_crystal',
         label: 'Board meeting',
-        kind: 'FUNCTION',
+        kind: 'HOLD',
         startsAt: new Date('2026-10-03T14:00:00.000Z'),
         endsAt: new Date('2026-10-03T18:00:00.000Z'),
       },
@@ -318,13 +314,13 @@ describe('HotelFunctionSpacesPanel', () => {
       lastCallbacks('hold').onSuccess!({ booking: walima }, undefined);
     });
     expect(screen.queryByRole('form', { name: 'Book Crystal Hall' })).not.toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Crystal Hall is booked: Board meeting.');
-    expect(screen.getByRole('button', { name: 'Book Crystal Hall' })).toHaveFocus();
+    expect(screen.getByRole('status')).toHaveTextContent('Crystal Hall is held for Board meeting.');
+    expect(screen.getByRole('button', { name: 'Book time for Crystal Hall' })).toHaveFocus();
   });
 
   it('refuses an unreadable or inverted span locally before any call', () => {
     mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Book Crystal Hall' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Book time for Crystal Hall' }));
     const form = screen.getByRole('form', { name: 'Book Crystal Hall' });
     fireEvent.change(within(form).getByLabelText('What for'), { target: { value: 'Late night' } });
     fireEvent.change(within(form).getByLabelText('From'), {
@@ -345,6 +341,8 @@ describe('HotelFunctionSpacesPanel', () => {
     fireEvent.click(edit);
     const form = screen.getByRole('form', { name: 'Edit Crystal Hall' });
     expect(within(form).getByLabelText('Space name')).toHaveFocus();
+    expect(form).toHaveClass('sticky', 'left-3', 'max-w-[calc(100cqi-1.5rem)]');
+    expect(addForm()).not.toHaveClass('sticky');
     expect(within(form).getByLabelText('Layouts and capacities')).toHaveValue(
       'Theatre 300, Banquet 220'
     );
@@ -400,7 +398,7 @@ describe('HotelFunctionSpacesPanel', () => {
       expect.anything()
     );
     // A retired space cannot be booked until it is back.
-    expect(screen.getByRole('button', { name: 'Book Rose Lawn' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Book time for Rose Lawn' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /Release the hold Khan mehndi/ }));
     expect(h.mutate.release).toHaveBeenCalledWith(
       { branchId: 'branch', bookingId: 'booking_mehndi' },
@@ -410,6 +408,56 @@ describe('HotelFunctionSpacesPanel', () => {
       lastCallbacks('release').onError!(error('NOT_FOUND'));
     });
     expect(screen.getByRole('alert')).toHaveTextContent('Refused');
+  });
+
+  it('keeps the original revision of an open draft after a concurrent price change', async () => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Crystal Hall' }));
+    const form = screen.getByRole('form', { name: 'Edit Crystal Hall' });
+    fireEvent.change(within(form).getByLabelText('Setup (min)'), { target: { value: '120' } });
+    const latest = view();
+    latest.spaces[0] = {
+      ...latest.spaces[0]!,
+      updatedAt: new Date(version.getTime() + 1000),
+      pricing: { hourlyMinor: 111111 },
+    };
+    h.fetchList.mockResolvedValueOnce(latest);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh spaces' }));
+    });
+    expect(spacesCard()).toHaveTextContent('PKR 1,111.11');
+    fireEvent.submit(form);
+    expect(h.mutate.update).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedUpdatedAt: version, setupMinutes: 120 }),
+      expect.anything()
+    );
+    fireEvent.keyDown(form, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Crystal Hall' }));
+    expect(
+      within(screen.getByRole('form', { name: 'Edit Crystal Hall' })).getByLabelText('Hourly rate')
+    ).toHaveValue(1111.11);
+  });
+
+  it('requires a separate confirmation for a legacy standalone function', () => {
+    const initial = view();
+    initial.bookings[0] = { ...initial.bookings[0]!, standaloneFunction: true };
+    mount(initial);
+    const cancel = screen.getByRole('button', { name: /Cancel function Khan walima/ });
+    fireEvent.click(cancel);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep booking' }));
+    expect(h.mutate.release).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel function Khan walima/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+    expect(h.mutate.release).toHaveBeenCalledWith(
+      { branchId: 'branch', bookingId: 'booking_walima', standaloneFunction: true },
+      expect.anything()
+    );
+  });
+
+  it('does not invite users to add unavailable spaces', () => {
+    mount(view({ enabled: false, spaces: [], bookings: [] }));
+    expect(spacesCard()).not.toHaveTextContent(/add the first|below/i);
+    expect(spacesCard()).toHaveTextContent('Enable function spaces');
   });
 
   it('takes no focus when it mounts', () => {
@@ -427,7 +475,9 @@ describe('HotelFunctionSpacesPanel', () => {
       '/hotel/settings/property?branchId=branch'
     );
     expect(screen.queryByRole('form', { name: 'Add a function space' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Book Crystal Hall' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Book time for Crystal Hall' })
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Release the hold/ })).not.toBeInTheDocument();
     expect(within(spacesCard()).getByText('Crystal Hall')).toBeInTheDocument();
   });

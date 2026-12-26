@@ -834,6 +834,32 @@ describe('guest message writes name the version the page read', () => {
     });
   });
 
+  it('opens a draft with unsaved changes without activating a submit button', () => {
+    mount();
+    change('Message', 'Still editing');
+    click('New draft');
+    change('Journey moment', 'WELCOME');
+    change('Channel', 'EMAIL');
+    change('Language', 'EN');
+    const opener = screen.getByRole('button', { name: 'Open draft version 1' });
+    fireEvent.click(opener);
+    expect(opener).not.toBeInTheDocument();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Subject line')).toHaveFocus();
+    expect(screen.getByLabelText('Message')).toHaveValue('Still editing');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    click('Save draft');
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: 'Still editing' })
+    );
+  });
+
+  it('moves focus into the editor when opening even the currently selected row', () => {
+    mount(view([row({ channel: 'WHATSAPP', subject: null })]));
+    fireEvent.click(screen.getByRole('button', { name: /^Opened/ }));
+    expect(screen.getByLabelText('Message')).toHaveFocus();
+  });
+
   it('opens the existing draft instead of saving a new draft over its words', () => {
     const existing = row({ body: 'Existing draft {{guest_name}}' });
     mount(view([existing]));
@@ -855,6 +881,59 @@ describe('guest message writes name the version the page read', () => {
 });
 
 describe('guest message preview', () => {
+  const preview = (template: Template) => ({
+    template,
+    rendered: { subject: null, body: template.body, placeholders: [] },
+    propertySideCheck: { ok: true },
+  });
+
+  it.each(['edit', 'retire'])(
+    'clears preview on a concurrent %s even with the same timestamp',
+    async (change) => {
+      const before = row({ body: '10:00', status: change === 'retire' ? 'APPROVED' : 'DRAFT' });
+      const after =
+        change === 'retire' ? row({ body: '10:00', status: 'RETIRED' }) : row({ body: '12:00' });
+      mount(view([before]));
+      mocks.preview.mockResolvedValueOnce(preview(before));
+      await act(async () => click('Preview this version'));
+      expect(screen.getByTestId('journey-preview')).toHaveTextContent('10:00');
+      mocks.fetch.mockResolvedValueOnce(view([after]));
+      await act(async () => click('Refresh messages'));
+      expect(screen.getByLabelText('Message')).toHaveValue(after.body);
+      expect(screen.queryByTestId('journey-preview')).not.toBeInTheDocument();
+      if (change === 'retire') {
+        expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+      } else {
+        click('Approve');
+        expect(mocks.approve).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ expectedBody: after.body })
+        );
+      }
+    }
+  );
+
+  it('reloads instead of showing a preview that was rendered from an unseen revision', async () => {
+    mount();
+    const changed = row({ body: 'Updated elsewhere' });
+    mocks.preview.mockResolvedValueOnce(preview(changed));
+    mocks.fetch.mockResolvedValueOnce(view([changed]));
+    await act(async () => click('Preview this version'));
+    expect(screen.queryByTestId('journey-preview')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Message')).toHaveValue(changed.body);
+    expect(screen.getByRole('alert')).toHaveTextContent('Review the latest wording');
+  });
+
+  it('discards rendered text when the sample or wording changes', async () => {
+    mount();
+    mocks.preview.mockResolvedValue(preview(row()));
+    await act(async () => click('Preview this version'));
+    change('{{guest_name}}', 'Alex');
+    expect(screen.queryByTestId('journey-preview')).not.toBeInTheDocument();
+    await act(async () => click('Preview this version'));
+    change('Message', 'Different text');
+    expect(screen.queryByTestId('journey-preview')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview this version' })).toBeDisabled();
+  });
   it('offers a sample value for every placeholder the stored version names and renders it in place', async () => {
     const original = row({
       language: 'UR',

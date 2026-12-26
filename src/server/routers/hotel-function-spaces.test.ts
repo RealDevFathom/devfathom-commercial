@@ -288,9 +288,9 @@ describe('hotelProperty.spaces reads', () => {
     const busy = await caller().availability(window);
     expect(busy.available).toBe(false);
     expect(busy.conflicts.map((conflict) => conflict.id)).toEqual(['booking_walima']);
-    // 16:00Z end + 60 minutes of teardown = 17:00Z = 22:00 in Karachi.
+    // 16:00Z end + 60 teardown + 90 setup = 23:30 in Karachi.
     expect(busy.reason).toContain('Crystal Hall is already booked');
-    expect(busy.reason).toContain('22:00');
+    expect(busy.reason).toContain('23:30');
   });
   it('refuses a window that does not end after it starts and a space of another property', async () => {
     await expect(
@@ -529,12 +529,44 @@ describe('hotelProperty.spaces bookings', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mocks.scope).not.toHaveBeenCalled();
   });
+  it('requires event confirmation through the diary, including for old clients', async () => {
+    await expect(caller().bookings.hold({ ...hold, kind: 'FUNCTION' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(db.$queryRaw.mock.calls.some((call) => sqlOf(call).includes('INSERT'))).toBe(false);
+  });
+  it('shows standalone releases only for unlinked functions', async () => {
+    db.hotelSpaceBooking.findMany.mockResolvedValue([
+      { ...storedBooking, event: null },
+      { ...storedBooking, id: 'linked', event: { id: 'event' } },
+      { ...storedBooking, id: 'hold', event: null, kind: 'HOLD' },
+    ]);
+    const { bookings } = await caller().list({ branchId: BRANCH });
+    expect(bookings.map((row) => row.standaloneFunction)).toEqual([true, undefined, undefined]);
+  });
+  it('limits legacy cancellation to future or ongoing unlinked functions of this property at delete time', async () => {
+    const input = { branchId: BRANCH, bookingId: 'old', standaloneFunction: true as const };
+    await expect(caller().bookings.release(input)).resolves.toMatchObject({ released: true });
+    expect(db.hotelSpaceBooking.deleteMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: ORG,
+        branchId: BRANCH,
+        id: 'old',
+        kind: 'FUNCTION',
+        event: null,
+        endsAt: { gt: expect.any(Date) },
+      },
+    });
+    db.hotelSpaceBooking.deleteMany.mockResolvedValue({ count: 0 });
+    await expect(caller().bookings.release(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('releases only a hold of the selected property and says when there is none', async () => {
     await expect(
       caller().bookings.release({ branchId: BRANCH, bookingId: 'booking_1' })
     ).resolves.toEqual({ id: 'booking_1', released: true });
     expect(db.hotelSpaceBooking.deleteMany).toHaveBeenCalledWith({
-      where: { organizationId: ORG, branchId: BRANCH, id: 'booking_1', kind: 'HOLD' },
+      where: { organizationId: ORG, branchId: BRANCH, id: 'booking_1', kind: 'HOLD', event: null },
     });
     expect(mocks.audit).toHaveBeenCalledWith(
       expect.anything(),

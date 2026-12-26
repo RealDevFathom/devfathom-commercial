@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { selectFieldControl } from '@/lib/testing/select-field';
 import { StayPanel } from './stay-panel';
+import { StayPage } from './stay-page';
 import { afterDays, stayMoney, type StaySelection } from './stay-display';
 
 const h = vi.hoisted(() => ({
@@ -12,8 +13,29 @@ const h = vi.hoisted(() => ({
   hasGuestLink: false,
   date: '2028-02-29',
   available: 3,
+  conflict: false,
   tenancy: false,
   groupId: null as string | null,
+}));
+vi.mock('@/server/trpc', () => ({
+  createTRPCContext: async () => ({
+    entitlements: { enabledModules: ['hotel-core', 'hotel-reservations'] },
+  }),
+}));
+vi.mock('@/server/routers/hotel-property', () => ({
+  hotelPropertyRouter: {
+    createCaller: () => ({
+      access: {
+        propertiesByCapability: async () => ({
+          userId: 'staff',
+          organizationId: 'org',
+          properties: [
+            { branchId: 'hotel', name: 'Harbour', capabilities: ['hotel:reservations'] },
+          ],
+        }),
+      },
+    }),
+  },
 }));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'staff', organizationId: 'org' } } }),
@@ -22,7 +44,13 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: h.push, push: h
 vi.mock('@/lib/trpc', () => {
   function action(key: string) {
     return {
-      useMutation: () => ({ reset: vi.fn(), mutate: (input: unknown) => h.mutation(key, input) }),
+      useMutation: () => ({
+        reset: vi.fn(),
+        mutate: (input: unknown, callbacks?: { onError?: (error: unknown) => void }) => {
+          h.mutation(key, input);
+          if (key === 'create' && h.conflict) callbacks?.onError?.({ data: { code: 'CONFLICT' } });
+        },
+      }),
     };
   }
   function read(key: string, data: () => unknown) {
@@ -76,7 +104,11 @@ vi.mock('@/lib/trpc', () => {
     name: 'Deluxe',
     maxAdults: 2,
     maxChildren: 2,
-    plans: [plan, { ...plan, id: 'short', billingCycle: 'SLOT', name: 'Visit' }],
+    plans: [
+      plan,
+      { ...plan, id: 'short', billingCycle: 'SLOT', name: 'Visit' },
+      { ...plan, id: 'long', minimumNights: 7, name: 'Weekly deal' },
+    ],
   };
   return {
     trpc: {
@@ -155,6 +187,7 @@ beforeEach(() => {
   h.hasGuestLink = false;
   h.groupId = null;
   h.available = 3;
+  h.conflict = false;
   h.tenancy = false;
 });
 
@@ -270,7 +303,9 @@ describe('Guest stay workflows', () => {
   });
   it('shows date-specific availability links and advances by seven civil days', () => {
     render(<StayPanel {...props} id="" availability />);
-    expect(screen.getByRole('link', { name: /Deluxe on/ })).toHaveAttribute(
+    expect(
+      screen.getByRole('link', { name: '1 / 3 available · Deluxe on 2028-02-29' })
+    ).toHaveAttribute(
       'href',
       '/hotel/reservations?branchId=hotel&new=1&arrival=2028-02-29&roomTypeId=std'
     );
@@ -280,6 +315,56 @@ describe('Guest stay workflows', () => {
       arrivalDate: '2028-03-07',
       departureDate: '2028-03-14',
     });
+  });
+  it('quotes the entire central search across a month boundary and announces minimum stays', async () => {
+    const initial = { arrival: '2028-02-29', departure: '2028-03-04', new: '1', branchId: 'hotel' };
+    render(await StayPage({ desk: false, searchParams: Promise.resolve(initial) }));
+    fill('Room type', 'std');
+    fill('Rate plan', 'rate');
+    expect(screen.getByLabelText(/Departure/)).toHaveValue('2028-03-04');
+    click('Check availability');
+    expect(h.query).toHaveBeenCalledWith(
+      'quote',
+      expect.objectContaining({
+        arrivalDate: initial.arrival,
+        departureDate: initial.departure,
+      })
+    );
+    fill('Rate plan', 'long');
+    expect(screen.getByLabelText(/Departure/)).toHaveValue('2028-03-07');
+    expect(screen.getByText(/minimum stay of 7 nights/)).toBeInTheDocument();
+  });
+  it.each(['2028-02-29', '2028-02-30', '2028-05-01', 'invalid'])(
+    'does not seed an invalid departure %s',
+    (departure) => {
+      const initial = { arrival: '2028-02-29', departure, roomTypeId: '', group: '' };
+      render(<StayPanel {...props} id="" creating initial={initial} />);
+      expect(screen.getByLabelText(/Departure/)).toHaveValue('2028-03-01');
+      expect(screen.getByText(/Review the suggested dates/)).toBeInTheDocument();
+    }
+  );
+  it('retires a conflicted quote, retaining guest details through a fresh waitlist search', () => {
+    h.available = 1;
+    h.conflict = true;
+    render(<StayPanel {...props} id="" creating />);
+    fill('Room type', 'std');
+    fill('Rate plan', 'rate');
+    click('Check availability');
+    fill('First name', 'Ada');
+    fill('Last name', 'Doe');
+    click('Hold reservation');
+    expect(screen.queryByText(/1 available/i)).toBeNull();
+    expect(screen.queryByText('PKR 220.00')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Hold reservation' })).toBeDisabled();
+    h.available = 0;
+    click('Check availability');
+    click('Add to waitlist');
+    expect(h.mutation).toHaveBeenCalledWith(
+      'waitlist',
+      expect.objectContaining({
+        guest: { firstName: 'Ada', lastName: 'Doe' },
+      })
+    );
   });
   it('holds a group without authoring money, reuses the retry key and discards stale quotes', () => {
     render(<StayPanel {...props} id="" creating />);

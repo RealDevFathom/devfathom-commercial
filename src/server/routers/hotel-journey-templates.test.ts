@@ -563,6 +563,8 @@ describe('hotelProperty.journeyTemplates drafts', () => {
   const malformed = [
     ['an unknown placeholder', { body: '{{room_numbr}}' }, 'body'],
     ['a broken placeholder', { body: 'Hello {{guest_name' }, 'body'],
+    ['an unknown Urdu subject placeholder', { subject: 'خوش آمدید {{bad_subject}}' }, 'subject'],
+    ['a malformed Urdu subject placeholder', { subject: 'خوش آمدید {{guest_name' }, 'subject'],
     ['a subject on WhatsApp', { channel: 'WHATSAPP' as const, subject: 'Welcome' }, 'subject'],
     ['no subject on an e-mail', { subject: null }, 'subject'],
   ] as const;

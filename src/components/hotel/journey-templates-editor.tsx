@@ -211,6 +211,17 @@ function SelectedJourneyTemplates({
   const [preview, setPreview] = useState<{ id: string; result: JourneyPreview } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const editor = useRef<HTMLFormElement>(null);
+  const [focusRequest, requestEditorFocus] = useState(0);
+  useEffect(() => {
+    if (!focusRequest || !editor.current) return;
+    const target = editor.current.querySelector<HTMLElement>(
+      '[data-native-control="journey-moment"], #subject, #body'
+    );
+    target?.focus({ preventScroll: true });
+    editor.current.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+  }, [focusRequest]);
+
   const mounted = useRef(false);
   const generation = useRef(0);
   useEffect(() => {
@@ -226,6 +237,8 @@ function SelectedJourneyTemplates({
     if (!mounted.current) return;
     const request = ++generation.current;
     setRefreshing(true);
+    setPreview(null);
+    setPreviewError(null);
     setRefreshError(null);
     try {
       // A saved change must be reflected at once, past the provider's query cache.
@@ -357,7 +370,8 @@ function SelectedJourneyTemplates({
   const editable = !selectedId || selected?.status === 'DRAFT' || !!replacements[copyKey];
   const copy: DraftCopy =
     !editable && selected ? selected : (copies[copyKey] ?? selected ?? { subject: '', body: '' });
-  const pending = save.isPending || approve.isPending || retire.isPending || refreshing;
+  const pending =
+    save.isPending || approve.isPending || retire.isPending || refreshing || previewing;
   const unsaved =
     selected &&
     (copy.body !== selected.body || (key.channel === 'EMAIL' && copy.subject !== selected.subject));
@@ -381,8 +395,7 @@ function SelectedJourneyTemplates({
   const standingApproval = versions.find((template) => template.status === 'APPROVED') ?? null;
   const openMatchingDraft = () => {
     if (!matchingDraft) return;
-    setSelectedId(matchingDraft.id);
-    setErrors({});
+    select(matchingDraft.id);
     setNotice(`Opened draft version ${matchingDraft.version}. Your editor text has been kept.`);
   };
   const buffer = selected ? copies[selected.id] : undefined;
@@ -391,6 +404,8 @@ function SelectedJourneyTemplates({
   const stale = selected?.status === 'DRAFT' && !!buffer && !isVersion(buffer.base, selected);
 
   const updateCopy = (change: Partial<DraftCopy>) => {
+    setPreview(null);
+    setPreviewError(null);
     setCopies((current) => {
       const existing = current[copyKey];
       return {
@@ -461,13 +476,14 @@ function SelectedJourneyTemplates({
     });
   };
 
-  const select = (id: string | null) => {
+  function select(id: string | null) {
+    requestEditorFocus((count) => count + 1);
     setSelectedId(id);
     setErrors({});
     setNotice(null);
     setPreview(null);
     setPreviewError(null);
-  };
+  }
 
   // The preview renders the STORED version, so its placeholders are the stored
   // copy's, not the editor's unsaved text.
@@ -477,7 +493,7 @@ function SelectedJourneyTemplates({
       )
     : [];
   const runPreview = async () => {
-    if (!selected || pending || previewing) return;
+    if (!selected || pending || unsaved || stale || refreshError) return;
     setPreviewing(true);
     setPreviewError(null);
     try {
@@ -491,7 +507,21 @@ function SelectedJourneyTemplates({
         },
         { staleTime: 0 }
       );
-      if (mounted.current) setPreview({ id: selected.id, result });
+      if (!mounted.current) return;
+      // Another editor can save or retire the template between list and preview.
+      const current = result.template;
+      if (
+        current.id !== selected.id ||
+        current.status !== selected.status ||
+        current.version !== selected.version ||
+        !isVersion(selected, current)
+      ) {
+        await refresh();
+        if (mounted.current)
+          setPreviewError('This version changed. Review the latest wording and preview it again.');
+        return;
+      }
+      setPreview({ id: selected.id, result });
     } catch (error) {
       if (!mounted.current) return;
       if (accessDenied(error)) {
@@ -602,7 +632,7 @@ function SelectedJourneyTemplates({
             draft.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative max-w-full overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border-subtle text-left font-mono text-[0.6875rem] uppercase tracking-wide text-text-muted">
@@ -696,6 +726,7 @@ function SelectedJourneyTemplates({
               : 'Create a guest message'
           }
           titleLevel={2}
+          className="wrap-anywhere"
           actions={
             selected ? (
               <StatusPill
@@ -705,7 +736,12 @@ function SelectedJourneyTemplates({
             ) : null
           }
         >
-          <form className="space-y-4" onSubmit={onSubmit} aria-label="Guest message">
+          <form
+            ref={editor}
+            className="scroll-mt-20 space-y-4"
+            onSubmit={onSubmit}
+            aria-label="Guest message"
+          >
             {!selected ? (
               <div className="grid gap-4 sm:grid-cols-3">
                 {(['moment', 'channel', 'language'] as const).map((field) => (
@@ -899,8 +935,11 @@ function SelectedJourneyTemplates({
             ) : null}
 
             <div className="flex flex-wrap gap-2">
+              {/* Keep navigation and submit actions on distinct DOM buttons. A click
+                  can otherwise change its own type before native form activation. */}
               {matchingDraft ? (
                 <Button
+                  key="open"
                   type="button"
                   className="min-h-11"
                   disabled={pending || !!refreshError}
@@ -910,6 +949,7 @@ function SelectedJourneyTemplates({
                 </Button>
               ) : editable ? (
                 <Button
+                  key="save"
                   type="submit"
                   className="min-h-11"
                   disabled={pending || !!refreshError || stale}
@@ -922,10 +962,12 @@ function SelectedJourneyTemplates({
                 </Button>
               ) : selected ? (
                 <Button
+                  key="replace"
                   type="button"
                   className="min-h-11"
                   disabled={pending || !!refreshError}
                   onClick={() => {
+                    requestEditorFocus((count) => count + 1);
                     setReplacements((current) => ({ ...current, [selected.id]: true }));
                     setErrors({});
                     setNotice(null);
@@ -1011,7 +1053,7 @@ function SelectedJourneyTemplates({
       ) : null}
 
       {selected ? (
-        <SectionCard title="Preview" titleLevel={2}>
+        <SectionCard title="Preview" titleLevel={2} className="wrap-anywhere">
           <p className="text-sm text-text-body">
             How version {selected.version} reads with sample values. Edit a value to see it in
             place; the stored wording is what renders, so save first to preview an edit.
@@ -1026,9 +1068,9 @@ function SelectedJourneyTemplates({
           >
             {previewPlaceholders.length ? (
               <fieldset
-                className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3"
                 aria-describedby={previewError ? 'context-error' : undefined}
-                disabled={pending || previewing}
+                disabled={pending || !!unsaved || stale || !!refreshError}
               >
                 <legend className={`${labelClass} mb-2`}>Sample values</legend>
                 {previewPlaceholders.map((name) => (
@@ -1040,9 +1082,10 @@ function SelectedJourneyTemplates({
                       id={`sample-${name}`}
                       className="mt-1 min-h-11"
                       value={sampleValues[name] ?? sampleValueFor(name)}
-                      onChange={(event) =>
-                        setSampleValues((current) => ({ ...current, [name]: event.target.value }))
-                      }
+                      onChange={(event) => {
+                        setPreview(null);
+                        setSampleValues((current) => ({ ...current, [name]: event.target.value }));
+                      }}
                     />
                   </div>
                 ))}
@@ -1059,7 +1102,7 @@ function SelectedJourneyTemplates({
               type="submit"
               variant="outline"
               className="min-h-11"
-              disabled={pending || previewing}
+              disabled={pending || !!unsaved || stale || !!refreshError}
             >
               {previewing ? 'Rendering…' : 'Preview this version'}
             </Button>

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { trpc } from '@/lib/trpc';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
@@ -103,6 +103,8 @@ function DirectBooking({ branchId, support }: HotelSelection) {
   );
 }
 
+const commissionPattern = new RegExp('^' + moneyInput.pattern + '$');
+
 export function Accounts(props: HotelSelection & { channel?: boolean }) {
   const { branchId, channel, support } = props;
   const api = channel ? trpc.hotelChannels : trpc.hotelAgents;
@@ -110,10 +112,19 @@ export function Accounts(props: HotelSelection & { channel?: boolean }) {
   const onSuccess = () => {
     void query.refetch();
   };
+  const [commissionError, setCommissionError] = useState(false);
+  const commissionHint = useId();
   const register = api.register.useMutation({ onSuccess });
   const refer = api.refer.useMutation({ onSuccess });
-  const disable = api.deactivate.useMutation({ onSuccess });
   const [confirm, setConfirm] = useState('');
+  const disable = api.deactivate.useMutation({
+    onSuccess: () => {
+      setConfirm('');
+      if (!refer.isPending) refer.reset();
+      if (!register.isPending) register.reset();
+      onSuccess();
+    },
+  });
   if (query.error) return <StayFailure error={query.error} retry={onSuccess} />;
   if (!query.data) return <StayLoading label="Accounts" />;
   const { stock, day, partners, referrals } = query.data;
@@ -144,11 +155,36 @@ export function Accounts(props: HotelSelection & { channel?: boolean }) {
             onSubmit={(e) => {
               e.preventDefault();
               const f = new FormData(e.currentTarget);
+              const percent = String(f.get('amount'));
+              if (!commissionPattern.test(percent) || Number(percent) > 100) {
+                setCommissionError(true);
+                e.currentTarget.querySelector<HTMLInputElement>('input[name="amount"]')?.focus();
+                return;
+              }
               register.mutate({ branchId, name: String(f.get('name')), commissionBps: amount(f) });
             }}
           >
             <Field name="name" label="Account name" maxLength={100} />
-            <Field name="amount" label="Commission (%)" {...moneyInput} defaultValue="0" />
+            <div className="min-w-0">
+              <Field
+                name="amount"
+                label="Commission (%)"
+                inputMode={moneyInput.inputMode}
+                placeholder={moneyInput.placeholder}
+                defaultValue="0"
+                aria-invalid={commissionError}
+                aria-describedby={commissionError ? commissionHint : undefined}
+                onChange={() => {
+                  setCommissionError(false);
+                  if (!register.isPending) register.reset();
+                }}
+              />
+              {commissionError && (
+                <p role="alert" id={commissionHint} className="mt-2 text-sm text-destructive">
+                  Enter a commission from 0% to 100% with up to two decimal places.
+                </p>
+              )}
+            </div>
             <Button type="submit" disabled={register.isPending} size="touch">
               Add account
             </Button>

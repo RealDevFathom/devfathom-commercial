@@ -20,7 +20,7 @@ import {
 import { createPrismaFolioLedgerStore, type FolioSqlClient } from '@/lib/hotel/folio-ledger-store';
 import { applyHotelModeDefaults } from '@/lib/hotel/modes';
 import { readHotelModeOverrides } from '@/lib/hotel/mode-overrides';
-import { calculateFolioBalance } from '@/lib/hotel/folios';
+import { calculateFolioBalance, folioDates } from '@/lib/hotel/folios';
 import { reservationRequestHash } from '@/lib/hotel/reservations';
 import {
   currentProperty,
@@ -325,6 +325,8 @@ export const hotelFoliosRouter = router({
               status: true,
               arrivalDate: true,
               departureDate: true,
+              checkedInAt: true,
+              checkedOutAt: true,
               slotStart: true,
               adults: true,
               children: true,
@@ -365,6 +367,7 @@ export const hotelFoliosRouter = router({
       return {
         property: p.name,
         day,
+        dates: folioDates(f, p.timezone),
         folio: {
           ...f,
           reservation: {

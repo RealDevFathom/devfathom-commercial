@@ -30,6 +30,7 @@ export async function StayPage({
   const creating = !availability && !desk && !id && params.new === '1';
 
   const arrival = typeof params.arrival === 'string' ? params.arrival : '';
+  const departure = typeof params.departure === 'string' ? params.departure : '';
   const roomTypeId = typeof params.roomTypeId === 'string' ? params.roomTypeId : '';
   const group = typeof params.group === 'string' ? params.group.slice(0, 120) : '';
 
@@ -206,13 +207,14 @@ export async function StayPage({
           id,
           group,
           arrival,
+          departure,
           roomTypeId,
         ].join(':')}
         selection={selection}
         id={id}
         creating={creating}
         availability={availability}
-        initial={{ arrival, roomTypeId, group }}
+        initial={{ arrival, departure, roomTypeId, group }}
       />
     </div>
   );

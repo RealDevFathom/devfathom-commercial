@@ -67,6 +67,12 @@ function Field({
   );
 }
 
+function hasOfferTax(rule: CatalogItem['postingRule']) {
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return false;
+  const tax = rule.taxBasisPoints;
+  return typeof tax === 'number' && Number.isInteger(tax) && tax >= 0 && tax <= 10000;
+}
+
 function validationErrors(error: unknown): Record<string, string> {
   const validation = (error as { data?: { validation?: unknown } } | null)?.data?.validation;
   if (!validation || typeof validation !== 'object') return {};
@@ -129,7 +135,10 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const [includeInactive, setIncludeInactive] = useState(false);
   const [editing, setEditing] = useState<CatalogItem | null>(null);
   const [recurring, setRecurring] = useState('NONE');
-  const [upsellable, setUpsellable] = useState(false);
+  const [offerRequested, setOfferRequested] = useState(false);
+  const oneOff = recurring === 'NONE';
+  const upsellable = oneOff && offerRequested;
+  const [conflict, setConflict] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
   const [formVersion, setFormVersion] = useState(0);
@@ -177,12 +186,20 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const onError = (error: { message: string }) => {
     if (!mounted.current) return;
     if (accessDenied(error)) setUnavailable(true);
+    if (errorCode(error) === 'CONFLICT') {
+      // Keep the draft pinned to its original revision. Reload the list only,
+      // so Cancel followed by Edit starts with the latest saved values.
+      setConflict(true);
+      void refresh();
+    }
     const fields = validationErrors(error);
     setSaved(null);
     setErrors(
       errorCode(error) === 'CONFLICT'
         ? {
-            form: 'This charge changed elsewhere. Your edits are kept. Cancel and reopen the refreshed charge to review the latest values.',
+            form: editing
+              ? 'This charge changed elsewhere. Your edits are kept. Cancel and reopen the updated charge to review the latest values.'
+              : 'This charge changed elsewhere. Review the updated catalog before trying again.',
           }
         : errorCode(error) === 'NOT_FOUND'
           ? {
@@ -198,7 +215,8 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
     setFormVersion((version) => version + 1);
     setEditing(extra);
     setRecurring(extra?.recurring ?? 'NONE');
-    setUpsellable(extra?.upsellable ?? false);
+    setOfferRequested(extra?.upsellable ?? false);
+    setConflict(false);
     setErrors({});
     setSaved(null);
   };
@@ -248,12 +266,16 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const tax = typeof settings.taxBasisPoints === 'number' ? settings.taxBasisPoints : undefined;
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || (conflict && editing)) return;
     setErrors({});
     setSaved(null);
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? '').trim();
-    const offer = text('upsellPriceMinor');
+    const offer = upsellable ? text('upsellPriceMinor') : '';
+    if (upsellable && !text('extraTax')) {
+      setErrors({ postingRule: 'Enter the tax rate for this offer. Enter 0 for an exempt item.' });
+      return;
+    }
     const fields = {
       branchId,
       code: text('code'),
@@ -361,7 +383,15 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                   {' · '}
                   {extra.taxClass}
                 </span>
-                {extra.upsellable ? (
+                {extra.active && extra.upsellable && extra.recurring !== 'NONE' ? (
+                  <span className="text-xs text-text-muted">
+                    Choose One off to offer this before arrival.
+                  </span>
+                ) : extra.active && extra.upsellable && !hasOfferTax(extra.postingRule) ? (
+                  <span className="text-xs text-text-muted">
+                    Enter a tax rate to offer this before arrival.
+                  </span>
+                ) : extra.active && extra.upsellable ? (
                   <>
                     <StatusPill status="Offered before arrival" tone="info" />
                     <span className="text-xs text-text-muted">
@@ -375,7 +405,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                     type="button"
                     variant="ghost"
                     className="min-h-11"
-                    disabled={busy}
+                    disabled={busy || refreshFailed}
                     onClick={() => startEditing(extra)}
                   >
                     Edit
@@ -384,7 +414,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                     type="button"
                     variant="ghost"
                     className="min-h-11"
-                    disabled={busy}
+                    disabled={busy || refreshFailed}
                     onClick={() =>
                       setActive.mutate({
                         branchId,
@@ -525,7 +555,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
             htmlFor="extraTax"
             label="Tax added (%)"
             error={errors.postingRule}
-            hint="Enter a rate before posting to a folio. Enter 0 for an exempt item."
+            hint="Enter a rate before posting or making an offer. Enter 0 for an exempt item."
           >
             <Input
               id="extraTax"
@@ -537,6 +567,9 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
               className="min-h-11"
               defaultValue={tax === undefined ? '' : tax / 100}
               disabled={busy}
+              aria-invalid={Boolean(errors.postingRule)}
+              aria-describedby={errors.postingRule ? 'extraTax-error' : 'extraTax-hint'}
+              required={upsellable}
             />
           </Field>
           <Field
@@ -570,8 +603,9 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                 name="upsellable"
                 type="checkbox"
                 {...fieldProps('upsellable')}
+                disabled={busy || !oneOff}
                 checked={upsellable}
-                onChange={(event) => setUpsellable(event.target.checked)}
+                onChange={(event) => setOfferRequested(event.target.checked)}
               />
               Offer this before arrival
             </label>
@@ -581,7 +615,9 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
               </p>
             ) : null}
             <p id="upsellable-hint" className="mt-1 text-xs text-text-muted">
-              Pre-arrival offers quote the offer price below, or the price above when there is none.
+              {oneOff
+                ? 'Offers use the offer price below, or the regular price when blank, plus tax.'
+                : 'Only one-off charges can be offered before arrival. Saving this frequency removes any offer price.'}
             </p>
           </div>
           <Field
@@ -617,7 +653,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                 {saved}
               </p>
             ) : null}
-            <Button type="submit" className="min-h-11" disabled={busy}>
+            <Button type="submit" className="min-h-11" disabled={busy || (conflict && !!editing)}>
               {pending ? 'Saving…' : editing ? 'Save charge' : 'Add to catalog'}
             </Button>
           </div>

@@ -171,7 +171,8 @@ function SelectedMealPlans({
   const [errors, setErrors] = useState<Record<string, Record<string, string>>>({});
   const [saved, setSaved] = useState<string | null>(null);
   const [formVersion, setFormVersion] = useState(0);
-  const [editing, setEditing] = useState<string | null>(null);
+  // Refreshing the table must never update the revision of an open draft.
+  const [editing, setEditing] = useState<MealPlan | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -338,13 +339,13 @@ function SelectedMealPlans({
                     key={plan.id}
                     plan={plan}
                     mealOptions={view.mealOptions}
-                    open={editing === plan.id}
+                    draft={editing?.id === plan.id ? editing : null}
                     rowErrors={errors[`row:${plan.id}`] ?? {}}
                     busy={busy}
                     saving={update.isPending}
                     toggling={setActive.isPending}
                     onOpen={() => {
-                      setEditing((current) => (current === plan.id ? null : plan.id));
+                      setEditing((current) => (current?.id === plan.id ? null : plan));
                       setErrors((current) => ({ ...current, [`row:${plan.id}`]: {} }));
                       setSaved(null);
                     }}
@@ -352,13 +353,13 @@ function SelectedMealPlans({
                       setEditing(null);
                       setErrors((current) => ({ ...current, [`row:${plan.id}`]: {} }));
                     }}
-                    onSave={(fields) =>
+                    onSave={(fields, draft) =>
                       update.mutate(
                         {
                           branchId,
                           id: plan.id,
-                          expectedUpdatedAt: plan.updatedAt,
-                          active: plan.active,
+                          expectedUpdatedAt: draft.updatedAt,
+                          active: draft.active,
                           ...fields,
                         },
                         {
@@ -426,7 +427,7 @@ function SelectedMealPlans({
 function PlanRow({
   plan,
   mealOptions,
-  open,
+  draft,
   rowErrors,
   busy,
   saving,
@@ -438,16 +439,17 @@ function PlanRow({
 }: {
   plan: MealPlan;
   mealOptions: HotelMealPlansView['mealOptions'];
-  open: boolean;
+  draft: MealPlan | null;
   rowErrors: Record<string, string>;
   busy: boolean;
   saving: boolean;
   toggling: boolean;
   onOpen: () => void;
   onCancel: () => void;
-  onSave: (fields: PlanDocument) => void;
+  onSave: (fields: PlanDocument, draft: MealPlan) => void;
   onToggle: () => void;
 }) {
+  const open = draft !== null;
   const trigger = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   useEffect(() => {
@@ -456,18 +458,20 @@ function PlanRow({
     // Only on that transition — a row mounting with its editor closed must not
     // take focus from the page.
     const closed = wasOpen.current && !open;
+    // On success the trigger is disabled while the list reloads.
+    if (closed && busy) return;
     wasOpen.current = open;
     if (!closed || typeof document === 'undefined') return;
     if (document.activeElement && document.activeElement !== document.body) return;
     trigger.current?.focus();
-  }, [open]);
+  }, [open, busy]);
   return (
     <>
       <tr className="hover:bg-surface-sunken">
         <td className="py-3 pr-3 align-top font-mono text-xs text-text-muted">
           {plan.code}
           {plan.standard ? (
-            <span className="block text-[0.625rem] uppercase tracking-wide text-text-faint">
+            <span className="block text-[0.625rem] uppercase tracking-wide text-text-muted">
               Industry code
             </span>
           ) : null}
@@ -534,7 +538,7 @@ function PlanRow({
           <td colSpan={5} className="bg-surface-sunken px-3 py-4">
             <MealPlanForm
               idPrefix={`plan-${plan.id}`}
-              plan={plan}
+              plan={draft}
               mealOptions={mealOptions}
               standardCodes={[]}
               errors={rowErrors}
@@ -542,7 +546,7 @@ function PlanRow({
               pending={saving}
               onSubmit={(fields) => {
                 if (fields.mode !== 'edit') return;
-                onSave({ name: fields.name, nameUr: fields.nameUr, meals: fields.meals });
+                onSave({ name: fields.name, nameUr: fields.nameUr, meals: fields.meals }, draft);
               }}
               onCancel={onCancel}
             />

@@ -196,7 +196,7 @@ function SelectedInventory({
   const [view, setView] = useState<HotelInventoryView>(initial);
   const [errors, setErrors] = useState<Record<string, Record<string, string>>>({});
   const [saved, setSaved] = useState<string | null>(null);
-  const [formVersion, setFormVersion] = useState(0);
+  const [formVersion, setFormVersion] = useState({ room: 0, type: 0 });
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -213,6 +213,26 @@ function SelectedInventory({
   }, []);
 
   const utils = trpc.useUtils();
+  // Each open history has its own request. Closing or refreshing it must also
+  // retire any response still in flight for the previous view.
+  const historyRequests = useRef(new Map<string, symbol>());
+  const fetchHistory = async (roomId: string) => {
+    const request = Symbol();
+    historyRequests.current.set(roomId, request);
+    const isCurrent = () => mounted.current && historyRequests.current.get(roomId) === request;
+    setHistory((current) => ({ ...current, [roomId]: 'loading' }));
+    try {
+      const events = await utils.hotelProperty.inventory.rooms.history.fetch(
+        { branchId, roomId },
+        { staleTime: 0 }
+      );
+      if (isCurrent()) setHistory((current) => ({ ...current, [roomId]: events }));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (accessDenied(error)) setUnavailable(true);
+      setHistory((current) => ({ ...current, [roomId]: 'failed' }));
+    }
+  };
   const refresh = async () => {
     if (!mounted.current) return;
     const request = ++generation.current;
@@ -227,7 +247,11 @@ function SelectedInventory({
         { branchId },
         { staleTime: 0 }
       );
-      if (mounted.current && request === generation.current) setView({ roomTypes, rooms });
+      if (!mounted.current || request !== generation.current) return;
+      setView({ roomTypes, rooms });
+      for (const room of rooms.rooms) {
+        if (historyRequests.current.has(room.id)) void fetchHistory(room.id);
+      }
     } catch (error) {
       if (!mounted.current || request !== generation.current) return;
       if (accessDenied(error) || errorCode(error) === 'NOT_FOUND') setUnavailable(true);
@@ -254,10 +278,12 @@ function SelectedInventory({
           : { form: error.message },
     }));
   };
-  const success = (scope: string, message: string, resetForm = true) => {
+  const success = (scope: string, message: string) => {
     if (!mounted.current) return;
     setErrors((current) => ({ ...current, [scope]: {} }));
-    if (resetForm) setFormVersion((version) => version + 1);
+    if (scope === 'room' || scope === 'type') {
+      setFormVersion((version) => ({ ...version, [scope]: version[scope] + 1 }));
+    }
     setEditor(null);
     setSaved(message);
     void refresh();
@@ -282,7 +308,7 @@ function SelectedInventory({
    * handler, so the callbacks are given per call rather than per hook.
    */
   const rowCallbacks = <TResult,>(roomId: string, message: (result: TResult) => string) => ({
-    onSuccess: (result: TResult) => success(`row:${roomId}`, message(result), false),
+    onSuccess: (result: TResult) => success(`row:${roomId}`, message(result)),
     onError: (error: { message: string }) => failure(`row:${roomId}`)(error),
   });
   const setRoomStatus = trpc.hotelProperty.inventory.rooms.setStatus.useMutation();
@@ -299,27 +325,17 @@ function SelectedInventory({
     releaseBlock.isPending;
   const busy = pending || refreshing;
 
-  const loadHistory = async (roomId: string) => {
-    if (history[roomId] && history[roomId] !== 'failed') {
-      setHistory((current) => {
-        const next = { ...current };
-        delete next[roomId];
-        return next;
-      });
+  const toggleHistory = (roomId: string) => {
+    if (!history[roomId] || history[roomId] === 'failed') {
+      void fetchHistory(roomId);
       return;
     }
-    setHistory((current) => ({ ...current, [roomId]: 'loading' }));
-    try {
-      const events = await utils.hotelProperty.inventory.rooms.history.fetch(
-        { branchId, roomId },
-        { staleTime: 0 }
-      );
-      if (mounted.current) setHistory((current) => ({ ...current, [roomId]: events }));
-    } catch (error) {
-      if (!mounted.current) return;
-      if (accessDenied(error)) setUnavailable(true);
-      setHistory((current) => ({ ...current, [roomId]: 'failed' }));
-    }
+    historyRequests.current.delete(roomId);
+    setHistory((current) => {
+      const next = { ...current };
+      delete next[roomId];
+      return next;
+    });
   };
 
   if (unavailable)
@@ -340,7 +356,9 @@ function SelectedInventory({
   const { roomTypes, kindOptions, roomLimit } = view.roomTypes;
   const { rooms, statusOptions, blockKindOptions, genderPolicyOptions } = view.rooms;
   const enabledKinds = kindOptions.filter((kind) => kind.enabled);
-  const activeTypes = roomTypes.filter((type) => type.active);
+  const activeTypes = roomTypes.filter(
+    (type) => type.active && enabledKinds.some((kind) => kind.value === type.inventoryKind)
+  );
 
   return (
     <div className="space-y-6">
@@ -372,15 +390,17 @@ function SelectedInventory({
         </div>
       ) : null}
 
-      <RoomTypesCard
-        roomTypes={roomTypes}
-        roomLimit={roomLimit}
-        busy={busy}
-        onRefresh={() => void refresh()}
-      />
+      {(enabledKinds.length > 0 || roomTypes.length > 0) && (
+        <RoomTypesCard
+          roomTypes={roomTypes}
+          roomLimit={roomLimit}
+          busy={busy}
+          onRefresh={() => void refresh()}
+        />
+      )}
 
       <SectionCard
-        title="Add a room type"
+        title={enabledKinds.length ? 'Add a room type' : 'Room inventory'}
         titleLevel={2}
         actions={
           <span className="font-mono text-xs tabular-nums text-text-muted">
@@ -396,7 +416,7 @@ function SelectedInventory({
           </p>
         ) : (
           <RoomTypeForm
-            key={`type-${formVersion}`}
+            key={`type-${formVersion.type}`}
             kinds={kindOptions}
             errors={errors.type ?? {}}
             busy={busy}
@@ -406,70 +426,74 @@ function SelectedInventory({
         )}
       </SectionCard>
 
-      <RoomsCard
-        rooms={rooms}
-        statusOptions={statusOptions}
-        blockKindOptions={blockKindOptions}
-        roomLimit={roomLimit}
-        editor={editor}
-        errors={errors}
-        history={history}
-        busy={busy}
-        onEditor={(next) => {
-          setEditor(next);
-          setSaved(null);
-        }}
-        onHistory={(roomId) => void loadHistory(roomId)}
-        onStatus={(room, bed, status, reason) => {
-          // The editor offers moves from the current status only, and the matrix
-          // has none from OCCUPIED, so a submitted row is never occupied.
-          const expectedStatus = (bed ? bed.status : room.status) as BoardStatus;
-          const said = (result: { status: HotelRoomStatusValue }) =>
-            `${bed ? 'Bed status' : 'Status'} is now ${HOTEL_ROOM_STATUS_LABELS[result.status].toLowerCase()}.`;
-          if (bed)
-            setBedStatus.mutate(
-              { branchId, id: bed.id, expectedStatus, status, reason },
-              rowCallbacks(room.id, said)
-            );
-          else
-            setRoomStatus.mutate(
-              { branchId, id: room.id, expectedStatus, status, reason },
-              rowCallbacks(room.id, said)
-            );
-        }}
-        onBlock={(room, fields) =>
-          createBlock.mutate(
-            { branchId, roomId: room.id, ...fields },
-            rowCallbacks(room.id, () => 'The room is withheld for those dates.')
-          )
-        }
-        onRelease={(room, blockId, reason) =>
-          releaseBlock.mutate(
-            { branchId, id: blockId, reason },
-            rowCallbacks(room.id, () => 'The block is released; the room is back on sale.')
-          )
-        }
-      />
+      {(enabledKinds.length > 0 || rooms.length > 0) && (
+        <RoomsCard
+          rooms={rooms}
+          statusOptions={statusOptions}
+          blockKindOptions={blockKindOptions}
+          roomLimit={roomLimit}
+          editor={editor}
+          errors={errors}
+          history={history}
+          busy={busy}
+          onEditor={(next) => {
+            setEditor(next);
+            setSaved(null);
+          }}
+          onHistory={toggleHistory}
+          onStatus={(room, bed, status, reason) => {
+            // The editor offers moves from the current status only, and the matrix
+            // has none from OCCUPIED, so a submitted row is never occupied.
+            const expectedStatus = (bed ? bed.status : room.status) as BoardStatus;
+            const said = (result: { status: HotelRoomStatusValue }) =>
+              `${bed ? 'Bed status' : 'Status'} is now ${HOTEL_ROOM_STATUS_LABELS[result.status].toLowerCase()}.`;
+            if (bed)
+              setBedStatus.mutate(
+                { branchId, id: bed.id, expectedStatus, status, reason },
+                rowCallbacks(room.id, said)
+              );
+            else
+              setRoomStatus.mutate(
+                { branchId, id: room.id, expectedStatus, status, reason },
+                rowCallbacks(room.id, said)
+              );
+          }}
+          onBlock={(room, fields) =>
+            createBlock.mutate(
+              { branchId, roomId: room.id, ...fields },
+              rowCallbacks(room.id, () => 'The room is withheld for those dates.')
+            )
+          }
+          onRelease={(room, blockId, reason) =>
+            releaseBlock.mutate(
+              { branchId, id: blockId, reason },
+              rowCallbacks(room.id, () => 'The dated block has been released.')
+            )
+          }
+        />
+      )}
 
-      <SectionCard title="Add a room" titleLevel={2}>
-        {activeTypes.length === 0 ? (
-          <p className="text-sm text-text-muted">
-            Add a room type first. Every room is sold under a type, which carries its occupancy and,
-            for a dorm, how many beds each room holds.
-          </p>
-        ) : (
-          <RoomForm
-            key={`room-${formVersion}`}
-            roomTypes={activeTypes}
-            rooms={rooms}
-            genderPolicyOptions={genderPolicyOptions}
-            errors={errors.room ?? {}}
-            busy={busy}
-            pending={createRoom.isPending}
-            onSubmit={(fields) => createRoom.mutate({ branchId, ...fields })}
-          />
-        )}
-      </SectionCard>
+      {enabledKinds.length > 0 && (
+        <SectionCard title="Add a room" titleLevel={2}>
+          {activeTypes.length === 0 ? (
+            <p className="text-sm text-text-muted">
+              Add a room type first. Every room is sold under a type, which carries its occupancy
+              and, for a dorm, how many beds each room holds.
+            </p>
+          ) : (
+            <RoomForm
+              key={`room-${formVersion.room}`}
+              roomTypes={activeTypes}
+              rooms={rooms}
+              genderPolicyOptions={genderPolicyOptions}
+              errors={errors.room ?? {}}
+              busy={busy}
+              pending={createRoom.isPending}
+              onSubmit={(fields) => createRoom.mutate({ branchId, ...fields })}
+            />
+          )}
+        </SectionCard>
+      )}
     </div>
   );
 }
@@ -512,7 +536,7 @@ function RoomTypesCard({
           be activated without it.
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Room types">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left font-mono text-[0.6875rem] uppercase tracking-wide text-text-muted">
@@ -1019,7 +1043,7 @@ function RoomsCard({
                 <th className="py-2 pr-3 font-semibold">Type</th>
                 <th className="py-2 pr-3 font-semibold">Status</th>
                 <th className="py-2 pr-3 font-semibold">Beds</th>
-                <th className="py-2 pr-3 font-semibold">Withheld</th>
+                <th className="py-2 pr-3 font-semibold">Dated blocks</th>
                 <th className="py-2 text-right font-semibold">Actions</th>
               </tr>
             </thead>
@@ -1114,7 +1138,9 @@ function RoomRow({
   onRelease: (room: Room, blockId: string, reason: string) => void;
 }) {
   const isDorm = room.inventoryKind === 'BED';
-  const liveBlock = room.blocks[0] ?? null;
+  const selectedBlock =
+    open?.kind === 'release' ? room.blocks.find((block) => block.id === open.blockId) : undefined;
+  const offSale = room.status === 'OUT_OF_ORDER' || room.status === 'OUT_OF_SERVICE';
   const cleanBeds = room.beds.filter(
     (bed) => bed.status === 'VACANT_CLEAN' || bed.status === 'INSPECTED'
   ).length;
@@ -1137,17 +1163,17 @@ function RoomRow({
     if (!restoreFocus.current || busy || typeof document === 'undefined') return;
     restoreFocus.current = false;
     if (document.activeElement && document.activeElement !== document.body) return;
-    lastTrigger.current?.focus();
+    (lastTrigger.current?.isConnected ? lastTrigger.current : blockTrigger.current)?.focus();
   }, [openKind, busy]);
-  const toggle = (
-    trigger: { current: HTMLButtonElement | null },
-    next: Exclude<RowEditor, null>
-  ) => {
-    if (open?.kind === next.kind) {
+  const toggle = (trigger: HTMLButtonElement | null, next: Exclude<RowEditor, null>) => {
+    if (
+      open?.kind === next.kind &&
+      !(open.kind === 'release' && next.kind === 'release' && open.blockId !== next.blockId)
+    ) {
       onEditor(null);
       return;
     }
-    lastTrigger.current = trigger.current;
+    lastTrigger.current = trigger;
     onEditor(next);
   };
   return (
@@ -1168,6 +1194,9 @@ function RoomRow({
         </td>
         <td className="py-3 pr-3">
           {statusPill(room.status)}
+          {offSale && (
+            <span className="block text-xs text-text-body">Off sale until the status changes</span>
+          )}
           <span className="block text-xs text-text-muted">
             since {formatInstant(room.statusChangedAt)}
           </span>
@@ -1176,21 +1205,45 @@ function RoomRow({
           {isDorm ? `${cleanBeds} of ${room.beds.length} ready` : '—'}
         </td>
         <td className="py-3 pr-3">
-          {liveBlock ? (
-            <>
-              <StatusPill
-                status={
-                  blockKindOptions.find((option) => option.value === liveBlock.kind)?.label ??
-                  liveBlock.kind
-                }
-                tone={liveBlock.kind === 'OUT_OF_ORDER' ? 'danger' : 'neutral'}
-              />
-              <span className="block text-xs text-text-muted tabular-nums">
-                {formatDay(liveBlock.startDate)} → {formatDay(liveBlock.endDate)}
-              </span>
-            </>
+          {room.blocks.length === 0 ? (
+            <span className="text-xs text-text-muted">No dated blocks</span>
           ) : (
-            <span className="text-xs text-text-muted">On sale</span>
+            <div className="space-y-2">
+              {room.blocks.map((block) => (
+                <div key={block.id}>
+                  <StatusPill
+                    status={
+                      blockKindOptions.find((option) => option.value === block.kind)?.label ??
+                      block.kind
+                    }
+                    tone={block.kind === 'OUT_OF_ORDER' ? 'danger' : 'neutral'}
+                  />
+                  <span className="block text-xs text-text-muted tabular-nums">
+                    {formatDay(block.startDate)} → {formatDay(block.endDate)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="min-h-11"
+                    disabled={busy}
+                    aria-expanded={open?.kind === 'release' && open.blockId === block.id}
+                    onClick={(event) =>
+                      toggle(event.currentTarget, {
+                        kind: 'release',
+                        roomId: room.id,
+                        blockId: block.id,
+                      })
+                    }
+                    aria-label={`Release the block on room ${room.number}${room.blocks.length > 1 ? ` from ${formatDay(block.startDate)}` : ''}`}
+                  >
+                    Release
+                  </Button>
+                </div>
+              ))}
+              <p className="text-xs text-text-muted">
+                Past blocks can stay on record. Use Block for new, non-overlapping dates.
+              </p>
+            </div>
           )}
         </td>
         <td className="py-3">
@@ -1202,40 +1255,25 @@ function RoomRow({
               disabled={busy}
               aria-expanded={open?.kind === 'status'}
               ref={statusTrigger}
-              onClick={() => toggle(statusTrigger, { kind: 'status', roomId: room.id })}
+              onClick={() => toggle(statusTrigger.current, { kind: 'status', roomId: room.id })}
               aria-label={`Status of room ${room.number}`}
             >
               Status
             </Button>
-            {liveBlock ? (
-              <Button
-                type="button"
-                variant="ghost"
-                className="min-h-11"
-                disabled={busy}
-                aria-expanded={open?.kind === 'release'}
-                ref={blockTrigger}
-                onClick={() =>
-                  toggle(blockTrigger, { kind: 'release', roomId: room.id, blockId: liveBlock.id })
-                }
-                aria-label={`Release the block on room ${room.number}`}
-              >
-                Release
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                className="min-h-11"
-                disabled={busy}
-                aria-expanded={open?.kind === 'block'}
-                ref={blockTrigger}
-                onClick={() => toggle(blockTrigger, { kind: 'block', roomId: room.id })}
-                aria-label={`Block room ${room.number}`}
-              >
-                Block
-              </Button>
-            )}
+
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-11"
+              disabled={busy}
+              aria-expanded={open?.kind === 'block'}
+              ref={blockTrigger}
+              onClick={() => toggle(blockTrigger.current, { kind: 'block', roomId: room.id })}
+              aria-label={`Block room ${room.number}`}
+            >
+              Block
+            </Button>
+
             <Button
               type="button"
               variant="ghost"
@@ -1278,14 +1316,15 @@ function RoomRow({
                 onSubmit={(fields) => onBlock(room, fields)}
               />
             ) : null}
-            {open?.kind === 'release' && liveBlock ? (
+            {open?.kind === 'release' && selectedBlock ? (
               <ReleaseEditor
+                key={selectedBlock.id}
                 room={room}
-                block={liveBlock}
+                block={selectedBlock}
                 errors={rowErrors}
                 busy={busy}
                 onCancel={() => onEditor(null)}
-                onSubmit={(reason) => onRelease(room, liveBlock.id, reason)}
+                onSubmit={(reason) => onRelease(room, selectedBlock.id, reason)}
               />
             ) : null}
             {historyOpen ? <HistoryList room={room} history={rowHistory} /> : null}
@@ -1437,6 +1476,7 @@ function BlockEditor({
   }) => void;
 }) {
   const prefix = `block-${room.id}`;
+  const [kind, setKind] = useState<string>(blockKindOptions[0]?.value ?? '');
   const first = useOpeningFocus<HTMLSelectElement>();
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1462,7 +1502,7 @@ function BlockEditor({
         htmlFor={`${prefix}-kind`}
         label="Why it is withheld"
         error={errors.kind}
-        hint={blockKindOptions[0]?.description}
+        hint={blockKindOptions.find((option) => option.value === kind)?.description}
       >
         <StudioSelect
           id={`${prefix}-kind`}
@@ -1471,7 +1511,8 @@ function BlockEditor({
           className={roomEditorSelectClass}
           wrapLabels
           disabled={busy}
-          defaultValue={blockKindOptions[0]?.value}
+          value={kind}
+          onChange={(event) => setKind(event.target.value)}
         >
           {blockKindOptions.map((option) => (
             <option key={option.value} value={option.value}>
@@ -1493,9 +1534,9 @@ function BlockEditor({
       </Field>
       <Field
         htmlFor={`${prefix}-end`}
-        label="Back on sale from"
+        label="Block ends on"
         error={errors.endDate}
-        hint="The first day the room is sold again."
+        hint="The first day outside this block. Room status and other blocks still apply."
       >
         <Input
           id={`${prefix}-end`}
@@ -1585,9 +1626,9 @@ function ReleaseEditor({
     >
       <Field
         htmlFor={`${prefix}-reason`}
-        label="Why it is back on sale"
+        label="Reason for releasing this block"
         error={errors.reason}
-        hint={`Withheld since ${formatDay(block.startDate)}: ${block.reason}`}
+        hint={`${formatDay(block.startDate)} → ${formatDay(block.endDate)} · ${block.reason}`}
       >
         <Input
           id={`${prefix}-reason`}

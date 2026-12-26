@@ -79,7 +79,12 @@ function selected<Shape extends z.ZodRawShape, Config extends z.core.$ZodObjectC
 }
 
 /** A refined (non-object) lib schema joined onto the selection the same way. */
-const bookingInput = hotelPropertySelectionInput.and(hotelSpaceBookingInput);
+// Only the event workflow can create a function and its contract together.
+const bookingInput = hotelPropertySelectionInput.and(
+  hotelSpaceBookingInput.refine((claim) => claim.kind === 'HOLD', {
+    message: 'Confirm functions in Banquets and events.',
+  })
+);
 const windowInput = hotelPropertySelectionInput.and(hotelSpaceWindowInput);
 
 /** A rule the database holds but the input schema cannot see, stated on its field. */
@@ -393,7 +398,7 @@ export const hotelFunctionSpacesRouter = router({
       }),
 
     /**
-     * Claim a space's time: a tentative hold, or a confirmed function. The
+     * Claim a space's time with a tentative hold. The
      * availability read first, so a busy hall is refused with the time it is
      * next free (UX rule 13); then the SQL insert, which the exclusion
      * constraint judges — a race that slips past the read still ends in one
@@ -485,27 +490,44 @@ export const hotelFunctionSpacesRouter = router({
       })
     ),
 
-    /** Release a tentative hold. A confirmed function belongs to its event, not to this page. */
+    /** Event-backed functions must go through the event cancellation and refund checks. */
     release: propertyAdmin
       .input(selected(hotelSpaceBookingReleaseInput))
       .mutation(({ ctx, input }) =>
         spaceWrite(ctx, input.branchId, async (ctx, property) => {
-          const count = await releaseSpaceHold(
-            ctx.db,
-            ctx.entitlements.organizationId,
-            property.branchId,
-            input.bookingId
-          );
+          // Evaluate the link in the DELETE under the property lock. The
+          // event FK also restricts deletion if a concurrent link wins.
+          const count = input.standaloneFunction
+            ? (
+                await ctx.db.hotelSpaceBooking.deleteMany({
+                  where: {
+                    organizationId: ctx.entitlements.organizationId,
+                    branchId: property.branchId,
+                    id: input.bookingId,
+                    kind: 'FUNCTION',
+                    event: null,
+                    endsAt: { gt: new Date() },
+                  },
+                })
+              ).count
+            : await releaseSpaceHold(
+                ctx.db,
+                ctx.entitlements.organizationId,
+                property.branchId,
+                input.bookingId
+              );
           if (count !== 1) {
             throw new TRPCError({
               code: 'NOT_FOUND',
               message:
-                'That hold is no longer here, or it is a confirmed function, which is released from its event rather than from the space.',
+                'This booking is no longer available to release here. Manage event bookings in Banquets and events.',
             });
           }
           recordHotelAudit(ctx, {
             entity: { type: 'HotelSpaceBooking', id: input.bookingId },
-            action: 'hotel.spaces.booking.release',
+            action: input.standaloneFunction
+              ? 'hotel.spaces.booking.cancel'
+              : 'hotel.spaces.booking.release',
             operation: 'DELETE',
             metadata: { branchId: property.branchId },
           });

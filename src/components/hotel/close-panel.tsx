@@ -124,7 +124,13 @@ export function HotelReports({ branchId, day }: HotelSelection) {
       <Button type="submit" size="touch">
         View day
       </Button>
-      <Button variant="outline" size="touch" onClick={() => window.print()}>
+      <Button
+        type="button"
+        variant="outline"
+        size="touch"
+        disabled={!query.data || !!query.error}
+        onClick={() => window.print()}
+      >
         Print report
       </Button>
     </form>
@@ -149,7 +155,7 @@ export function HotelReports({ branchId, day }: HotelSelection) {
     ['Guest credit', s.guestCreditMinor],
   ];
   return (
-    <div className="space-y-5">
+    <div data-report-print="" className="space-y-5">
       {picker}
       <SectionCard
         title={s.day}
@@ -170,7 +176,7 @@ export function HotelReports({ branchId, day }: HotelSelection) {
           <Stat label="No-shows" value={s.noShows} sub={s.cancellations + ' cancelled arrivals'} />
         </div>
       </SectionCard>
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid gap-5 lg:grid-cols-2 print:block print:space-y-5">
         <SectionCard title="Daily reconciliation">
           {rows.map(([k, v]) => (
             <div className={line} key={k}>

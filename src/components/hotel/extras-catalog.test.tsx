@@ -115,7 +115,7 @@ describe('Hotel extras draft and access safety', () => {
     expect(frequency).toHaveAccessibleDescription('One charge per night');
     save();
     expect(h.update).toHaveBeenCalledWith(expect.objectContaining({ recurring: 'PER_NIGHT' }));
-    act(() => h.callbacks.update.onError(error('CONFLICT')));
+    await act(async () => h.callbacks.update.onError(error('CONFLICT')));
     expect(frequency).toHaveAccessibleDescription('One charge per night');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(
@@ -133,16 +133,61 @@ describe('Hotel extras draft and access safety', () => {
     );
     expect(h.update.mock.lastCall?.[0]).not.toHaveProperty('postingRule');
   });
-  it('preserves conflicts without an automatic retry or clearing the draft', () => {
+  it('refreshes conflicting rows without retrying the write or clearing the draft', async () => {
     mount();
     edit();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft' } });
     save();
-    act(() => h.callbacks.update.onError(error('CONFLICT')));
+    await act(async () => h.callbacks.update.onError(error('CONFLICT')));
     expect(screen.getByLabelText('Name')).toHaveValue('Draft');
-    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.fetch).toHaveBeenCalledTimes(1);
     expect(h.update).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('alert')).toHaveTextContent('Your edits are kept');
+    expect(screen.getByRole('button', { name: 'Save charge' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    edit();
+    expect(screen.getByLabelText('Name')).toHaveValue('Latest laundry');
+    save();
+    expect(h.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ expectedUpdatedAt: new Date('2026-09-02T00:00:00.000Z') })
+    );
+  });
+  it('allows only one-off offers and strips the typed offer price on a recurring charge', async () => {
+    mount();
+    const offer = screen.getByLabelText('Offer this before arrival');
+    fireEvent.click(offer);
+    expect(screen.getByLabelText('Tax added (%)')).toBeRequired();
+    fireEvent.change(screen.getByLabelText('Offer price (PKR)'), { target: { value: '42' } });
+    await chooseNightly(screen.getByRole('combobox', { name: 'How often it is charged' }));
+    expect(offer).toBeDisabled();
+    expect(offer).not.toBeChecked();
+    expect(offer).toHaveAccessibleDescription(/Only one-off charges/);
+    expect(screen.getByLabelText('Offer price (PKR)')).toBeDisabled();
+    fireEvent.submit(screen.getByRole('form', { name: 'Add a charge' }));
+    expect(h.create).toHaveBeenCalledWith(
+      expect.objectContaining({ upsellable: false, upsellPriceMinor: null, recurring: 'PER_NIGHT' })
+    );
+  });
+  it('requires an explicit tax rate for an offer and accepts zero', () => {
+    mount();
+    fireEvent.click(screen.getByLabelText('Offer this before arrival'));
+    const form = screen.getByRole('form', { name: 'Add a charge' });
+    fireEvent.submit(form);
+    expect(h.create).not.toHaveBeenCalled();
+    const tax = screen.getByLabelText('Tax added (%)');
+    expect(tax).toHaveAccessibleDescription(/tax rate for this offer/);
+    fireEvent.change(tax, { target: { value: '0' } });
+    fireEvent.submit(form);
+    expect(h.create).toHaveBeenCalledWith(
+      expect.objectContaining({ upsellable: true, postingRule: { taxBasisPoints: 0 } })
+    );
+  });
+  it('explains an existing recurring offer flag without advertising the item', () => {
+    const initial = view();
+    Object.assign(initial.extras[0], { recurring: 'PER_NIGHT', upsellable: true });
+    render(<HotelExtrasCatalog initial={initial} selection={selection} />);
+    expect(screen.getByText(/Choose One off to offer/)).toBeVisible();
+    expect(screen.queryByText('Offered before arrival')).not.toBeInTheDocument();
   });
   it('retirement sends the clicked row revision', () => {
     mount();

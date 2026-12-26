@@ -58,12 +58,26 @@ export async function OperationPage({
   return (
     <div className="min-w-0 space-y-5">
       <PageHeader
+        className={path === '/hotel/folio' && params.reservationId ? 'print:hidden' : undefined}
         eyebrow={selected?.name ?? 'Hospitality'}
         heading={task.label}
-        description={description}
+        description={
+          path === '/hotel/reports' ? (
+            <span className="print:hidden">{description}</span>
+          ) : (
+            description
+          )
+        }
         actions={
           selected && choices.length > 1 ? (
-            <Link className={buttonVariants({ variant: 'outline', size: 'touch' })} href={path}>
+            <Link
+              className={buttonVariants({
+                variant: 'outline',
+                size: 'touch',
+                className: 'print:hidden',
+              })}
+              href={path}
+            >
               Change property
             </Link>
           ) : null

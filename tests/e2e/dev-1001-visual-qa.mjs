@@ -697,7 +697,7 @@ async function prepareScreen(page, screen) {
   if (screen === 'hotel-inventory')
     await page.getByRole('button', { name: 'Status of room 101', exact: true }).click();
   if (screen === 'hotel-function-spaces')
-    await page.getByRole('button', { name: 'Book Example Hall', exact: true }).click();
+    await page.getByRole('button', { name: 'Book time for Example Hall', exact: true }).click();
 
   if (
     [

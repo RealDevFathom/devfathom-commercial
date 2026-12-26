@@ -224,8 +224,16 @@ function SelectedPropertySettings({
   });
 
   const setMode = trpc.hotelProperty.modes.set.useMutation({
-    onSuccess: () => {
+    onSuccess: (result, variables) => {
       if (!mounted.current) return;
+      // Only advance across our own write. The subsequent refresh can include
+      // someone else's edits, which the current draft has never displayed.
+      setFactsSnapshot((draft) =>
+        variables.expectedUpdatedAt instanceof Date &&
+        draft.updatedAt.getTime() === variables.expectedUpdatedAt.getTime()
+          ? { ...draft, updatedAt: result.updatedAt }
+          : draft
+      );
       setErrors({});
       setSaved(null);
       void refresh();

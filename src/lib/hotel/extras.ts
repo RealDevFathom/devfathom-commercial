@@ -202,11 +202,22 @@ const hotelExtraFields = z.object({
   active: z.boolean().default(true),
 });
 
-/** The one cross-field rule of PROP-05 ★, applied to create and to edit alike. */
+/** Offer rules apply to creation and editing alike. */
 function refuseAnOfferPriceNothingCanQuote(
-  value: { upsellable: boolean; upsellPriceMinor: number | null },
+  value: {
+    upsellable: boolean;
+    upsellPriceMinor: number | null;
+    recurring: HotelExtraRecurrenceValue;
+  },
   ctx: z.RefinementCtx
 ) {
+  if (value.upsellable && value.recurring !== 'NONE')
+    ctx.addIssue({
+      code: 'custom',
+      path: ['upsellable'],
+      message:
+        'Only one-off charges can be offered before arrival. Choose One off or turn off the offer.',
+    });
   if (value.upsellPriceMinor !== null && !value.upsellable)
     ctx.addIssue({
       code: 'custom',

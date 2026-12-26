@@ -66,7 +66,7 @@ const property = {
 const db = {
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
-  hotelProperty: { findFirst: vi.fn(), updateMany: vi.fn() },
+  hotelProperty: { findFirst: vi.fn(), updateMany: vi.fn(), updateManyAndReturn: vi.fn() },
   hotelPropertyAssignment: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
   user: { findFirst: vi.fn(), findMany: vi.fn() },
   organizationRole: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
@@ -102,6 +102,9 @@ beforeEach(() => {
   db.$queryRaw.mockResolvedValue([{ branchId: 'property_1' }]);
   db.hotelProperty.findFirst.mockResolvedValue(property);
   db.hotelProperty.updateMany.mockResolvedValue({ count: 1 });
+  db.hotelProperty.updateManyAndReturn.mockResolvedValue([
+    { updatedAt: new Date(version.getTime() + 1) },
+  ]);
   db.hotelPropertyAssignment.updateMany.mockResolvedValue({ count: 1 });
   db.hotelPropertyAssignment.upsert.mockResolvedValue({ id: 'assignment_1' });
   db.hotelPropertyAssignment.findMany.mockResolvedValue([{ branchId: 'property_1' }]);
@@ -180,12 +183,14 @@ describe('hotel property handlers with mocked transport authorization', () => {
     expect(db.hotelProperty.findFirst).not.toHaveBeenCalled();
   });
   it('locks and rechecks scope before changing modes; omitted overrides stay omitted', async () => {
-    await caller().modes.set({
+    const saved = await caller().modes.set({
       expectedUpdatedAt: version,
       branchId: 'property_1',
       mode: 'HOSTEL',
     });
-    expect(db.hotelProperty.updateMany).toHaveBeenCalledWith({
+    expect(saved.updatedAt).toEqual(new Date(version.getTime() + 1));
+    expect(db.hotelProperty.updateManyAndReturn).toHaveBeenCalledWith({
+      select: { updatedAt: true },
       where: { organizationId: 'org_1', branchId: 'property_1', active: true, updatedAt: version },
       data: { mode: 'HOSTEL' },
     });
@@ -193,7 +198,7 @@ describe('hotel property handlers with mocked transport authorization', () => {
       mocks.scope.mock.invocationCallOrder[0]
     );
     expect(mocks.scope.mock.invocationCallOrder[0]).toBeLessThan(
-      db.hotelProperty.updateMany.mock.invocationCallOrder[0]
+      db.hotelProperty.updateManyAndReturn.mock.invocationCallOrder[0]
     );
   });
   it.each([{}, { dayUse: false, inventoryKinds: [] }])(
@@ -205,13 +210,13 @@ describe('hotel property handlers with mocked transport authorization', () => {
         mode: 'HOTEL',
         overrides,
       });
-      expect(db.hotelProperty.updateMany).toHaveBeenCalledWith(
+      expect(db.hotelProperty.updateManyAndReturn).toHaveBeenCalledWith(
         expect.objectContaining({ data: { mode: 'HOTEL', modeOverrides: overrides } })
       );
     }
   );
   it('refuses stale mode writes without success audit', async () => {
-    db.hotelProperty.updateMany.mockResolvedValue({ count: 0 });
+    db.hotelProperty.updateManyAndReturn.mockResolvedValue([]);
     await expect(
       caller().modes.set({ expectedUpdatedAt: version, branchId: 'property_1', mode: 'HOTEL' })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -316,6 +321,25 @@ describe('hotel property handlers with mocked transport authorization', () => {
   it('rejects duplicate catalog codes before writes', async () => {
     db.hotelExtra.findFirst.mockResolvedValue({ id: 'existing', name: 'Laundry' });
     await expect(caller().extras.create(extra)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(db.hotelExtra.create).not.toHaveBeenCalled();
+  });
+  it('directs users to restore retired codes instead of retiring them again', async () => {
+    db.hotelExtra.findFirst.mockResolvedValueOnce({
+      id: 'existing',
+      name: 'Laundry',
+      active: false,
+    });
+    await expect(caller().extras.create(extra)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: {
+        issues: [
+          expect.objectContaining({
+            path: ['code'],
+            message: expect.stringMatching(/Show retired items.*restore/),
+          }),
+        ],
+      },
+    });
     expect(db.hotelExtra.create).not.toHaveBeenCalled();
   });
   it('rejects offer prices on non-upsellable catalog items', async () => {

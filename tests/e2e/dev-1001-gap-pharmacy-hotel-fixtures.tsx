@@ -391,5 +391,5 @@ export const gapPharmacyHotelScreenSources = {
 export const gapPharmacyHotelPreparation = {
   'pharmacy-orders': { button: 'Add', summary: 'Delivery custody and reconciliation' },
   'hotel-inventory': { button: 'Status of room 101' },
-  'hotel-function-spaces': { button: 'Book Example Hall' },
+  'hotel-function-spaces': { button: 'Book time for Example Hall' },
 };

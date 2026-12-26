@@ -126,16 +126,7 @@ export function AvailabilityGrid({ branchId }: { branchId: string }) {
                               {type.plans.length && cell ? (
                                 <Link
                                   className="inline-flex min-h-11 min-w-11 items-center justify-end whitespace-nowrap underline underline-offset-4 hover:text-text-muted focus-visible:ring-2 focus-visible:ring-ring"
-                                  aria-label={
-                                    type.name +
-                                    ' on ' +
-                                    day +
-                                    ', ' +
-                                    cell.available +
-                                    ' of ' +
-                                    cell.supply +
-                                    ' available'
-                                  }
+                                  aria-label={count + ' available · ' + type.name + ' on ' + day}
                                   href={
                                     stayLink('/hotel/reservations', branchId) +
                                     '&new=1&arrival=' +

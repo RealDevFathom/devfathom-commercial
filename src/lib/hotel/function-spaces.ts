@@ -141,8 +141,8 @@ export type HotelSpaceWindowInput = z.infer<typeof hotelSpaceWindowInput>;
 export const MAX_BOOKING_HOURS = 24 * 7;
 
 /**
- * A claim on a space's time from the spaces page: a tentative hold by default,
- * or a confirmed function, with the label the diary will show for it.
+ * Shared persistence input. Settings places holds, and only the event
+ * workflow can write a confirmed function together with its contract.
  */
 export const hotelSpaceBookingInput = z
   .object({
@@ -165,6 +165,8 @@ export type HotelSpaceBookingInput = z.infer<typeof hotelSpaceBookingInput>;
 
 export const hotelSpaceBookingReleaseInput = z.object({
   bookingId: z.string().trim().min(1).max(191),
+  // Explicit opt-in for legacy functions, never infer this from a stale hold.
+  standaloneFunction: z.literal(true).optional(),
 });
 
 export const hotelSpaceBookingListInput = z.object({
@@ -219,6 +221,7 @@ export interface HotelSpaceConflict {
 
 export interface HotelSpaceAvailability {
   available: boolean;
+  setupMinutes: number;
   /** The candidate window widened by the space's buffers. */
   buffered: HotelSpaceWindow;
   conflicts: HotelSpaceConflict[];
@@ -278,7 +281,12 @@ export async function spaceAvailability(
     .map((booking) => ({ ...booking, buffered: bufferedWindow(booking, space) }))
     .filter((booking) => windowsOverlap(booking.buffered, buffered));
 
-  return { available: conflicts.length === 0, buffered, conflicts };
+  return {
+    available: conflicts.length === 0,
+    setupMinutes: space.setupMinutes,
+    buffered,
+    conflicts,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -472,6 +480,7 @@ export async function setFunctionSpaceActive(
 
 /** A claim on a space's time, as the diary and the availability answer read it. */
 export interface HotelSpaceBookingView {
+  standaloneFunction?: boolean;
   id: string;
   spaceId: string;
   kind: HotelSpaceBookingKind;
@@ -484,6 +493,7 @@ export interface HotelSpaceBookingView {
 }
 
 interface HotelSpaceBookingRow {
+  event?: { id: string } | null;
   id: string;
   spaceId: string;
   kind: HotelSpaceBookingKind;
@@ -505,6 +515,7 @@ export function toSpaceBookingView(row: HotelSpaceBookingRow): HotelSpaceBooking
     id: row.id,
     spaceId: row.spaceId,
     kind: row.kind,
+    ...(row.kind === 'FUNCTION' && row.event === null ? { standaloneFunction: true } : {}),
     startsAt: row.startsAt,
     endsAt: row.endsAt,
     label,
@@ -514,6 +525,7 @@ export function toSpaceBookingView(row: HotelSpaceBookingRow): HotelSpaceBooking
 }
 
 const BOOKING_COLUMNS = {
+  event: { select: { id: true } },
   id: true,
   spaceId: true,
   kind: true,
@@ -585,7 +597,7 @@ export async function releaseSpaceHold(
   bookingId: string
 ): Promise<number> {
   const result = await db.hotelSpaceBooking.deleteMany({
-    where: { organizationId, branchId, id: bookingId, kind: 'HOLD' },
+    where: { organizationId, branchId, id: bookingId, kind: 'HOLD', event: null },
   });
   return result.count;
 }
@@ -600,10 +612,13 @@ export function unavailableReason(
   formatInstant: (value: Date) => string
 ): string | null {
   if (availability.available) return null;
-  const clearAt = availability.conflicts.reduce(
+  const cleared = availability.conflicts.reduce(
     (latest, conflict) => (conflict.buffered.endsAt > latest ? conflict.buffered.endsAt : latest),
     availability.conflicts[0]!.buffered.endsAt
   );
+  // All claims share this space's buffers. The next setup can begin
+  // immediately after teardown, and the function itself starts after setup.
+  const clearAt = new Date(cleared.getTime() + availability.setupMinutes * MINUTE_MS);
   const count = availability.conflicts.length;
   return `${spaceName} is already booked for ${count === 1 ? 'this time' : `${count} of these hours`}. Including setup and teardown it is next free at ${formatInstant(clearAt)}.`;
 }
