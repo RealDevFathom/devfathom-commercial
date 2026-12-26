@@ -82,7 +82,7 @@ export function ControlledRegisterConsole() {
     stamp.textContent = `Printed ${formatWorkspaceDateTime(new Date(), timeZone)} · ${branchName}`;
     const style = doc.createElement('style');
     style.textContent =
-      '@page { size: landscape; margin: 12mm; } body { font: 11px sans-serif; color: #222; } table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #222; padding: 4px; text-align: left; vertical-align: top; } thead { display: table-header-group; } tr { break-inside: avoid; }';
+      '@page { size: landscape; margin: 12mm; } body { font: 11px sans-serif; color: #222; } table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #222; padding: 4px; text-align: left; vertical-align: top; } td span { display: block; } thead { display: table-header-group; } tr { break-inside: avoid; }';
     doc.head.append(style);
     doc.body.append(heading, stamp, doc.importNode(page.current, true));
     try {
@@ -216,7 +216,7 @@ export function ControlledRegisterConsole() {
                         'S. No.',
                         'Date',
                         'Prescriber',
-                        'Patient',
+                        'Patient or supplier',
                         'Drug',
                         'Manufacturer',
                         'Qty',
@@ -244,16 +244,7 @@ export function ControlledRegisterConsole() {
                           <td className={cell}>
                             {formatWorkspaceDateTime(entry.createdAt, timeZone)}
                             <span className="mt-0.5 block text-text-muted">
-                              {entry.entryKind === 'PURCHASE'
-                                ? 'Purchase'
-                                : entry.entryKind === 'CORRECTION'
-                                  ? `Correction of ${entry.correctsEntry?.serial ?? '—'}`
-                                  : entry.entryKind === 'RETURN_TO_SUPPLIER'
-                                    ? supplierReturnLabel(entry, timeZone)
-                                    : entry.emergency
-                                      ? 'Emergency sale'
-                                      : 'Sale'}
-                              {entry.refEntry ? ` · repeats ${entry.refEntry.serial}` : ''}
+                              {entryLabel(entry, timeZone)}
                             </span>
                           </td>
                           <td className={cell}>
@@ -263,7 +254,7 @@ export function ControlledRegisterConsole() {
                             ) : null}
                           </td>
                           <td className={cell}>
-                            {entry.patient?.displayName ?? entry.counterpartyName ?? '—'}
+                            <RegisterParty entry={entry} />
                             {entry.patient?.cnic ? (
                               <span className="mt-0.5 block text-text-muted">
                                 {entry.patient.cnic}
@@ -531,6 +522,35 @@ function supplierReturnLabel(
   return label;
 }
 
+function entryLabel(entry: ShownEntry, timeZone: string) {
+  const repeats = entry.refEntry ? ` · repeats ${entry.refEntry.serial}` : '';
+  switch (entry.entryKind) {
+    case 'PURCHASE':
+      return 'Purchase';
+    case 'RETURN_TO_SUPPLIER':
+      return supplierReturnLabel(entry, timeZone);
+    case 'CORRECTION':
+      return `Correction of ${entry.correctsEntry?.serial ?? '—'}${repeats}`;
+    default:
+      return `${entry.emergency ? 'Emergency sale' : 'Sale'}${repeats}`;
+  }
+}
+
+function RegisterParty({ entry }: { entry: ShownEntry }) {
+  // Corrections carry the patient or supplier from the original row.
+  const supplier =
+    entry.entryKind === 'PURCHASE' ||
+    entry.entryKind === 'RETURN_TO_SUPPLIER' ||
+    (entry.entryKind === 'CORRECTION' && !!entry.counterpartyName);
+  const name = supplier ? entry.counterpartyName : entry.patient?.displayName;
+  if (!name) return <>—</>;
+  return (
+    <>
+      <span className="text-text-muted md:block">{supplier ? 'Supplier' : 'Patient'}</span> {name}
+    </>
+  );
+}
+
 function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
   const timeZone = useWorkspaceTimeZone();
   const totals = registerPrintTotals(entries);
@@ -539,18 +559,22 @@ function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
       {entries.map((entry) => {
         const drug = entry.medicine?.productName ?? entry.line?.medicine.productName ?? '—';
         return (
-          <article className="rounded-md border border-border-subtle p-3 text-xs" key={entry.id}>
+          <article
+            className="rounded-md border border-border-subtle p-3 text-xs wrap-anywhere"
+            key={entry.id}
+          >
             <p className="font-mono text-text-strong">
               {entry.serial} · {formatWorkspaceDateTime(entry.createdAt, timeZone)}
             </p>
-            {entry.entryKind === 'RETURN_TO_SUPPLIER' && (
-              <p className="mt-1 text-text-muted">{supplierReturnLabel(entry, timeZone)}</p>
-            )}
+            <p className="mt-1 text-text-muted">{entryLabel(entry, timeZone)}</p>
+            {entry.correctionReason ? (
+              <p className="mt-1 text-text-muted">{entry.correctionReason}</p>
+            ) : null}
             <p className="mt-1 text-text-body">
               {drug} · {batchNumberLabel(entry.batchNumber)} · qty {entry.quantityCanonicalUnits}
             </p>
             <p className="mt-1 text-text-muted">
-              {entry.patient?.displayName ?? entry.counterpartyName ?? '—'} ·{' '}
+              <RegisterParty entry={entry} /> ·{' '}
               {entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—')} · balance{' '}
               {entry.runningBalance}
             </p>

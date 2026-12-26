@@ -31,12 +31,14 @@ cannot approve your own correction.
 
 1. Look in **Register**. Find the row by **S. No.** (its number), or look for the
    medicine under **Drug** and check **Batch**. There is no search button here.
-2. Read the line below the **Date** on a wide screen. It tells you if the row
+2. Read the line below the **Date** or the date on the phone card. It tells you if the row
    is a **Sale**, **Emergency sale**, **Purchase**, **Returned to supplier**
    or **Correction of** another row. A return shows the number of its
    purchase. A sale marked **repeats** gives the number of the earlier row.
-3. Check the names and **Qty** on the same row. The **Patient** column can show
-   a supplier on a purchase. **Qualified person** shows who witnessed the
+3. Check **Patient or supplier** and **Qty** on the same row. The register labels
+   the patient on a sale and the supplier on a purchase or supplier return.
+   Corrections carry the original label. The same labels appear on the phone
+   cards and in the print window. **Qualified person** shows who witnessed the
    row, when a name is recorded. Use a wider screen if you need details not
    shown on your phone.
 
@@ -69,8 +71,8 @@ cannot approve your own correction.
    shop uses an approval app, they must enter the current six-digit code
    from that app in the same box. Do not ask them to tell you their PIN or
    code.
-5. Choose **Add correction**. Wait while it says **Saving…**. On a wide screen,
-   look for **Correction of** followed by the original row number. Check the
+5. Choose **Add correction**. Wait while it says **Saving…**. Look for
+   **Correction of** followed by the original row number and the reason. Check the
    new quantity and balance. The old row should still be there.
 
 ![Correction form with the stock mismatch message and the Add correction button](img/controlled-register-correction.png)
@@ -159,23 +161,8 @@ There is no date filter or spreadsheet download on this screen.
 
 ## Problems found
 
-1. **The purchase supplier is under Patient.** Open a branch with a purchase
-   on a wide screen. Under **Date**, find the row marked **Purchase**. The
-   supplier's name is in **Patient**, although the row is not for a patient.
-2. **The PIN label is wrong for shops that use an approval app.** In a shop
-   that uses app codes, start a correction and pick a different pharmacist
-   who has set up their app. Their normal PIN is refused, even though the
-   box and the refusal both say PIN. Their current app code works in that
-   box, but the saved row says **PIN witnessed**.
-3. **Phone cards leave out the correction label and reason.** Open a branch
-   with a correction on a wide screen and find **Correction of** and the
-   reason. Open the same register on a phone. The card shows the quantity
-   and balance, but not the label or the reason. Use a wider screen to check
-   those details.
-4. **Some words and numbers run together in the print window.** Choose
-   **Print register** on a branch with a purchase. Look at **Date** and
-   **Qty** in the separate window. In the training example, the date runs
-   into **Purchase** and the quantity and its change appear as **100+100**.
-   Check the on-screen row before using the printout.
-
-![Phone cards for the purchase and correction, without the correction label or reason](img/controlled-register-phone.png)
+- **The PIN label is wrong for shops that use an approval app.** In a shop
+  that uses app codes, start a correction and pick a different pharmacist
+  who has set up their app. Their normal PIN is refused, even though the
+  box and the refusal both say PIN. Their current app code works in that
+  box. Check the witness method on the saved row.

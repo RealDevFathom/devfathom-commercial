@@ -27,10 +27,10 @@ const expect = playwrightExpect.configure({ timeout: 15_000 });
 type Pharmacy = Awaited<ReturnType<typeof seedJourney22>>;
 
 const journey = test.extend<{ pharmacy: Pharmacy; origin: URL }>({
-  pharmacy: async ({}, use) => {
-    await use(await seedJourney22());
+  pharmacy: async ({}, provide) => {
+    await provide(await seedJourney22());
   },
-  origin: async ({ baseURL }, use) => {
+  origin: async ({ baseURL }, provide) => {
     const origin = baseURL && new URL(baseURL);
     if (
       !origin ||
@@ -39,7 +39,7 @@ const journey = test.extend<{ pharmacy: Pharmacy; origin: URL }>({
     ) {
       throw new Error('Journey 22 requires an HTTP loopback Playwright base URL.');
     }
-    await use(origin);
+    await provide(origin);
   },
 });
 
@@ -385,6 +385,7 @@ journey(
       debit: 'ACCOUNTS_PAYABLE',
       credit: 'CASH',
     });
+    expect(await paymentApprovals(pharmacy)).toEqual([]);
     expect(await pharmacy.stock()).toEqual(startingStock);
   }
 );
@@ -398,38 +399,73 @@ journey(
     await showBranch(page, pharmacy.north);
     await recordInvoice(page);
     const form = await fillPayment(page, amount);
-    await form.getByRole('button', { name: 'Record payment' }).click();
-    // Wait for a rendered outcome, including when a direct posting removes the form.
-    await expect(
-      form
-        .locator('[aria-live="polite"]')
-        .filter({ hasText: /\S/ })
-        .or(page.getByRole('heading', { name: 'Nothing outstanding' }))
-        .first()
-    ).toBeVisible();
-    const billStillOpen = await openBill(page).isVisible();
+    const submit = form.getByRole('button', { name: 'Record payment' });
+    await expect(submit).toHaveAccessibleDescription(/another person must post the payment/);
+    await submit.click();
+    await expect(form.getByRole('alert')).toHaveText(
+      'Someone else must post a payment you recorded.'
+    );
+    await expect(openBill(page)).toBeVisible();
     const { settlements, transactions, audits } = await paymentState(pharmacy);
+    expect(settlements).toEqual([]);
+    expect(transactions).toEqual([]);
+    expect(audits.map(({ action }) => action)).toEqual(['pharmacyApInvoices.record']);
+    expect(await paymentApprovals(pharmacy)).toEqual([]);
+  }
+);
 
-    // Known on develop: the AP form calls pay directly and the router posts in the maker's
-    // session (src/server/routers/pharmacy-ap-invoices.ts:630). Only the invariant below is red.
-    test.fail(true, 'Supplier expense invoice aging posts a payment without a second approver.');
-    expect
-      .soft(billStillOpen, 'The payable remains open until a different person approves')
-      .toBe(true);
-    expect
-      .soft(
-        {
-          settlements: settlements.filter(({ status }) => status === 'ACTIVE'),
-          transactions: transactions.filter(({ status }) => status === 'POSTED'),
-          audits: audits.filter(
-            ({ action, outcome, result }) =>
-              action === 'pharmacyApInvoices.pay' &&
-              outcome === 'SUCCESS' &&
-              result?.status === 'ACTIVE'
-          ),
-        },
-        'There is no settlement or cash posting from the maker alone'
-      )
-      .toEqual({ settlements: [], transactions: [], audits: [] });
+function paymentApprovals({ read, organizationId }: Pharmacy) {
+  return read(
+    async (db) =>
+      (
+        await db.query(
+          `SELECT "actorId", metadata FROM audit_logs WHERE "organizationId" = $1
+       AND action = 'pharmacyApInvoices.pay.approved' AND outcome = 'SUCCESS'`,
+          [organizationId]
+        )
+      ).rows
+  );
+}
+
+journey(
+  'an eligible administrator sees the self-approval notice and their payment is audited once',
+  async ({ page, isMobile, pharmacy, origin }) => {
+    await page.setViewportSize(viewportFor(isMobile));
+    await signIn(page, tenantOrigin(origin, pharmacy), pharmacy.admin.email);
+    await showBranch(page, pharmacy.north);
+    await recordInvoice(page);
+    const form = await fillPayment(page, amount);
+    const submit = form.getByRole('button', { name: 'Record payment' });
+    await expect(submit).toHaveAccessibleDescription(/self-approved/);
+    await submit.click();
+    await expect(page.getByRole('heading', { name: 'Nothing outstanding' })).toBeVisible();
+    const { settlements, transactions } = await paymentState(pharmacy);
+    expect(settlements).toEqual([
+      expect.objectContaining({
+        status: 'ACTIVE',
+        amountMinor: bill.minor,
+        createdByUserId: pharmacy.admin.id,
+      }),
+    ]);
+    expect(transactions).toEqual([
+      expect.objectContaining({
+        id: settlements[0].transactionId,
+        status: 'POSTED',
+        amountMinor: bill.minor,
+      }),
+    ]);
+    expect(await paymentApprovals(pharmacy)).toEqual([
+      {
+        actorId: pharmacy.admin.id,
+        metadata: expect.objectContaining({
+          selfApproved: true,
+          approverId: pharmacy.admin.id,
+          recordedBy: pharmacy.admin.id,
+          amountMinor: bill.minor,
+          branchId: pharmacy.north.id,
+          reference: paymentReference,
+        }),
+      },
+    ]);
   }
 );

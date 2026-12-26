@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 // OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
 // the person reaches every branch the page lists.
-const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+const reachMock = vi.hoisted((): { reaches: (id: string) => boolean } => ({ reaches: () => true }));
 vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
   reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
@@ -63,7 +63,7 @@ const totals = [
   total('COST_OF_GOODS_SOLD', BigInt(6000), BigInt(0)),
   total('OPERATING_EXPENSE', BigInt(1000), BigInt(0)),
 ];
-function context(change: Record<string, unknown> = {}) {
+function context(change: Record<string, unknown> = {}, branches = ['branch_1']) {
   const member = Boolean(
     (change.session as TRPCContext['session'])?.user?.role &&
     (change.session as TRPCContext['session'])?.user.role !== 'ADMIN'
@@ -75,7 +75,7 @@ function context(change: Record<string, unknown> = {}) {
       financeJournalEntry: { findMany: mocks.journal, count: mocks.count },
     } as never,
     member ? 'staff' : 'admin',
-    { branches: ['branch_1'], assigned: ['branch_1'] }
+    { branches, assigned: branches }
   );
   if (member)
     (db as { pharmacyBranchAssignment: { findMany: unknown } }).pharmacyBranchAssignment.findMany =
@@ -288,6 +288,73 @@ it('preserves an unclassified period account', () => {
 const search = { branch: 'branch_1', from: '2026-09-01', to: '2026-09-03' };
 const renderPage = (query: Record<string, string | string[] | undefined> = search) =>
   ProfitAndLossPage({ searchParams: Promise.resolve(query) }).then(renderToStaticMarkup);
+
+it('submits a changed branch and exclusive posting window and replaces the previous result', async () => {
+  mocks.context.mockResolvedValue(context({}, ['branch_1', 'branch_2']));
+  mocks.branches.mockResolvedValue({
+    branches: [
+      { id: 'branch_1', name: 'Main' },
+      { id: 'branch_2', name: 'Second' },
+    ],
+  });
+  const container = document.createElement('div');
+  container.innerHTML = await renderPage();
+  expect(container.textContent).toContain('NET PROFIT');
+  const form = container.querySelector('form')!;
+  expect(form.method).toBe('get');
+  form.querySelector('select')!.value = 'branch_2';
+  form.querySelector<HTMLInputElement>('[name="from"]')!.value = '2026-11-01';
+  form.querySelector<HTMLInputElement>('[name="to"]')!.value = '2026-11-08';
+  const submitted = new URLSearchParams();
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    new FormData(form).forEach((value, key) => submitted.append(key, String(value)));
+  });
+  document.body.append(form);
+  form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+  form.remove();
+  const query = Object.fromEntries(submitted);
+  expect(query).toEqual({ branch: 'branch_2', from: '2026-11-01', to: '2026-11-08' });
+
+  mocks.branch.mockResolvedValue({ id: 'branch_2' });
+  const next = await renderPage(query);
+  container.innerHTML = next;
+  expect(container.querySelector('a')?.getAttribute('href')).toBe(
+    '/pharmacy/reports/operations?branch=branch_2&from=2026-11-01&to=2026-11-07'
+  );
+  expect(mocks.journal).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      where: expect.objectContaining({
+        lines: { some: { organizationId: 'org_1', branchId: 'branch_2' } },
+        occurredAt: { gte: new Date('2026-11-01'), lt: new Date('2026-11-08') },
+      }),
+    })
+  );
+  expect(next).toContain('1 Nov 2026, 12:00 AM UTC to 8 Nov 2026, 12:00 AM UTC (end exclusive)');
+  expect(next).toContain('No posted P&amp;L movements');
+  expect(next).not.toContain('NET PROFIT');
+});
+
+it.each([
+  ['2024-02-29', '2024-03-01', '2024-02-29'],
+  ['2026-01-01', '2026-04-01', '2026-03-31'],
+])('returns the selected calendar days to reports for %s up to %s', async (from, to, lastDay) => {
+  mocks.context.mockResolvedValue(
+    context({ organization: { id: 'org_1', timezone: 'Asia/Karachi' } })
+  );
+  const container = document.createElement('div');
+  container.innerHTML = await renderPage({ from, to });
+  expect(container.querySelector('a')?.getAttribute('href')).toBe(
+    `/pharmacy/reports/operations?branch=branch_1&from=${from}&to=${lastDay}`
+  );
+});
+
+it('keeps a valid 91-day ledger result without sending an unsupported period to reports', async () => {
+  const html = await renderPage({ ...search, from: '2026-01-01', to: '2026-04-02' });
+  expect(html).toContain('NET PROFIT');
+  expect(html).toContain('Choose a period of 90 days or less to open operational reports.');
+  expect(html).not.toContain('/pharmacy/reports/operations?');
+});
 
 it('serves the isolated route with reports-only licensing, organization-day filters, subtotals and metadata', async () => {
   vi.mocked(hasModule).mockImplementation((_, module) => module === 'pharmacy-reports');

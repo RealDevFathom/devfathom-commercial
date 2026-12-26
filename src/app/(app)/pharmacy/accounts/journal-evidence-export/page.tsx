@@ -19,7 +19,11 @@ import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext, type TRPCContext } from '@/server/trpc';
 import { workspaceZoneLabel } from '@/lib/timezone';
-import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
+import {
+  pharmacyBusinessDayRange,
+  pharmacyDayEndHourOn,
+  pharmacyDayEndLabel,
+} from '@/lib/pharmacy/business-day';
 import { JournalEvidenceExportButton } from './export-button';
 
 export const metadata: Metadata = {
@@ -30,10 +34,10 @@ type Query = Partial<Record<'branch' | 'from' | 'to' | 'page', string | string[]
 
 const value = (input: string | string[] | undefined) =>
   typeof input === 'string' ? input : undefined;
-const dateOnly = (input: string | undefined) => {
-  if (!input || !/^\d{4}-\d{2}-\d{2}$/.test(input)) return null;
+const isDate = (input: string | undefined): input is string => {
+  if (!input || !/^\d{4}-\d{2}-\d{2}$/.test(input)) return false;
   const date = new Date(`${input}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === input ? date : null;
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === input;
 };
 
 function State({ title, children }: { title: string; children: React.ReactNode }) {
@@ -107,7 +111,7 @@ export default async function JournalEvidenceExportPage({
     );
   }
 
-  let branches: Array<{ id: string; name: string }> = [];
+  let branches: Array<{ id: string; name: string; businessDayEndsAtHistory?: unknown }> = [];
   let readFailed = false;
   try {
     // Only the branches this person reaches, for the picker and for the branch check below.
@@ -125,26 +129,30 @@ export default async function JournalEvidenceExportPage({
   const branchId = value(query.branch)?.trim();
   const fromText = value(query.from);
   const toText = value(query.to);
-  const from = dateOnly(fromText);
-  const to = dateOnly(toText);
-  // Picked days run midnight to midnight in the organisation's zone, like cash flow and margin comparison.
+  // Resolve both boundaries on the same authorized branch clock as the journal in Finance.
+  const selected = branches.find((branch) => branch.id === branchId);
   const timeZone = ctx.organization?.timezone;
+  const clock = { timeZone, dayEnd: selected?.businessDayEndsAtHistory };
   const zone = workspaceZoneLabel(timeZone);
-  const pageText = value(query.page) ?? '1';
+  const pageText = query.page === undefined ? '1' : (value(query.page) ?? '');
   const page = /^\d+$/.test(pageText) ? Number(pageText) : 0;
-  const fromInstant = from ? pharmacyCalendarDayRange(fromText!, fromText!, timeZone).from : null;
-  const toInstant = to ? pharmacyCalendarDayRange(toText!, toText!, timeZone).from : null;
+  const boundary = (day: string | undefined) => {
+    if (!selected || !isDate(day)) return null;
+    return {
+      instant: pharmacyBusinessDayRange(day, day, clock).from,
+      hour: pharmacyDayEndHourOn(clock, day),
+    };
+  };
+  const from = boundary(fromText);
+  const to = boundary(toText);
   const valid =
     !!branchId &&
     branchId.length <= 128 &&
-    branches.some((branch) => branch.id === branchId) &&
     !!from &&
     !!to &&
-    !!fromInstant &&
-    !!toInstant &&
-    to > from &&
+    to.instant > from.instant &&
     // The server limit applies to the converted instants, which a daylight-saving change can stretch.
-    toInstant.getTime() - fromInstant.getTime() <= 92 * 86_400_000 &&
+    to.instant.getTime() - from.instant.getTime() <= 92 * 86_400_000 &&
     Number.isSafeInteger(page) &&
     page >= 1 &&
     page <= 10_000;
@@ -154,8 +162,8 @@ export default async function JournalEvidenceExportPage({
     try {
       const result = await pharmacyFinanceRouter.createCaller(ctx).financialStatements({
         branchId,
-        from: fromInstant.toISOString(),
-        to: toInstant.toISOString(),
+        from: from.instant.toISOString(),
+        to: to.instant.toISOString(),
         page,
       });
       // Prisma Int journal amounts are exact; serialize them without currency conversion.
@@ -199,7 +207,7 @@ export default async function JournalEvidenceExportPage({
             {screenCopy.journalExport.branch}
             <StudioSelect
               name="branch"
-              defaultValue={branches.some((branch) => branch.id === branchId) ? branchId : ''}
+              defaultValue={selected?.id ?? ''}
               className="min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               required
               disabled={!branches.length}
@@ -213,13 +221,17 @@ export default async function JournalEvidenceExportPage({
             </StudioSelect>
           </label>
           <label className="grid gap-2 text-sm">
-            {screenCopy.journalExport.fromMidnight}
+            {from?.hour === 0
+              ? screenCopy.journalExport.fromMidnight
+              : `From (${from ? pharmacyDayEndLabel(from.hour) : 'business day'}, `}
             {zone}
             {screenCopy.journalExport.closeZone}
             <Input type="date" name="from" defaultValue={fromText} required className="min-h-11" />
           </label>
           <label className="grid gap-2 text-sm">
-            {screenCopy.journalExport.untilMidnight}
+            {to?.hour === 0
+              ? screenCopy.journalExport.untilMidnight
+              : `Until (${to ? pharmacyDayEndLabel(to.hour) : 'business day'}, `}
             {zone}
             {screenCopy.journalExport.closeZoneNotIncluded}
             <Input type="date" name="to" defaultValue={toText} required className="min-h-11" />

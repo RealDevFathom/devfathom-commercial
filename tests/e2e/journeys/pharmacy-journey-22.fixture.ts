@@ -40,6 +40,8 @@ export async function seedJourney22() {
   const slug = `pharmacy-j22-${randomUUID().slice(0, 12)}`;
   const organizationId = `org_${slug}`;
   const roleId = `${slug}-finance`;
+  const adminRoleId = `${slug}-finance-admin`;
+  const admin = { id: `${slug}-admin`, email: `admin@${slug}.invalid` };
   const maker = { id: `${slug}-maker`, email: `maker@${slug}.invalid` };
   const payer = { id: `${slug}-payer`, email: `payer@${slug}.invalid` };
   const branches = [
@@ -78,28 +80,28 @@ export async function seedJourney22() {
       `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status,
           currency, timezone, "seatLimit", "activatedAt", "updatedAt")
        VALUES ($1, $2, 'Journey 22 Synthetic Pharmacy', 'Journey 22 Synthetic Pharmacy',
-          'PHARMACY', 'ACTIVE', 'PKR', 'UTC', 2, now(), now())`,
+          'PHARMACY', 'ACTIVE', 'PKR', 'UTC', 3, now(), now())`,
       [organizationId, slug]
     );
-    for (const module of PHARMACY_MODULES.filter(({ key }) =>
+    for (const entitlement of PHARMACY_MODULES.filter(({ key }) =>
       ['pharmacy-core', 'pharmacy-finance'].includes(key)
     )) {
       await db.query(
         `INSERT INTO platform_modules (id, key, name, category, band, vertical, "routePrefix", "updatedAt")
          VALUES ($1, $2, $3, $4, $5, 'PHARMACY', $6, now()) ON CONFLICT (key) DO NOTHING`,
         [
-          `j22-${module.key}`,
-          module.key,
-          module.name,
-          module.category,
-          module.mandatory ? 'VERTICAL_CORE' : 'VERTICAL_OPTIONAL',
-          module.routePrefix,
+          `j22-${entitlement.key}`,
+          entitlement.key,
+          entitlement.name,
+          entitlement.category,
+          entitlement.mandatory ? 'VERTICAL_CORE' : 'VERTICAL_OPTIONAL',
+          entitlement.routePrefix,
         ]
       );
       await db.query(
         `INSERT INTO organization_modules (id, "organizationId", "moduleId", "updatedAt")
          SELECT $1, $2, id, now() FROM platform_modules WHERE key = $3`,
-        [`${slug}-${module.key}`, organizationId, module.key]
+        [`${slug}-${entitlement.key}`, organizationId, entitlement.key]
       );
     }
     await db.query(`SELECT set_config('app.is_platform_admin', 'false', true)`);
@@ -108,28 +110,40 @@ export async function seedJourney22() {
        VALUES ($1, $2, 'finance', 'Finance', now())`,
       [`${slug}-department`, organizationId]
     );
-    await db.query(
-      `INSERT INTO organization_roles (id, "organizationId", key, name, "updatedAt")
-       VALUES ($1, $2, 'finance', 'Finance', now())`,
-      [roleId, organizationId]
-    );
-    // The AP screen requires tenant ADMIN as well as the finance grants. Neither actor is an owner.
-    for (const capability of ['admin:access', 'finance:read', 'finance:manage']) {
+    // Give ordinary finance staff the same accounting grants as the administrator,
+    // without the separate permission to approve their own supplier payments.
+    for (const [id, key, name, capabilities] of [
+      [roleId, 'finance', 'Finance', ['finance:read', 'finance:manage']],
+      [
+        adminRoleId,
+        'finance_admin',
+        'Finance administrator',
+        ['finance:read', 'finance:manage', 'admin:access'],
+      ],
+    ] as const) {
       await db.query(
-        `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability)
-         VALUES ($1, $2, $3, $4)`,
-        [`${roleId}-${capability}`, organizationId, roleId, capability]
+        `INSERT INTO organization_roles (id, "organizationId", key, name, "updatedAt")
+         VALUES ($1, $2, $3, $4, now())`,
+        [id, organizationId, key, name]
       );
+      for (const capability of capabilities) {
+        await db.query(
+          `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability)
+           VALUES ($1, $2, $3, $4)`,
+          [`${id}-${capability}`, organizationId, id, capability]
+        );
+      }
     }
-    for (const [actor, name] of [
-      [maker, 'Test Finance Maker'],
-      [payer, 'Test Finance Payer'],
+    for (const [actor, name, role, organizationRole] of [
+      [maker, 'Test Finance Maker', 'EMPLOYEE', roleId],
+      [payer, 'Test Finance Payer', 'EMPLOYEE', roleId],
+      [admin, 'Test Finance Administrator', 'ADMIN', adminRoleId],
     ] as const) {
       await db.query(
         `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email, password,
             role, department, title, "updatedAt")
-         VALUES ($1, $2, $3, $4, $5, $6, 'ADMIN', 'finance', 'Finance', now())`,
-        [actor.id, organizationId, roleId, name, actor.email, passwordHash]
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'finance', 'Finance', now())`,
+        [actor.id, organizationId, organizationRole, name, actor.email, passwordHash, role]
       );
       // The tenant's default approval-authenticator requirement stays on.
       await db.query(
@@ -171,6 +185,13 @@ export async function seedJourney22() {
             "provinceCode", "updatedAt") VALUES ($1, $2, $3, $4, '1 Test Road', 'Lahore', 'PB', now())`,
         [branch.id, organizationId, branch.code, branch.name]
       );
+      for (const actor of [maker, payer, admin]) {
+        await db.query(
+          `INSERT INTO pharmacy_branch_assignments (id, "organizationId", "branchId", "userId", "updatedAt")
+           VALUES ($1, $2, $3, $4, now())`,
+          [`${branch.id}-${actor.id}`, organizationId, branch.id, actor.id]
+        );
+      }
       await db.query(
         `INSERT INTO pharmacy_stock_locations (id, "organizationId", "branchId", code, name, kind, "updatedAt")
          VALUES ($1, $2, $3, 'SHELF', 'Test shelf', 'STORE', now())`,
@@ -203,6 +224,7 @@ export async function seedJourney22() {
 
   return {
     slug,
+    admin,
     maker,
     payer,
     north,

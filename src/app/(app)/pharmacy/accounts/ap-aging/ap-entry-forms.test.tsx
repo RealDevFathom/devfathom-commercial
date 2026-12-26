@@ -89,6 +89,9 @@ describe('DEV-103 supplier expense payment entry form', () => {
         maySelfApproveSupplierPayment
       />
     );
+    expect(screen.getByRole('button', { name: 'Record payment' })).toHaveAccessibleDescription(
+      /audit log will mark it as self-approved/
+    );
     expect(screen.queryByLabelText(/approving administrator’s email/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/administrator approval PIN or code/i)).not.toBeInTheDocument();
   });
@@ -111,6 +114,9 @@ describe('DEV-103 supplier expense payment entry form', () => {
           },
         ]}
       />
+    );
+    expect(screen.getByRole('button', { name: 'Record payment' })).toHaveAccessibleDescription(
+      'If you recorded this invoice, another person must post the payment.'
     );
     const options = screen
       .getAllByRole('option', { hidden: true })

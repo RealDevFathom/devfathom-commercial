@@ -488,7 +488,7 @@ export function CounterReceiptView({
 
       {branchId && settled ? (
         <CounterThermalPrint
-          key={receipt.saleId}
+          key={`thermal-${receipt.saleId}`}
           branchId={branchId}
           saleId={receipt.saleId}
           locale={locale}

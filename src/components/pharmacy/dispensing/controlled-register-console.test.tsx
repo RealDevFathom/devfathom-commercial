@@ -201,11 +201,50 @@ describe('DEV-672 controlled register branch list', () => {
     }
   );
 
-  it('prints the register table with the branch name', async () => {
+  it('identifies suppliers and patients on cards, in the table and in the branch printout', async () => {
     h.branches = { isLoading: false, error: null, data: [{ id: 'br-1', name: 'Gulberg' }] };
+    const purchase = {
+      ...entry,
+      id: 'purchase',
+      entryKind: 'PURCHASE',
+      patient: null,
+      counterpartyName: 'Test Wholesaler',
+      quantityCanonicalUnits: 10,
+      balanceDelta: 10,
+      runningBalance: 10,
+    };
+    h.entries = [
+      purchase,
+      { ...entry, serial: 2 },
+      {
+        ...purchase,
+        id: 'correction',
+        serial: 3,
+        entryKind: 'CORRECTION',
+        correctsEntry: { serial: 1 },
+        correctsEntryId: purchase.id,
+        correctionReason: 'Delivery recount',
+        quantityCanonicalUnits: 9,
+        balanceDelta: -1,
+        runningBalance: 7,
+      },
+    ];
     const windows = installFakePrintWindows();
 
     render(<ControlledRegisterConsole />);
+    const [incoming, sale, correction] = screen.getAllByRole('article');
+    expect(incoming).toHaveTextContent('Purchase');
+    expect(incoming).toHaveTextContent('Supplier Test Wholesaler');
+    expect(sale).toHaveTextContent('Patient Patient One');
+    expect(correction).toHaveTextContent('Correction of 1');
+    expect(correction).toHaveTextContent('Delivery recount');
+    expect(correction).toHaveTextContent('Supplier Test Wholesaler');
+    const table = screen.getByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Patient or supplier' })).toBeVisible();
+    expect(within(table).getAllByRole('cell', { name: /Supplier Test Wholesaler/ })).toHaveLength(
+      2
+    );
+    expect(within(table).getByRole('cell', { name: /Patient Patient One/ })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Print register' }));
 
     expect(windows.open).toHaveBeenCalledOnce();
@@ -216,6 +255,11 @@ describe('DEV-672 controlled register branch list', () => {
     expect(popup.querySelector('h1')?.textContent).toBe('Controlled medicine register');
     expect(popup.body.textContent).toContain('Gulberg');
     expect(popup.querySelector('table')?.textContent).toContain('Register Tablet 5mg');
+    expect(popup.querySelector('thead')?.textContent).toContain('Patient or supplier');
+    const rows = popup.querySelectorAll('tbody tr');
+    expect(rows[0]?.textContent).toContain('Supplier Test Wholesaler');
+    expect(rows[1]?.textContent).toContain('Patient Patient One');
+    expect(rows[2]?.textContent).toContain('Supplier Test Wholesaler');
     expect(screen.queryByText(/Allow the print window/)).not.toBeInTheDocument();
   });
 });

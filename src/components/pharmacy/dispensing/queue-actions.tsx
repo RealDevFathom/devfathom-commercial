@@ -2,24 +2,28 @@
 
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import type { ReviewReleaseState } from '@/lib/pharmacy/review-release';
 import { Field, fieldClass } from './field';
 
 export type ReviewKind = 'VERIFY' | 'CLARIFY' | 'REFUSE' | 'OVERRIDE' | 'COUNSEL' | 'SIGN';
 
 export function QueueActions({
   canApprove,
+  release = 'in review',
   pending = false,
   disabled = false,
   onDirtyChange,
   onAction,
 }: {
   canApprove: boolean;
+  release?: ReviewReleaseState;
   pending?: boolean;
   disabled?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onAction: (kind: ReviewKind, reason?: string) => void | Promise<void>;
 }) {
   const [mode, setMode] = useState<ReviewKind | null>(null);
+  const [updating, setUpdating] = useState(false);
   const [reason, setReason] = useState('');
   const [checks, setChecks] = useState([false, false, false]);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +32,7 @@ export function QueueActions({
   const locked = pending || submitting || disabled;
   const reasonRequired = mode === 'CLARIFY' || mode === 'REFUSE' || mode === 'OVERRIDE';
   const counselReady = mode !== 'COUNSEL' || checks.every(Boolean);
+  const canSign = release === 'in review';
 
   async function confirm() {
     if (
@@ -35,6 +40,7 @@ export function QueueActions({
       locked ||
       submittingRef.current ||
       !mode ||
+      (mode === 'SIGN' && !canSign) ||
       (reasonRequired && !reason.trim()) ||
       !counselReady
     )
@@ -48,6 +54,7 @@ export function QueueActions({
         reason.trim() || (mode === 'COUNSEL' ? 'Counselling checklist completed.' : undefined)
       );
       setMode(null);
+      setUpdating(false);
       setReason('');
       setChecks([false, false, false]);
       onDirtyChange?.(false);
@@ -59,37 +66,74 @@ export function QueueActions({
     }
   }
 
+  // A later safety concern can still hold a signed prescription. Make that a deliberate
+  // follow-up, separate from the routine steps for releasing a medicine.
+  if (release === 'signed' && (!updating || !canApprove)) {
+    return (
+      <div className="space-y-3">
+        <p role="status" className="text-sm text-text-muted">
+          This review is signed. No further signature is needed. Check the bill at the Counter.
+        </p>
+        {canApprove ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            disabled={locked}
+            onClick={() => setUpdating(true)}
+          >
+            Add a clinical update
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
   if (!canApprove) {
     return (
       <p
         role="note"
         className="rounded-sm border border-warning/30 bg-warning/10 p-3 text-sm text-text-strong"
       >
-        The cashier who asked for this check cannot approve or sign it. Another pharmacist must do
-        it.
+        You requested this check and cannot approve or sign it here. Ask another pharmacist to
+        review it.
       </p>
     );
   }
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2" aria-label="Review actions">
-        {(['VERIFY', 'CLARIFY', 'REFUSE', 'OVERRIDE', 'COUNSEL', 'SIGN'] as const).map((kind) => (
-          <Button
-            key={kind}
-            type="button"
-            variant={kind === 'REFUSE' ? 'destructive' : mode === kind ? 'default' : 'outline'}
-            disabled={locked}
-            onClick={() => {
-              setMode(kind);
-              setReason('');
-              setError(null);
-              onDirtyChange?.(true);
-            }}
-          >
-            {kind[0] + kind.slice(1).toLowerCase()}
-          </Button>
-        ))}
+      {release === 'signed' ? (
+        <p className="text-sm text-text-muted">
+          A new refusal puts this prescription line on hold across all bills. Give a reason and
+          alert the Counter.
+        </p>
+      ) : release === 'refused' ? (
+        <p className="text-sm text-text-muted">
+          This prescription line is on hold. Only an independent pharmacist with the safety
+          permission can release it with a reasoned override.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Review actions">
+        {(['VERIFY', 'CLARIFY', 'REFUSE', 'OVERRIDE', 'COUNSEL', 'SIGN'] as const).map((kind) =>
+          kind === 'SIGN' && !canSign ? null : (
+            <Button
+              key={kind}
+              type="button"
+              size="touch"
+              variant={kind === 'REFUSE' ? 'destructive' : mode === kind ? 'default' : 'outline'}
+              disabled={locked}
+              onClick={() => {
+                setMode(kind);
+                setReason('');
+                setError(null);
+                onDirtyChange?.(true);
+              }}
+            >
+              {kind[0] + kind.slice(1).toLowerCase()}
+            </Button>
+          )
+        )}
       </div>
       {reasonRequired ? (
         <Field
@@ -136,10 +180,10 @@ export function QueueActions({
           ))}
         </fieldset>
       ) : null}
-      {mode ? (
+      {mode && (mode !== 'SIGN' || canSign) ? (
         <Button
           type="button"
-          size="lg"
+          size="touch"
           disabled={locked || (reasonRequired && !reason.trim()) || !counselReady}
           onClick={() => void confirm()}
         >
@@ -153,8 +197,9 @@ export function QueueActions({
       ) : null}
       {mode === 'OVERRIDE' ? (
         <p className="text-xs text-text-muted">
-          A second authorized signature remains required when the governing rule marks this override
-          dual-control.
+          {release === 'refused'
+            ? 'Confirming this override signs the release. Only proceed if you have independently reviewed the refusal.'
+            : 'This note does not sign the release. Check the current status before supplying the medicine.'}
         </p>
       ) : null}
     </div>

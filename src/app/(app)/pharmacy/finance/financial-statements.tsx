@@ -52,6 +52,7 @@ export async function FinancialStatements({
   from,
   to,
   page,
+  preserved = {},
   timeZone,
   dayEnd,
 }: {
@@ -60,6 +61,12 @@ export async function FinancialStatements({
   from?: string;
   to?: string;
   page?: string;
+  preserved?: Partial<
+    Record<
+      'ledgerAt' | 'ledgerInstant' | 'ledgerBy' | 'profitBy' | 'marginFrom' | 'marginTo',
+      string
+    >
+  >;
   /** Workspace IANA zone: picked days are the organisation's days (UTC when absent). */
   timeZone?: string | null;
   /** DEV-958A: the branch's day-end hours by day (`PharmacyDayEnd`; midnight when absent). */
@@ -70,6 +77,34 @@ export async function FinancialStatements({
   const start = from || pharmacyBusinessDayOffset(clock, -30, now);
   const end = to || pharmacyBusinessDayOffset(clock, 1, now);
   const zone = workspaceZoneLabel(timeZone);
+  const startTime = dayStartTime(start, clock);
+  const endTime = dayStartTime(end, clock);
+  const filters = new URLSearchParams({ branch: branchId });
+  for (const [name, value] of Object.entries(preserved)) {
+    if (typeof value === 'string') filters.set(name, value);
+  }
+  const form = (
+    <form action="/pharmacy/finance" method="get" className="mb-4 flex flex-wrap items-end gap-3">
+      {Array.from(filters, ([name, value]) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
+      <label className="grid gap-2 text-sm">
+        {startTime === '00:00' ? screenCopy.marginComparison.fromMidnight : `From (${startTime}, `}
+        {zone}
+        {screenCopy.marginComparison.closeZone}
+        <Input className="min-h-11" type="date" name="ledgerFrom" defaultValue={start} required />
+      </label>
+      <label className="grid gap-2 text-sm">
+        {endTime === '00:00' ? screenCopy.marginComparison.untilMidnight : `Until (${endTime}, `}
+        {zone}
+        {screenCopy.marginComparison.closeZoneNotIncluded}
+        <Input className="min-h-11" type="date" name="ledgerTo" defaultValue={end} required />
+      </label>
+      <Button type="submit" size="touch">
+        Read statements
+      </Button>
+    </form>
+  );
   let result;
   try {
     result = await caller.financialStatements({
@@ -82,6 +117,7 @@ export async function FinancialStatements({
     const denied = error instanceof TRPCError && ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code);
     return (
       <SectionCard title="Journals and financial statements" titleLevel={2}>
+        {!denied && form}
         <p role="alert">
           {denied
             ? 'Owner financial-report permission and Pharmacy Reports access are required.'
@@ -102,26 +138,20 @@ export async function FinancialStatements({
       'SALES_CLEARING',
     ].includes(a.accountCode)
   );
-  const href = (p: number) =>
-    `/pharmacy/finance?${new URLSearchParams({ branch: branchId, ledgerFrom: start, ledgerTo: end, journalPage: String(p) })}`;
+  const href = (p: number) => {
+    const params = new URLSearchParams(filters);
+    params.set('ledgerFrom', start);
+    params.set('ledgerTo', end);
+    params.set('journalPage', String(p));
+    return `/pharmacy/finance?${params}`;
+  };
   return (
     <SectionCard title="Journals and financial statements" titleLevel={2}>
-      <form className="mb-4 flex flex-wrap items-end gap-3">
-        <input type="hidden" name="branch" value={branchId} />
-        <label className="grid gap-2 text-sm">
-          {screenCopy.marginComparison.fromMidnight}
-          {zone}
-          {screenCopy.marginComparison.closeZone}
-          <Input type="date" name="ledgerFrom" defaultValue={start} required />
-        </label>
-        <label className="grid gap-2 text-sm">
-          {screenCopy.marginComparison.untilMidnight}
-          {zone}
-          {screenCopy.marginComparison.closeZoneNotIncluded}
-          <Input type="date" name="ledgerTo" defaultValue={end} required />
-        </label>
-        <Button className="min-h-11">Read statements</Button>
-      </form>
+      {form}
+      <p className="mb-2 text-sm text-text-body">
+        {formatWorkspaceDateTime(result.from, timeZone)} to{' '}
+        {formatWorkspaceDateTime(result.to, timeZone)} (end exclusive).
+      </p>
       <p className="text-sm text-text-muted">
         {result.definition} Amounts shown in the recorded currency. Retrieved{' '}
         {formatWorkspaceDateTime(result.freshness.retrievedAt, timeZone)}.
@@ -292,9 +322,9 @@ export async function FinancialStatements({
               branchId,
               entryId: e.id,
               fromDate: start,
-              fromTime: dayStartTime(start, clock),
+              fromTime: startTime,
               toDate: end,
-              toTime: dayStartTime(end, clock),
+              toTime: endTime,
             })}`}
           >
             Look up this entry
