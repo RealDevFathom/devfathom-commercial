@@ -172,7 +172,7 @@ describe('a forced provider is an exclusive lock', () => {
             env
           );
           expect(candidateChain(settings, env)).toEqual([provider]);
-          // Even the workload pinned to Anthropic obeys the lock.
+          // The weekly summary's restricted provider list also obeys the lock.
           const weekly = resolveWorkload({
             feature: 'weekly-owner-summary',
             tier: 'standard',

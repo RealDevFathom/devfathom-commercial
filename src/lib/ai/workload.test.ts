@@ -43,7 +43,7 @@ describe('workload policy', () => {
     expect(needsDeepStrategyOptIn('ask-fathom', 'standard')).toBe(false);
   });
 
-  it('always writes the weekly owner summary on the deep model, Anthropic only, no failover', () => {
+  it('keeps weekly summaries on the deep tier with OpenAI behind Anthropic', () => {
     for (const deepStrategyEnabled of [false, true]) {
       expect(
         resolveWorkload({
@@ -55,8 +55,8 @@ describe('workload policy', () => {
       ).toEqual({
         requestedTier: 'deep',
         tier: 'deep',
-        providers: ['anthropic'],
-        failover: false,
+        providers: ['anthropic', 'openai'],
+        failover: true,
         escalateToStandard: false,
       });
     }

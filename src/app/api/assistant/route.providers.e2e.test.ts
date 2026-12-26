@@ -16,6 +16,7 @@ const boundaries = vi.hoisted(() => ({
   actor: vi.fn(),
   findOrganization: vi.fn(),
   findUser: vi.fn(),
+  vertical: 'PHARMACY',
 }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: boundaries.actor }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
@@ -31,7 +32,7 @@ vi.mock('@/lib/entitlements', () => ({
   assertSeatAvailable: vi.fn(),
   hasModule: () => true,
   resolveOrganizationEntitlements: vi.fn(async () => ({
-    vertical: 'PHARMACY',
+    vertical: boundaries.vertical,
     enabledModules: ['chat'],
   })),
 }));
@@ -47,6 +48,7 @@ import { __setSecretsReaderForTests } from '@/lib/ai/secrets';
 import type { StoredAISettings } from '@/lib/ai/spend';
 import { clearRateLimit } from '@/lib/rate-limit';
 import { createTenantDb } from '@/lib/tenancy/scoped-db';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 
 import { POST } from './route';
 
@@ -115,7 +117,7 @@ function openaiStream(text: string) {
     id: 'resp_e2e',
     object: 'response',
     created_at: 1_793_000_000,
-    model: 'gpt-6.1-sol',
+    model: 'gpt-6.2-sol',
     status: 'completed',
     output: [],
     incomplete_details: null,
@@ -206,7 +208,7 @@ function bedrockStream(text: string) {
   );
 }
 
-let outcomes: Record<'anthropic' | 'openai' | 'bedrock', Outcome>;
+let outcomes: { anthropic: Outcome | 'stream-billing'; openai: Outcome; bedrock: Outcome };
 let calls: Call[];
 let recorded: Array<{ provider: string; model: string; feature: string; inputTokens: number }>;
 
@@ -219,6 +221,13 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : {};
   calls.push({ url, headers, body });
   if (url.startsWith('https://api.anthropic.com/')) {
+    if (outcomes.anthropic === 'stream-billing') {
+      // HTTP 200 with an error as the first event exercises the SDK's error wrapper.
+      return sse(
+        [{ type: 'error', error: { type: 'billing_error', message: 'Credit balance too low' } }],
+        true
+      );
+    }
     return outcomes.anthropic === 'ok'
       ? anthropicStream('Hello from Anthropic')
       : Response.json(
@@ -292,6 +301,7 @@ beforeEach(async () => {
   for (const [name, value] of Object.entries(ENV)) vi.stubEnv(name, value);
   vi.stubGlobal('fetch', vi.fn(fakeFetch));
   for (const key of assistantRateKeys('user_a', 'org_a')) await clearRateLimit(key);
+  boundaries.vertical = 'PHARMACY';
   boundaries.actor.mockResolvedValue({
     session: { user: { id: 'user_a', role: 'ADMIN', name: 'Owner' } },
     organization: { id: 'org_a', isDemo: false },
@@ -346,9 +356,33 @@ describe('Ask Fathom through the routed providers (offline end to end)', () => {
     ]);
     const openai = calls.at(-1)!;
     expect(openai.headers.get('authorization')).toBe('Bearer test-openai-key-from-secrets-manager');
-    expect(openai.body).toMatchObject({ model: 'gpt-6.1-sol', store: false });
-    expect(recorded.map((row) => row.provider)).toEqual(['openai']);
+    expect(openai.body).toMatchObject({ model: 'gpt-6.2-sol', store: false });
+    expect(recorded).toEqual([
+      expect.objectContaining({ provider: 'openai', model: 'gpt-6.2-sol', feature: 'ask-fathom' }),
+    ]);
   });
+
+  it.each(ALL_VERTICALS)(
+    '%s immediately switches to Sol on a first-event billing error and skips Claude on the next turn',
+    async (vertical) => {
+      boundaries.vertical = vertical;
+      outcomes.anthropic = 'stream-billing';
+      for (const prompt of ['What were sales today?', 'How about last week?']) {
+        const response = await ask(prompt);
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain('Hello from OpenAI');
+      }
+      expect(calls.map((call) => call.url)).toEqual([
+        'https://api.anthropic.com/v1/messages',
+        'https://api.openai.com/v1/responses',
+        'https://api.openai.com/v1/responses',
+      ]);
+      for (const call of calls.slice(1)) {
+        expect(call.body).toMatchObject({ model: 'gpt-6.2-sol', store: false });
+      }
+      expect(recorded.map((row) => row.model)).toEqual(['gpt-6.2-sol', 'gpt-6.2-sol']);
+    }
+  );
 
   it('falls back to the Bedrock global profile from ap-southeast-1, signed by the AWS credential chain, with personal data masked', async () => {
     // Anthropic 529 is retried once (2 calls); an OpenAI 401 is an auth stop and is not

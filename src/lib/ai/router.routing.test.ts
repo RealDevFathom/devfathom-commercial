@@ -318,7 +318,8 @@ describe('routing policy', () => {
       source: 'environment',
     });
     expect(settings.models.anthropic.standard).toBe('claude-sonnet-5-5');
-    expect(settings.models.openai.standard).toBe('gpt-6.1-sol');
+    expect(settings.models.openai.standard).toBe('gpt-6.2-sol');
+    expect(settings.models.openai.deep).toBe('gpt-6.2-sol');
     expect(settings.models.bedrock.standard).toBe('global.anthropic.claude-sonnet-5-5');
     expect(settings.models.bedrock.deep).toBe('global.anthropic.claude-sonnet-5-5');
   });
@@ -458,7 +459,7 @@ describe('fallback chain', () => {
     expect(calls).toEqual([
       'anthropic:claude-sonnet-5-5:null',
       'anthropic:claude-sonnet-5-5:null',
-      'openai:gpt-6.1-sol:{"store":false}',
+      'openai:gpt-6.2-sol:{"store":false}',
     ]);
     expect(sleeps).toEqual([1250]);
     expect(recorded.map((row) => row.provider)).toEqual(['openai']);
@@ -894,7 +895,7 @@ describe('401 alert', () => {
 });
 
 describe('workloads', () => {
-  it('keeps the weekly owner summary on the Anthropic deep model and never fails over', async () => {
+  it('prefers Opus for weekly summaries and honors exclusive and disabled modes', async () => {
     quiet();
     const ok = setup({ deepStrategy: false });
     await expect(generate(ENV, 'weekly-owner-summary')).resolves.toMatchObject({
@@ -904,22 +905,75 @@ describe('workloads', () => {
     expect(ok.optInReads).toEqual([]);
     expect(ok.recorded[0]).toMatchObject({ tier: 'deep', model: 'claude-opus-5-5' });
 
-    const failing = setup({ behaviours: { anthropic: { error: apiError(529) } } });
-    await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
-      reason: 'PROVIDERS_FAILED',
-    });
-    expect(providers(failing.calls)).toEqual(['anthropic', 'anthropic']);
-
     const forcedElsewhere = setup({ stored: stored({ mode: 'ForceOpenAI' }) });
     await generate(ENV, 'weekly-owner-summary');
-    // A forced provider is exclusive for every workload, the pinned one included.
-    expect(providers(forcedElsewhere.calls)).toEqual(['openai']);
+    expect(models(forcedElsewhere.calls)).toEqual(['openai:gpt-6.2-sol']);
 
     const disabled = setup({ stored: stored({ mode: 'Disabled' }) });
     await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
       reason: 'DISABLED',
     });
     expect(disabled.calls).toEqual([]);
+  });
+
+  it('sends the weekly summary straight to Sol when Opus runs out of credits', async () => {
+    quiet();
+    const error = apiError(400, {
+      body: 'Your credit balance is too low to access the Anthropic API.',
+    });
+    const h = setup({ behaviours: { anthropic: { error } } });
+    await expect(generate(ENV, 'weekly-owner-summary')).resolves.toMatchObject({
+      text: 'answer from openai',
+    });
+    expect(h.calls).toEqual([
+      'anthropic:claude-opus-5-5:null',
+      'openai:gpt-6.2-sol:{"store":false}',
+    ]);
+    expect(h.sleeps).toEqual([]);
+    expect(h.recorded).toMatchObject([
+      { provider: 'openai', model: 'gpt-6.2-sol', tier: 'deep', feature: 'weekly-owner-summary' },
+    ]);
+    await generate(ENV, 'weekly-owner-summary');
+    expect(providers(h.calls)).toEqual(['anthropic', 'openai', 'openai']);
+  });
+
+  it('retries a transient Opus overload once before using the configured OpenAI deep model', async () => {
+    quiet();
+    const h = setup({ behaviours: { anthropic: { error: apiError(529) } } });
+    await generate({ ...ENV, AI_OPENAI_MODEL_DEEP: 'custom-deep' }, 'weekly-owner-summary');
+    expect(models(h.calls)).toEqual([
+      'anthropic:claude-opus-5-5',
+      'anthropic:claude-opus-5-5',
+      'openai:custom-deep',
+    ]);
+  });
+
+  it.each([
+    ['fallback is off', stored({ fallbackEnabled: false })],
+    ['OpenAI is excluded', stored({ providerOrder: ['anthropic', 'bedrock'] })],
+    ['OpenAI is capped', stored({ capsUsd: { openai: 0 } })],
+    ['Anthropic is forced', stored({ mode: 'ForceAnthropic' })],
+  ] as const)('keeps the weekly summary on Anthropic when %s', async (_, settings) => {
+    quiet();
+    const h = setup({ stored: settings, behaviours: { anthropic: { error: apiError(402) } } });
+    await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
+      reason: 'PROVIDERS_FAILED',
+    });
+    expect(providers(h.calls)).toEqual(['anthropic']);
+    expect(h.recorded).toEqual([]);
+  });
+
+  it('skips capped Opus for weekly summaries and stops if Sol also cannot answer', async () => {
+    quiet();
+    const h = setup({
+      spend: { anthropic: 190 },
+      behaviours: { openai: { error: apiError(402) } },
+    });
+    await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
+      reason: 'PROVIDERS_FAILED',
+    });
+    expect(models(h.calls)).toEqual(['openai:gpt-6.2-sol']);
+    expect(h.recorded).toEqual([]);
   });
 
   it('runs deep strategy on the deep model only for an opted-in organization', async () => {

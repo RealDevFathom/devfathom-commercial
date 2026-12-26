@@ -223,6 +223,32 @@ describeIfDatabase('AI spend reservations on PostgreSQL', () => {
     });
   });
 
+  it('reserves GPT-6.2 Sol at the estimated context length and settles at the actual length', async () => {
+    const createdAt = new Date(Date.UTC(year, 2, 15, 12));
+    const request = {
+      provider: 'openai' as const,
+      tier: 'standard' as const,
+      model: 'gpt-6.2-sol',
+      feature: FEATURE,
+      ...router.karachiMonthBounds(createdAt),
+      createdAt,
+      estimatedInputTokens: 272_001,
+      estimatedOutputTokens: 100,
+    };
+    await expect(spend.reserveProviderSpend({ ...request, capUsd: 1 })).resolves.toMatchObject({
+      reserved: false,
+    });
+    const reservation = await spend.reserveProviderSpend({ ...request, capUsd: 2 });
+    if (!reservation.reserved) throw new Error('Expected the long request to fit the $2 cap');
+    expect(reservation.estimateUsd).toBe(1.089504);
+    await spend.settleProviderSpend(reservation.id, { inputTokens: 272_000, outputTokens: 100 });
+    await expect(ledgerTotal(createdAt)).resolves.toEqual({
+      total: '0.545000000000',
+      unsettled: 0,
+      rows: 1,
+    });
+  });
+
   it('lets only one of two concurrent routed calls near the cap reach the provider', async () => {
     // Headroom for one call: each reserves about $0.05 (100,000 output tokens at $0.50
     // per million, plus its short prompt), and two would pass the $1 cap.

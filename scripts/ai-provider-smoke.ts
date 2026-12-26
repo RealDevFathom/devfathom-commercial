@@ -16,7 +16,7 @@
  * looks like a key before it is shown.
  *
  * Without --no-db the routed calls are metered into ai_provider_usage under the
- * feature "ai-smoke" (a few hundred tokens), and SuperAdmin settings apply. A
+ * features "ai-smoke" and "weekly-owner-summary", and SuperAdmin settings apply. A
  * SuperAdmin model override or force mode can stop the forced-fallback check from
  * exercising the fallback; the script says so when that happens.
  */
@@ -35,9 +35,14 @@ import {
 } from '../src/lib/ai/model-defaults';
 import { createTieredModel, readAIProviderReadiness } from '../src/lib/ai/provider';
 import { createRoutedLanguageModel } from '../src/lib/ai/routed-model';
-import { __setRouterDependenciesForTests } from '../src/lib/ai/router';
+import {
+  __setRouterDependenciesForTests,
+  readRoutingSettings,
+  workloadChain,
+} from '../src/lib/ai/router';
 import { loadProviderAPIKey } from '../src/lib/ai/secrets';
 import type { AITier } from '../src/lib/ai/tiers';
+import { resolveWorkload, WEEKLY_OWNER_SUMMARY_FEATURE } from '../src/lib/ai/workload';
 
 type Env = Record<string, string | undefined>;
 type Outcome = { label: string; ok: boolean | 'skipped'; detail: string };
@@ -126,21 +131,21 @@ async function direct(provider: TieredAIProviderName, env: Env) {
 async function routed(
   label: string,
   env: Env,
-  options: {
-    tier?: AITier;
-    feature?: string;
-    expectProviderNot?: TieredAIProviderName;
-    expectModel?: string;
-  } = {}
+  options: { tier?: AITier; feature?: string; forceFallback?: boolean } = {}
 ) {
   const started = Date.now();
   try {
+    const { tier = 'standard', feature = 'ai-smoke' } = options;
+    const settings = await readRoutingSettings(env);
+    const workload = resolveWorkload({ feature, tier, deepStrategyEnabled: false, env });
+    const chain = workloadChain(settings, workload, env);
+    const first = options.forceFallback ? chain[0] : undefined;
     const result = await generateText({
       model: createRoutedLanguageModel({
-        tier: options.tier ?? 'standard',
-        feature: options.feature ?? 'ai-smoke',
+        tier,
+        feature,
         organizationId: null,
-        env,
+        env: first ? { ...env, [modelEnvName(first, workload.tier)]: MISSING_MODEL } : env,
       }),
       prompt: PROMPT,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -148,11 +153,16 @@ async function routed(
     });
     const routing = result.providerMetadata?.devfathomRouting as
       { provider?: string; modelId?: string } | undefined;
-    const answeredBy = `${routing?.provider ?? '?'} (${routing?.modelId ?? '?'})`;
-    const fellBack = options.expectProviderNot
-      ? routing?.provider !== options.expectProviderNot
-      : true;
-    const rightModel = options.expectModel ? routing?.modelId === options.expectModel : true;
+    const provider = chain.find((candidate) => candidate === routing?.provider);
+    if (!provider || !routing?.modelId) {
+      throw new Error('Missing routing metadata or unexpected provider.');
+    }
+    const answeredBy = `${provider} (${routing.modelId})`;
+    const fellBack = provider !== first;
+    const models = settings.models[provider];
+    const expected = [models[workload.tier]];
+    if (workload.escalateToStandard) expected.push(models.standard);
+    const rightModel = expected.includes(routing.modelId);
     outcomes.push({
       label,
       ok: result.text.trim().length > 0 && fellBack && rightModel,
@@ -160,8 +170,8 @@ async function routed(
         `${Date.now() - started} ms · answered by ${answeredBy} · ${snippet(result.text)}` +
         (fellBack
           ? ''
-          : ` · fallback NOT exercised: ${options.expectProviderNot} still answered (a SuperAdmin model override or force mode wins over the env override)`) +
-        (rightModel ? '' : ` · expected model ${options.expectModel}`),
+          : ` · fallback NOT exercised: ${first} still answered (a SuperAdmin model override or force mode wins over the env override)`) +
+        (rightModel ? '' : ` · expected model ${expected.join(' or ')}`),
     });
   } catch (error) {
     outcomes.push({
@@ -203,27 +213,18 @@ async function main() {
   await routed('routed chain (configured order)', env);
 
   // The cheap tier stays on the standard model unless AF_HAIKU_LOOKUPS=true.
-  await routed('routed cheap tier', env, {
-    tier: 'cheap',
-    expectModel: haikuLookupsEnabled(env)
-      ? undefined
-      : getDefaultModelId(ROUTED_AI_PROVIDERS[0], 'standard', undefined, env),
-  });
+  await routed('routed cheap tier', env, { tier: 'cheap' });
 
-  // The weekly owner summary: the deep model on Anthropic only, never failed over.
-  await routed('routed weekly owner summary (Anthropic deep, no failover)', env, {
-    feature: 'weekly-owner-summary',
+  await routed('routed weekly owner summary (deep)', env, {
+    feature: WEEKLY_OWNER_SUMMARY_FEATURE,
     tier: 'deep',
-    expectModel: getDefaultModelId('anthropic', 'deep', undefined, env),
   });
 
-  // Force the first provider of the default order to fail with a model that does not
-  // exist (a 404), so the chain must hand over to the next provider.
-  const first = ROUTED_AI_PROVIDERS[0];
+  // Give the first configured provider a missing model so another provider must answer.
   await routed(
-    `routed fallback (${first} given ${MISSING_MODEL})`,
-    { ...env, AI_PROVIDER: 'auto', [modelEnvName(first, 'standard')]: MISSING_MODEL },
-    { expectProviderNot: first }
+    'routed fallback (missing model)',
+    { ...env, AI_PROVIDER: 'auto' },
+    { forceFallback: true }
   );
 
   for (const outcome of outcomes) {
