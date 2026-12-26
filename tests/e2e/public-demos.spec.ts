@@ -263,3 +263,54 @@ test('captioned video supports seeking, download and switching to the guided scr
   await button(page, 'Exit full screen').click();
   await expect(page.getByRole('banner')).toBeVisible();
 });
+
+test('Ask Fathom examples play, pause and demonstrate approvals without a request', async ({
+  page,
+}) => {
+  const api: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/')) api.push(request.url());
+  });
+  await page.goto('/demo');
+  await page.getByRole('link', { name: 'Ask Fathom', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'University', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: /^Turn a delay into an assigned task/ }).click();
+  await expect(page.getByRole('heading', { name: 'Find the late milestone' })).toBeVisible();
+  await button(page, 'Play walkthrough').click();
+  await expect(page.getByRole('heading', { name: 'Check who can help' })).toBeVisible({
+    timeout: 12000,
+  });
+  await button(page, 'Pause walkthrough').click();
+  await button(page, 'Next').click();
+  await button(page, 'Next').click();
+  await expect(page.getByRole('heading', { name: 'Review the proposed task' })).toBeVisible();
+  await page.getByRole('button', { name: /Continue — Review the proposed task/ }).click();
+  await expect(page.getByRole('heading', { name: 'The review has an owner' })).toBeVisible();
+  expect(api).toEqual([]);
+});
+
+test('cash check catches offsetting counts, handles invalid entries and recomputes the report', async ({
+  page,
+}) => {
+  await page.goto('/demo?workspace=reports');
+  await expect(page.getByRole('link', { name: /^Preview bank receipts/ })).toBeVisible();
+  await page.getByRole('link', { name: 'Try a cash check' }).click();
+  await button(page, 'Check both drawers').click();
+  await expect(page.getByText('PKR 0.00', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Drawer Counter 1 was short/)).toBeVisible();
+  await expect(page.getByText(/Drawer Counter 2 was over/)).toBeVisible();
+  const count = page.getByLabel(/Counter 1 · Counted cash/);
+  await count.fill('-1');
+  await expect(count).toHaveAttribute('aria-invalid', 'true');
+  await expect(button(page, 'Check both drawers')).toBeDisabled();
+  await expect(page.getByText('PKR 0.00', { exact: true })).toHaveCount(0);
+  await count.fill('38000');
+  await button(page, 'Check both drawers').click();
+  await expect(page.getByText('PKR 1,100.00', { exact: true })).toBeVisible();
+  await button(page, 'Review signed recount').click();
+  await button(page, 'Check verified amounts').click();
+  await expect(page.getByText('Reconciled', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Both drawers match/)).toBeVisible();
+  await button(page, 'Reset example').click();
+  await expect(count).toHaveValue('36900');
+});

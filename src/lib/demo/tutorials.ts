@@ -1,7 +1,26 @@
 import catalog from './tutorials.json';
 import type { DemoVertical } from './public-demos';
 
-export type Tutorial = (typeof catalog)[number] & { vertical: DemoVertical };
+type TutorialStep = {
+  heading: string;
+  instruction: string;
+  prompt?: string;
+  box: number[] | null;
+  start: number;
+};
+
+export type Tutorial = {
+  vertical: DemoVertical;
+  id: string;
+  title: string;
+  description: string;
+  duration: number;
+  resultFocus: number[];
+  assistant?: boolean;
+  report?: boolean;
+  steps: TutorialStep[];
+};
+
 export const tutorials = catalog as Tutorial[];
 
 export function workspaceTutorials(vertical: DemoVertical) {

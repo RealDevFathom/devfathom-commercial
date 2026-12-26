@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import { workspaceTutorials } from '@/lib/demo/tutorials';
+import { CashCheck } from '../cash-check';
 import { TutorialPlayer } from '../tutorial-player';
 import { notFound } from 'next/navigation';
 import { AgencyDemo } from '../agency';
@@ -35,6 +36,7 @@ export default async function DemoPage({ params, searchParams }: Props) {
   const { vertical } = await params;
   if (!isDemoVertical(vertical)) notFound();
   const { tour, mode } = await searchParams;
+  if (vertical === 'pharmacy' && mode === 'check') return <CashCheck />;
   if (mode === 'practice') {
     const Workflow = workflows[vertical];
     return (

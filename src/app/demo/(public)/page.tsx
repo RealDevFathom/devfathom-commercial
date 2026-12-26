@@ -1,6 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowRight, CirclePlay, MousePointerClick } from 'lucide-react';
+import { ArrowRight, CirclePlay, MousePointerClick, Sparkles, FileChartColumn } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { PageHeader } from '@/components/ui/page-header';
@@ -23,35 +23,89 @@ export default async function DemoDirectory({
 }) {
   const { workspace } = await searchParams;
   const selected = workspace && isDemoVertical(workspace) ? workspace : null;
+  const assistant = workspace === 'assistant';
+  const reports = workspace === 'reports';
+  const activeFilter = assistant || reports ? workspace : selected;
   return (
     <>
       <PageHeader
         eyebrow="Interactive demos"
         heading="Choose a workspace"
-        description={`Follow highlighted controls in real DevFathom screens or watch a captioned video. Explore ${tutorials.length} workflows with sample data, no sign-in required.`}
+        description={`Explore ${tutorials.length} guided workflows with sample data, including ${tutorials.filter((t) => t.assistant).length} Ask Fathom conversations. Each tour includes a captioned video.`}
         showMarker={false}
         className="mb-4 border-0 pb-0"
       />
       <nav className="mb-6 flex flex-wrap gap-2" aria-label="Filter by workspace">
-        {[null, ...workspaces].map((vertical) => (
+        {[null, 'assistant', 'reports', ...workspaces].map((vertical) => (
           <Link
             key={vertical ?? 'all'}
             href={vertical ? `/demo?workspace=${vertical}` : '/demo'}
-            aria-current={vertical === selected ? 'page' : undefined}
+            aria-current={vertical === activeFilter ? 'page' : undefined}
             className={buttonVariants({
-              variant: vertical === selected ? 'default' : 'outline',
+              variant: vertical === activeFilter ? 'default' : 'outline',
               size: 'touch',
             })}
           >
-            {vertical ? demos[vertical].name : 'All'}
+            {vertical === 'assistant' ? (
+              <>
+                <Sparkles aria-hidden /> Ask Fathom
+              </>
+            ) : vertical === 'reports' ? (
+              <>
+                <FileChartColumn aria-hidden /> Reports &amp; closing
+              </>
+            ) : vertical && isDemoVertical(vertical) ? (
+              demos[vertical].name
+            ) : (
+              'All'
+            )}
           </Link>
         ))}
       </nav>
+      {(!selected || selected === 'pharmacy') && (
+        <SectionCard className="mb-6 flex flex-wrap items-center justify-between gap-4 sm:p-6">
+          <div className="max-w-xl">
+            <Eyebrow>Ask Fathom / Cash reconciliation</Eyebrow>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight">
+              The branch balances. Do both drawers?
+            </h2>
+            <p className="mt-2 text-text-body">
+              Follow a sample conversation to find two offsetting differences, then change the
+              counts and run the same cash checks yourself.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/demo/pharmacy?tour=drawer-check"
+              className={buttonVariants({ size: 'touch' })}
+            >
+              <Sparkles aria-hidden /> Start AI tour
+            </Link>
+            <Link
+              href="/demo/pharmacy?tour=day-close&mode=video"
+              className={buttonVariants({ variant: 'outline', size: 'touch' })}
+            >
+              <CirclePlay aria-hidden /> Watch day close
+            </Link>
+            <Link
+              href="/demo/pharmacy?mode=check"
+              className={buttonVariants({ variant: 'outline', size: 'touch' })}
+            >
+              Try a cash check <ArrowRight aria-hidden />
+            </Link>
+          </div>
+        </SectionCard>
+      )}
       <div className="space-y-6">
         {(selected ? [selected] : workspaces).map((vertical, index) => {
-          const topics = workspaceTutorials(vertical);
-          const preview =
-            vertical === 'pharmacy'
+          const topics = workspaceTutorials(vertical).filter((t) =>
+            assistant ? t.assistant : reports ? t.report : true
+          );
+          if (!topics.length) return null;
+          const filtered = assistant || reports;
+          const preview = filtered
+            ? topics[0].id + '/1'
+            : vertical === 'pharmacy'
               ? 'cash/1'
               : vertical === 'university'
                 ? 'register/2'
@@ -60,11 +114,11 @@ export default async function DemoDirectory({
           return (
             <SectionCard
               key={vertical}
-              className="grid items-center gap-5 p-4 sm:p-6 lg:grid-cols-2 lg:gap-8"
+              className="grid items-start gap-5 p-4 sm:p-6 lg:grid-cols-2 lg:gap-8"
             >
               <Link
-                href={`/demo/${vertical}`}
-                className="group rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                href={filtered ? tutorialPath(topics[0]) : `/demo/${vertical}`}
+                className="group rounded-lg lg:sticky lg:top-6 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <Image
                   unoptimized
@@ -93,6 +147,9 @@ export default async function DemoDirectory({
                       >
                         {tour.title}
                         <span className="text-sm font-normal text-text-muted">
+                          {tour.assistant && (
+                            <span className="mr-2 font-semibold text-accent-brand">Ask Fathom</span>
+                          )}
                           {tour.steps.length} guided steps
                         </span>
                       </Link>

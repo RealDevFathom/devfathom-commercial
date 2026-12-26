@@ -1,0 +1,33 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:06.000
+Open student finance
+Open Student finance to check incoming bank payments against issued challans.
+
+00:00:06.000 --> 00:00:12.000
+Review the issued charges
+Three tuition challans are on file. Choose an action to see the available bank tools.
+
+00:00:12.000 --> 00:00:18.000
+Preview before importing
+Choose Preview bank statement to check a file without posting any money.
+
+00:00:18.000 --> 00:00:24.000
+Identify the provider
+Select the provider field to enter the name on this sample bank statement.
+
+00:00:24.000 --> 00:00:30.000
+Load the statement
+Load a CSV with two transactions, their challan references, amounts and value dates.
+
+00:00:30.000 --> 00:00:36.000
+Check both payments
+Run the preview to compare each amount with the balance on its challan.
+
+00:00:36.000 --> 00:00:42.000
+Confirm the first match
+The PKR 60,000 payment matches SPRING-001. Select Ready to compare the second payment.
+
+00:00:42.000 --> 00:00:48.000
+Catch the overpayment
+SPRING-002 has PKR 45,000 due. The preview flags the PKR 50,000 payment for review.

@@ -1206,5 +1206,813 @@
     ],
     "resultFocus": [283, 612],
     "duration": 44
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "day-close",
+    "title": "Review a cash shortage",
+    "description": "Count the drawer, document a discrepancy and ask Fathom to check the recorded close before printing the Z-report.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [310, 350],
+    "steps": [
+      {
+        "heading": "Start the day close",
+        "instruction": "Open Menu to reconcile the Gulberg drawer at the end of trading.",
+        "box": [47, 105, 87, 44],
+        "start": 0
+      },
+      {
+        "heading": "Open Day close",
+        "instruction": "Choose Day close to check cash from sales against the money in the drawer.",
+        "box": [12, 292, 295, 44],
+        "start": 6
+      },
+      {
+        "heading": "Count the Gulberg drawer",
+        "instruction": "Enter the PKR 20,000 counted in the drawer and compare it with the expected PKR 21,000.",
+        "box": [76, 546, 1288, 44],
+        "start": 12
+      },
+      {
+        "heading": "Explain the PKR 1,000 shortfall",
+        "instruction": "Select Variance note to record that a second count confirmed the shortage.",
+        "box": [76, 661, 1288, 44],
+        "start": 18
+      },
+      {
+        "heading": "Confirm the count",
+        "instruction": "Read the trading restrictions and tick the box to confirm that every drawer has been counted.",
+        "box": [76, 679, 20, 20],
+        "start": 24
+      },
+      {
+        "heading": "Approve the close",
+        "instruction": "Choose Close and lock day to stop payments and refunds for this business date.",
+        "box": [76, 780, 142, 44],
+        "start": 30
+      },
+      {
+        "heading": "Check the recorded variance",
+        "instruction": "Choose Ask Fathom to see why the recorded cash shortage at Gulberg needs review.",
+        "box": [1115, 39, 120, 44],
+        "start": 36
+      },
+      {
+        "heading": "Check the locked day",
+        "instruction": "Send the branch and date to Ask Fathom. The check reads the close without changing the books.",
+        "box": [1371, 813, 44, 44],
+        "start": 42,
+        "prompt": "Check the cash close at Gulberg for Dec 26. What needs review?"
+      },
+      {
+        "heading": "Review exceptions",
+        "instruction": "The PKR 1,000 shortage meets the review threshold. Ask whether refunds or voids also need attention.",
+        "box": [1371, 813, 44, 44],
+        "start": 49,
+        "prompt": "What did the cash close show for refunds and voids?"
+      },
+      {
+        "heading": "Return to the close",
+        "instruction": "Two voids totaled PKR 10. Neither triggered a flag. Close Ask Fathom to compare the flagged shortage with the final Z-report.",
+        "box": [1380, 12, 44, 44],
+        "start": 55
+      },
+      {
+        "heading": "Print the Z-report",
+        "instruction": "Choose Print Z-report to verify the sales, drawer count and variance note.",
+        "box": [76, 803, 112, 32],
+        "start": 63
+      },
+      {
+        "heading": "The close is on record",
+        "instruction": "The final Z-report shows PKR 20,000 counted, the PKR 1,000 shortfall and the request for owner review.",
+        "box": null,
+        "start": 69
+      }
+    ],
+    "duration": 76
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "drawer-check",
+    "title": "Find a mismatch behind a balanced total",
+    "description": "Ask Fathom to compare individual drawers when the branch cash total looks right.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 490],
+    "steps": [
+      {
+        "heading": "Start with the branch total",
+        "instruction": "Ask Fathom to check the December 24 cash close at Gulberg.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Check the Gulberg pharmacy cash close for Dec 24. Did the day balance?"
+      },
+      {
+        "heading": "Look beneath the total",
+        "instruction": "Send a follow-up to see how the two drawer differences cancel out.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Which cash drawers need review?"
+      },
+      {
+        "heading": "Two exceptions, zero net change",
+        "instruction": "Compare both signed count sheets. A zero branch difference can hide two separate errors. Try the cash check with your own numbers.",
+        "box": null,
+        "start": 12
+      }
+    ],
+    "duration": 21
+  },
+  {
+    "vertical": "restaurant",
+    "id": "cash-variance",
+    "title": "Explain a cash shortfall",
+    "description": "Compare settled sales with the drawer count and ask Fathom what to check before adjusting the books.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 465],
+    "steps": [
+      {
+        "heading": "Check the closed day",
+        "instruction": "Select Apply filters for Gulberg Café on December 25, when the branch closed its books.",
+        "box": [1116, 561, 248, 44],
+        "start": 0
+      },
+      {
+        "heading": "Review settled sales",
+        "instruction": "Find the 44,000 in net sales before checking how much cash the drawer should hold.",
+        "box": [1057, 267, 307, 55],
+        "start": 6
+      },
+      {
+        "heading": "Check the drawer variance",
+        "instruction": "Compare 18,500 expected with 18,250 counted and find the reported shortfall of 250.",
+        "box": [76, 417, 307, 55],
+        "start": 12
+      },
+      {
+        "heading": "Ask about the shortfall",
+        "instruction": "Open Ask Fathom to check which records could help explain the difference.",
+        "box": [1123, 39, 120, 44],
+        "start": 18
+      },
+      {
+        "heading": "Ask about the closed day",
+        "instruction": "Send the branch and business date so the assistant uses the same financial report.",
+        "box": [1371, 813, 44, 44],
+        "start": 24,
+        "prompt": "Explain the cash variance at Gulberg Café on Dec 25."
+      },
+      {
+        "heading": "Reconcile settled sales",
+        "instruction": "Ask how net sales differ from the drawer total.",
+        "box": [1371, 813, 44, 44],
+        "start": 30,
+        "prompt": "How do the settled sales add up for that day?"
+      },
+      {
+        "heading": "Keep the two checks separate",
+        "instruction": "Net sales reconcile to 44,000. The 250 cash shortage still needs review against the drawer records.",
+        "box": null,
+        "start": 36
+      }
+    ],
+    "duration": 42
+  },
+  {
+    "vertical": "agency",
+    "id": "assign-review",
+    "title": "Turn a delay into an assigned task",
+    "description": "Ask Fathom to spot late work, check team capacity and prepare a task for approval.",
+    "assistant": true,
+    "report": false,
+    "resultFocus": [1215, 598],
+    "steps": [
+      {
+        "heading": "Find the late milestone",
+        "instruction": "Send the project question to see which deadline needs attention first.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Which projects are behind schedule?"
+      },
+      {
+        "heading": "Check who can help",
+        "instruction": "The prototype is late. Send the follow-up to compare open and overdue tasks before assigning the review.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Who has room to review the prototype?"
+      },
+      {
+        "heading": "Prepare the handoff",
+        "instruction": "Send the task details. Ask Fathom prepares the change for approval.",
+        "box": [1371, 813, 44, 44],
+        "start": 13,
+        "prompt": "Assign Sam Lee a high priority prototype review in Booking redesign, due Dec 28."
+      },
+      {
+        "heading": "Review the proposed task",
+        "instruction": "Check the project, assignee and due date. Choose Confirm & run to add this task in the example.",
+        "box": [1010, 690, 179, 44],
+        "start": 19
+      },
+      {
+        "heading": "The review has an owner",
+        "instruction": "Sam now owns the review. The overdue milestone stays open until the team finishes the work.",
+        "box": null,
+        "start": 26
+      }
+    ],
+    "duration": 32
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "margin-compare",
+    "title": "Compare pharmacy margins",
+    "description": "Follow a sales increase through cost of goods to see what happened to gross margin.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 567],
+    "steps": [
+      {
+        "heading": "Compare full weeks",
+        "instruction": "Send two equal date ranges for Gulberg. Ask Fathom compares the recorded margins.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Compare Gulberg pharmacy margins for Dec 7–13 and Dec 14–20."
+      },
+      {
+        "heading": "Separate sales from margin",
+        "instruction": "Check the change in costs before assuming higher sales improved gross profit.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "How did sales rise while gross profit fell?"
+      },
+      {
+        "heading": "Costs grew faster than sales",
+        "instruction": "The second week earned PKR 1,000 less gross profit despite higher net sales. Review cost records before changing prices.",
+        "box": null,
+        "start": 12
+      }
+    ],
+    "duration": 20
+  },
+  {
+    "vertical": "agency",
+    "id": "profit-trend",
+    "title": "Explain a drop in profit",
+    "description": "Compare monthly income and expenses and follow a change in profit back to the records.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 661],
+    "steps": [
+      {
+        "heading": "Compare like periods",
+        "instruction": "Send a request for two complete months in one currency.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Compare October and November profit in USD."
+      },
+      {
+        "heading": "Trace the extra spend",
+        "instruction": "November sales rose, but costs grew faster. Ask for the largest expense entries.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Show the largest November expense entries."
+      },
+      {
+        "heading": "Check the comparison",
+        "instruction": "Ask about the contractor in October before attributing the change to that payment.",
+        "box": [1371, 813, 44, 44],
+        "start": 12,
+        "prompt": "Compare contractor payments in both months."
+      },
+      {
+        "heading": "The figures reconcile",
+        "instruction": "A $4,000 rise in costs outweighed $2,000 of additional income. Profit fell from $8,000 to $6,000.",
+        "box": null,
+        "start": 18
+      }
+    ],
+    "duration": 24
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "supplier-credit",
+    "title": "Review supplier credit",
+    "description": "Find the oldest open debit note and check whether a supplier credit is still waiting for allocation.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 465],
+    "steps": [
+      {
+        "heading": "Prepare a supplier follow-up",
+        "instruction": "Select Prepare draft to gather Gulberg returns created from December 1 to 25.",
+        "box": [1256, 495, 108, 44],
+        "start": 0
+      },
+      {
+        "heading": "Find the older claim",
+        "instruction": "Compare the issue ages and find DN-0124, which still has PKR 1,250.00 outstanding.",
+        "box": [76, 459, 1288, 105],
+        "start": 6
+      },
+      {
+        "heading": "Check unallocated credit",
+        "instruction": "Find SC-0088 and check the 400.00 that still needs review before allocation.",
+        "box": [76, 720, 1288, 36],
+        "start": 12
+      },
+      {
+        "heading": "Ask which note to review",
+        "instruction": "Open Ask Fathom to check which note to review first and how to avoid counting the same credit twice.",
+        "box": [1115, 39, 120, 44],
+        "start": 18
+      },
+      {
+        "heading": "Prioritize the debit notes",
+        "instruction": "Ask which Gulberg note needs attention first. The report uses the December 1–25 document window.",
+        "box": [1371, 813, 44, 44],
+        "start": 26,
+        "prompt": "Review supplier credits at Gulberg, Dec 1–25. Which claim should I check first?"
+      },
+      {
+        "heading": "Check the shared credit",
+        "instruction": "Ask whether the same credit can be used in full on both notes before reporting a recovery.",
+        "box": [1371, 813, 44, 44],
+        "start": 32,
+        "prompt": "Can supplier credit SC-0088 cover both claims?"
+      },
+      {
+        "heading": "Count the credit once",
+        "instruction": "SC-0088 is one credit with two possible matches. No allocation or supplier message has been made.",
+        "box": null,
+        "start": 39
+      }
+    ],
+    "duration": 45
+  },
+  {
+    "vertical": "restaurant",
+    "id": "catering",
+    "title": "Check upcoming catering orders",
+    "description": "See which events are in production, confirmed or awaiting approval before planning the kitchen schedule.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 443],
+    "steps": [
+      {
+        "heading": "Choose the event dates",
+        "instruction": "Apply the December 26–28 filters for Gulberg Café to review planned events by date.",
+        "box": [1116, 561, 248, 44],
+        "start": 0
+      },
+      {
+        "heading": "Open the catering report",
+        "instruction": "Choose Catering to see the event schedule and group orders by status.",
+        "box": [276, 270, 70, 25],
+        "start": 6
+      },
+      {
+        "heading": "Find the outstanding quote",
+        "instruction": "Locate the quoted order before counting how many events the kitchen can plan for.",
+        "box": [77, 633, 630, 45],
+        "start": 12
+      },
+      {
+        "heading": "Ask about upcoming work",
+        "instruction": "Open Ask Fathom to check which dates have confirmed orders and which still have a quote.",
+        "box": [1123, 39, 120, 44],
+        "start": 18
+      },
+      {
+        "heading": "Summarize the event list",
+        "instruction": "Send the exact branch and dates. Ask Fathom groups the upcoming orders by their recorded status.",
+        "box": [1371, 813, 44, 44],
+        "start": 24,
+        "prompt": "What catering is booked at Gulberg Café for Dec 26–28?"
+      },
+      {
+        "heading": "Separate quotes from bookings",
+        "instruction": "Ask which dates the kitchen can treat as committed work.",
+        "box": [1371, 813, 44, 44],
+        "start": 30,
+        "prompt": "Which catering dates are confirmed or in production?"
+      },
+      {
+        "heading": "Two orders need preparation",
+        "instruction": "Plan for December 26 and 27. Keep the December 28 quote separate until the client confirms.",
+        "box": null,
+        "start": 36
+      }
+    ],
+    "duration": 42
+  },
+  {
+    "vertical": "agency",
+    "id": "invoice-ai",
+    "title": "Draft a project invoice by chat",
+    "description": "Turn an agreed project fee into a draft invoice, review the amount and leave sending to Finance.",
+    "assistant": true,
+    "report": false,
+    "resultFocus": [1215, 391],
+    "steps": [
+      {
+        "heading": "Identify the right project",
+        "instruction": "Ask which Bluepeak project covers the prototype before billing the client.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Which Bluepeak project covers mobile booking?"
+      },
+      {
+        "heading": "Give the billing instructions",
+        "instruction": "Send the agreed price, deliverable and due date. Ask Fathom will show a draft proposal.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Draft a $3,000 Bluepeak invoice for one mobile prototype on Booking redesign. Due Jan 8."
+      },
+      {
+        "heading": "Approve the draft",
+        "instruction": "Check the client, amount and January 8 due date. Select Confirm & run to save the draft.",
+        "box": [1010, 555, 286, 44],
+        "start": 12
+      },
+      {
+        "heading": "Ready for finance review",
+        "instruction": "Bluepeak’s invoice is saved as a draft. The team can verify it before sending it to the client.",
+        "box": null,
+        "start": 19
+      }
+    ],
+    "duration": 26
+  },
+  {
+    "vertical": "agency",
+    "id": "campaign-brief",
+    "title": "Turn milestones into a campaign brief",
+    "description": "Check which approvals are complete and prepare a team note for the launch.",
+    "assistant": true,
+    "report": false,
+    "resultFocus": [1215, 452],
+    "steps": [
+      {
+        "heading": "Collect the approvals",
+        "instruction": "Ask about Summer campaign to separate completed approvals from the work still open.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "What is left on the Summer campaign project?"
+      },
+      {
+        "heading": "Prepare a shared note",
+        "instruction": "Ask Fathom to turn the progress report into a launch checklist for the team.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Prepare a team note on Summer campaign with the remaining launch checks."
+      },
+      {
+        "heading": "Check who can see it",
+        "instruction": "Choose Confirm & run after verifying the project, checklist and team visibility.",
+        "box": [1010, 592, 286, 44],
+        "start": 12
+      },
+      {
+        "heading": "The checklist is shared",
+        "instruction": "The team has a project note with three launch checks. The campaign remains unsent.",
+        "box": null,
+        "start": 18
+      }
+    ],
+    "duration": 24
+  },
+  {
+    "vertical": "agency",
+    "id": "schedule-review",
+    "title": "Schedule a client review",
+    "description": "Check your calendar and approve a team meeting with a clear agenda.",
+    "assistant": true,
+    "report": false,
+    "resultFocus": [1215, 411],
+    "steps": [
+      {
+        "heading": "Look for an open slot",
+        "instruction": "Send a calendar question for Monday afternoon in the workspace time zone.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "What meetings do I have on Monday, Dec 28?"
+      },
+      {
+        "heading": "Prepare the invitation",
+        "instruction": "Use that gap to prepare a 30-minute review with Sam. The invitation needs approval.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Book a prototype review with Sam Lee at 2 pm Karachi time on Dec 28 for 30 minutes."
+      },
+      {
+        "heading": "Confirm the invite",
+        "instruction": "Verify the time and guest. Confirm & run schedules the sample meeting.",
+        "box": [1010, 573, 286, 44],
+        "start": 12
+      },
+      {
+        "heading": "The review is scheduled",
+        "instruction": "The meeting is on the calendar. An invitation has been prepared for Sam in this example.",
+        "box": null,
+        "start": 18
+      }
+    ],
+    "duration": 24
+  },
+  {
+    "vertical": "pharmacy",
+    "id": "owner-report",
+    "title": "Ask about sales in Roman Urdu",
+    "description": "Review a branch’s sales in everyday language and check the dates behind the answer.",
+    "assistant": true,
+    "report": true,
+    "resultFocus": [1215, 434],
+    "steps": [
+      {
+        "heading": "Ask in your own words",
+        "instruction": "Send the Roman Urdu question asking for Gulberg’s sales on December 24.",
+        "box": [1371, 813, 44, 44],
+        "start": 0,
+        "prompt": "Gulberg pharmacy mein 24 December ko kitni sale hui?"
+      },
+      {
+        "heading": "Check the calculation",
+        "instruction": "Ask for the same report in English to confirm which figure includes refunds.",
+        "box": [1371, 813, 44, 44],
+        "start": 6,
+        "prompt": "Explain the Gulberg pharmacy sales figures in English."
+      },
+      {
+        "heading": "One report, two languages",
+        "instruction": "Both answers use the same branch and date. Gross sales less refunds give PKR 80,000 in net sales.",
+        "box": null,
+        "start": 12
+      }
+    ],
+    "duration": 19
+  },
+  {
+    "vertical": "hotel",
+    "id": "night-audit",
+    "title": "Close the business day",
+    "description": "Find an overdue departure, clear the exception and let night audit post the remaining room charges.",
+    "report": true,
+    "resultFocus": [165, 790],
+    "steps": [
+      {
+        "heading": "Check for exceptions",
+        "instruction": "One stay blocks the close. Check the exception count and find the booking number in the alert.",
+        "box": [948, 460, 110, 55],
+        "start": 0
+      },
+      {
+        "heading": "Resolve the blocked stay",
+        "instruction": "Review the front desk to find the departure marked HLH-DEMO-DUEOUT.",
+        "box": [76, 612, 156, 20],
+        "start": 7
+      },
+      {
+        "heading": "Find the guest due out",
+        "instruction": "Open Malik Shah’s stay in room 202 to check his departure date.",
+        "box": [76, 549, 1288, 68],
+        "start": 13
+      },
+      {
+        "heading": "Review checkout charges",
+        "instruction": "Select Check out to see any posted balance or room charges still due.",
+        "box": [76, 780, 89, 44],
+        "start": 19
+      },
+      {
+        "heading": "Finish the departure",
+        "instruction": "The balance is zero. Confirm checkout to close the stay and release the room for cleaning.",
+        "box": [76, 779, 89, 44],
+        "start": 25
+      },
+      {
+        "heading": "Return to billing",
+        "instruction": "Open Billing to run the checks again now that room 202 has checked out.",
+        "box": [562, 109, 115, 44],
+        "start": 31
+      },
+      {
+        "heading": "Run night audit again",
+        "instruction": "Choose Night audit to verify that the departure no longer blocks the close.",
+        "box": [445, 260, 226, 44],
+        "start": 37
+      },
+      {
+        "heading": "Review the unclaimed arrival",
+        "instruction": "The exception has cleared. Check the unclaimed booking that night audit will mark as a no-show.",
+        "box": [512, 460, 170, 55],
+        "start": 43
+      },
+      {
+        "heading": "Confirm the desk review",
+        "instruction": "After checking arrivals and departures, tick the confirmation for this business date.",
+        "box": [76, 577, 450, 44],
+        "start": 49
+      },
+      {
+        "heading": "Post outstanding room charges",
+        "instruction": "Close the day to post remaining charges, save the financial snapshot and advance the date.",
+        "box": [76, 637, 145, 44],
+        "start": 55
+      },
+      {
+        "heading": "The next business day is open",
+        "instruction": "The confirmation shows 26 December closed. The new exception belongs to the 27 December review.",
+        "box": null,
+        "start": 61
+      }
+    ],
+    "duration": 67
+  },
+  {
+    "vertical": "hotel",
+    "id": "daily-report",
+    "title": "Review daily hotel revenue",
+    "description": "Compare room performance and departmental revenue, then check the live forecast for upcoming arrivals.",
+    "report": true,
+    "resultFocus": [180, 770],
+    "steps": [
+      {
+        "heading": "Open Hotel reports",
+        "instruction": "Select Hotel reports to review the figures saved by the last night audit.",
+        "box": [682, 109, 136, 44],
+        "start": 0
+      },
+      {
+        "heading": "Choose a closed date",
+        "instruction": "The report opens on the live business day. Select the date field to go back one day.",
+        "box": [55, 404, 149, 44],
+        "start": 6
+      },
+      {
+        "heading": "Load the saved report",
+        "instruction": "Choose View day to retrieve the figures saved at the previous close.",
+        "box": [216, 404, 80, 44],
+        "start": 13
+      },
+      {
+        "heading": "Compare occupancy and rates",
+        "instruction": "Two of nine sellable rooms were occupied, with an average daily rate of PKR 21,500.",
+        "box": [76, 527, 307, 79],
+        "start": 19
+      },
+      {
+        "heading": "Separate revenue from cash",
+        "instruction": "Compare PKR 46,500 in net revenue with PKR 23,650 in payments received.",
+        "box": [76, 558, 154, 22],
+        "start": 25
+      },
+      {
+        "heading": "Check the department breakdown",
+        "instruction": "Rooms contributed PKR 43,000 and transport added PKR 3,500 before tax.",
+        "box": [751, 558, 195, 22],
+        "start": 31
+      },
+      {
+        "heading": "Check how guests booked",
+        "instruction": "Both bookings for 26 December came directly to the hotel. Check the forecast for future arrivals.",
+        "box": [751, 558, 211, 22],
+        "start": 37
+      },
+      {
+        "heading": "Plan for the next arrivals",
+        "instruction": "One arrival is confirmed for 29 December. The forecast stays live even after the hotel closes the day.",
+        "box": null,
+        "start": 43
+      }
+    ],
+    "duration": 50
+  },
+  {
+    "vertical": "university",
+    "id": "bank-preview",
+    "title": "Preview bank receipts",
+    "description": "Match bank payments to tuition bills and spot an overpayment before importing the statement.",
+    "report": true,
+    "resultFocus": [175, 735],
+    "steps": [
+      {
+        "heading": "Open student finance",
+        "instruction": "Open Student finance to check incoming bank payments against issued challans.",
+        "box": [76, 587, 154, 44],
+        "start": 0
+      },
+      {
+        "heading": "Review the issued charges",
+        "instruction": "Three tuition challans are on file. Choose an action to see the available bank tools.",
+        "box": [55, 319, 143, 44],
+        "start": 6
+      },
+      {
+        "heading": "Preview before importing",
+        "instruction": "Choose Preview bank statement to check a file without posting any money.",
+        "box": [508, 676, 424, 44],
+        "start": 12
+      },
+      {
+        "heading": "Identify the provider",
+        "instruction": "Select the provider field to enter the name on this sample bank statement.",
+        "box": [93, 563, 768, 32],
+        "start": 18
+      },
+      {
+        "heading": "Load the statement",
+        "instruction": "Load a CSV with two transactions, their challan references, amounts and value dates.",
+        "box": [93, 659, 768, 32],
+        "start": 24
+      },
+      {
+        "heading": "Check both payments",
+        "instruction": "Run the preview to compare each amount with the balance on its challan.",
+        "box": [93, 789, 179, 32],
+        "start": 30
+      },
+      {
+        "heading": "Confirm the first match",
+        "instruction": "The PKR 60,000 payment matches SPRING-001. Select Ready to compare the second payment.",
+        "box": [105, 563, 92, 40],
+        "start": 36
+      },
+      {
+        "heading": "Catch the overpayment",
+        "instruction": "SPRING-002 has PKR 45,000 due. The preview flags the PKR 50,000 payment for review.",
+        "box": null,
+        "start": 42
+      }
+    ],
+    "duration": 48
+  },
+  {
+    "vertical": "university",
+    "id": "receivables",
+    "title": "Find overdue tuition",
+    "description": "Check which students owe tuition and how long each payment has been overdue.",
+    "report": true,
+    "resultFocus": [175, 705],
+    "steps": [
+      {
+        "heading": "Find outstanding balances",
+        "instruction": "Choose an action to open the bursar’s billing and reconciliation tools.",
+        "box": [55, 319, 143, 44],
+        "start": 0
+      },
+      {
+        "heading": "Open reconciliation queues",
+        "instruction": "Choose Review balances and reconciliation queues to check outstanding fees.",
+        "box": [940, 572, 424, 44],
+        "start": 6
+      },
+      {
+        "heading": "Choose a queue",
+        "instruction": "Open Queue to compare receivables, bank receipts, ledger entries and refunds.",
+        "box": [93, 643, 154, 44],
+        "start": 12
+      },
+      {
+        "heading": "Select receivables",
+        "instruction": "Select Receivables to see challans with a remaining balance.",
+        "box": [98, 687, 154, 44],
+        "start": 18
+      },
+      {
+        "heading": "Start with the oldest fees",
+        "instruction": "Enter page 1 to review up to 50 balances in due-date order.",
+        "box": [93, 727, 768, 32],
+        "start": 24
+      },
+      {
+        "heading": "Check how late payments are",
+        "instruction": "Run the report to see the amount due and the age of each balance.",
+        "box": [93, 775, 298, 32],
+        "start": 30
+      },
+      {
+        "heading": "Find the oldest balance",
+        "instruction": "The PKR 30,000 balance on SPRING-003 is 31–60 days overdue. Compare the next challan.",
+        "box": [105, 535, 105, 40],
+        "start": 36
+      },
+      {
+        "heading": "Check the next overdue fee",
+        "instruction": "SPRING-002 is 1–30 days overdue. Check whether the newest challan also needs a reminder.",
+        "box": [105, 535, 105, 40],
+        "start": 42
+      },
+      {
+        "heading": "Spot a current balance",
+        "instruction": "SPRING-001 still has PKR 60,000 due, but the student has until 15 January to pay.",
+        "box": null,
+        "start": 48
+      }
+    ],
+    "duration": 54
   }
 ]

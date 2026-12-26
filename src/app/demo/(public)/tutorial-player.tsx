@@ -10,6 +10,8 @@ import {
   Download,
   ListOrdered,
   Maximize,
+  Pause,
+  Play,
   Minimize,
   MousePointerClick,
   ZoomIn,
@@ -40,6 +42,7 @@ export function TutorialPlayer({
   video: boolean;
 }) {
   const [index, setIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [fit, setFit] = useState(true);
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 1280px) and (min-height: 740px)');
@@ -55,6 +58,21 @@ export function TutorialPlayer({
   const current = steps[index];
   const finished = index === steps.length - 1;
   const media = mediaPath(tour);
+
+  useEffect(() => {
+    if (!playing || finished) return;
+    const delay = (steps[index + 1].start - current.start) * 1000;
+    const pause = () => setPlaying(false);
+    const timer = window.setTimeout(() => {
+      setIndex(index + 1);
+      if (index + 2 === steps.length) pause();
+    }, delay);
+    document.addEventListener('visibilitychange', pause);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', pause);
+    };
+  }, [playing, finished, index, current.start, steps]);
 
   useEffect(() => {
     const restore = () => {
@@ -73,7 +91,10 @@ export function TutorialPlayer({
       if (video) return;
       if (event.key === 'ArrowRight') setIndex((i) => Math.min(steps.length - 1, i + 1));
       if (event.key === 'ArrowLeft') setIndex((i) => Math.max(0, i - 1));
-      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') event.preventDefault();
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        setPlaying(false);
+        event.preventDefault();
+      }
     };
     window.addEventListener('keydown', onKey);
     document.addEventListener('fullscreenchange', restore);
@@ -100,6 +121,7 @@ export function TutorialPlayer({
   }
 
   function jump(i: number) {
+    setPlaying(false);
     if (player.current) player.current.currentTime = steps[i].start;
     setIndex(i);
   }
@@ -139,7 +161,10 @@ export function TutorialPlayer({
     <section data-expanded={expanded} className="flex h-full min-h-[520px] flex-col">
       <div className="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-card px-2 py-1 sm:gap-2 sm:px-4">
         <div className="mr-auto min-w-0 max-md:sr-only">
-          <Eyebrow>{demos[vertical].name}</Eyebrow>
+          <Eyebrow>
+            {demos[vertical].name}
+            {tour.assistant && ' / Ask Fathom example'}
+          </Eyebrow>
           <h1 className="truncate text-lg font-semibold tracking-tight">{tour.title}</h1>
         </div>
         <Link
@@ -150,7 +175,11 @@ export function TutorialPlayer({
           {video ? 'Tour' : 'Watch video'}
         </Link>
         <Link
-          href={`/demo/${vertical}?mode=practice`}
+          href={
+            tour.id === 'drawer-check' || tour.id === 'day-close'
+              ? '/demo/pharmacy?mode=check'
+              : `/demo/${vertical}?mode=practice`
+          }
           className={buttonVariants({ variant: 'ghost', size: 'touch' })}
         >
           Practice
@@ -158,7 +187,10 @@ export function TutorialPlayer({
         <div className="ml-auto flex sm:ml-0">
           <Dialog
             onOpenChange={(open) => {
-              if (open) player.current?.pause();
+              if (open) {
+                player.current?.pause();
+                setPlaying(false);
+              }
             }}
           >
             <DialogTrigger
@@ -241,14 +273,17 @@ export function TutorialPlayer({
         <div className="flex shrink-0 flex-col gap-3 border-t border-border-subtle bg-card p-4 sm:px-6 xl:w-[330px] xl:gap-5 xl:border-t-0 xl:border-l xl:py-6">
           <div className="h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <div
-              className="h-full bg-accent-brand"
+              className="h-full bg-accent-brand motion-safe:transition-[width] motion-safe:duration-200"
               style={{ width: `${(100 * (index + 1)) / steps.length}%` }}
             />
           </div>
           <div aria-live={video ? 'off' : 'polite'} aria-atomic="true">
             <Eyebrow>
               Step {index + 1} of {steps.length}{' '}
-              <span className="md:hidden"> · {demos[vertical].name}</span>
+              <span className="md:hidden">
+                {' '}
+                · {tour.assistant ? 'Ask Fathom example' : demos[vertical].name}
+              </span>
             </Eyebrow>
             <h2 className="mt-1 text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
               {current.heading}
@@ -256,9 +291,15 @@ export function TutorialPlayer({
             <p id="step-instruction" className="mt-2 text-base leading-snug text-text-body">
               {current.instruction}
             </p>
-            {!video && !finished && (
+            {current.prompt && (
+              <blockquote className="mt-3 hidden border-l-2 border-accent-brand pl-3 text-sm leading-relaxed text-text-body xl:block">
+                “{current.prompt}”
+              </blockquote>
+            )}
+            {!video && !finished && index === 0 && (
               <p className="mt-2 text-sm text-text-muted">
-                Tap the outlined control or choose Next. Values fill in automatically.
+                Tap the outline or choose Next.{' '}
+                {tour.assistant ? 'Replies use sample data.' : 'Values fill in automatically.'}
               </p>
             )}
           </div>
@@ -272,7 +313,26 @@ export function TutorialPlayer({
             >
               <ArrowLeft aria-hidden /> Back
             </Button>
-            {finished ? (
+            {!video && !finished && (
+              <Button
+                size="touch"
+                variant="outline"
+                className="min-w-11"
+                aria-label={playing ? 'Pause walkthrough' : 'Play walkthrough'}
+                title={playing ? 'Pause walkthrough' : 'Play walkthrough'}
+                onClick={() => setPlaying(!playing)}
+              >
+                {playing ? <Pause aria-hidden /> : <Play aria-hidden />}
+              </Button>
+            )}
+            {finished && tour.id === 'drawer-check' ? (
+              <Link
+                href="/demo/pharmacy?mode=check"
+                className={buttonVariants({ size: 'touch', className: 'flex-1' })}
+              >
+                Try a cash check <ArrowRight aria-hidden />
+              </Link>
+            ) : finished ? (
               <Link
                 href={next ? tutorialPath(next, video) : '/demo'}
                 className={buttonVariants({ size: 'touch', className: 'flex-1' })}

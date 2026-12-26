@@ -1,0 +1,45 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:07.000
+Check for exceptions
+One stay blocks the close. Check the exception count and find the booking number in the alert.
+
+00:00:07.000 --> 00:00:13.000
+Resolve the blocked stay
+Review the front desk to find the departure marked HLH-DEMO-DUEOUT.
+
+00:00:13.000 --> 00:00:19.000
+Find the guest due out
+Open Malik Shah’s stay in room 202 to check his departure date.
+
+00:00:19.000 --> 00:00:25.000
+Review checkout charges
+Select Check out to see any posted balance or room charges still due.
+
+00:00:25.000 --> 00:00:31.000
+Finish the departure
+The balance is zero. Confirm checkout to close the stay and release the room for cleaning.
+
+00:00:31.000 --> 00:00:37.000
+Return to billing
+Open Billing to run the checks again now that room 202 has checked out.
+
+00:00:37.000 --> 00:00:43.000
+Run night audit again
+Choose Night audit to verify that the departure no longer blocks the close.
+
+00:00:43.000 --> 00:00:49.000
+Review the unclaimed arrival
+The exception has cleared. Check the unclaimed booking that night audit will mark as a no-show.
+
+00:00:49.000 --> 00:00:55.000
+Confirm the desk review
+After checking arrivals and departures, tick the confirmation for this business date.
+
+00:00:55.000 --> 00:01:01.000
+Post outstanding room charges
+Close the day to post remaining charges, save the financial snapshot and advance the date.
+
+00:01:01.000 --> 00:01:07.000
+The next business day is open
+The confirmation shows 26 December closed. The new exception belongs to the 27 December review.
