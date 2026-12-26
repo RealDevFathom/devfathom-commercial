@@ -78,6 +78,28 @@ describe('reviewing a line with extracted sizes', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it.each([null, '125'])(
+    'requires a correction for a conflicting size price %s',
+    async (amount) => {
+      const { db, update } = reviewDb({
+        extractedVariants: [
+          { name: 'Large', price: { raw: 'USD 1,250.00', amount, currency: 'USD' } },
+        ],
+      });
+      const input = { lineId: 'line_1', decision: 'ACCEPTED' as const, reviewedById: 'reviewer' };
+      await expect(
+        reviewMenuImportLine(db, { ...input, variants: [{ name: 'Large', priceAmount: amount }] })
+      ).rejects.toMatchObject({ reason: 'PRICE_REQUIRED' });
+      expect(update).not.toHaveBeenCalled();
+      await reviewMenuImportLine(db, {
+        ...input,
+        variants: [{ name: 'Large', priceAmount: '1250' }],
+      });
+      expect(update.mock.calls[0]![0].data.reviewedVariants).toEqual([
+        { name: 'Large', price: { amount: '1250.00', currency: 'USD', raw: null } },
+      ]);
+    }
+  );
   it('stores the sizes exactly as the reviewer confirmed them', async () => {
     const { db, update } = reviewDb();
     await reviewMenuImportLine(db, {

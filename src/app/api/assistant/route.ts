@@ -214,12 +214,13 @@ async function respond(req: Request) {
     where: { id: organization.id },
     select: { locale: true, timezone: true },
   });
-  const reply = resolveReplyLocale(recentUserText(messages, 1), stored?.locale);
+  const latestUserText = recentUserText(messages, 1);
+  const reply = resolveReplyLocale(latestUserText, stored?.locale);
   const hint = recentUserText(messages);
   const assembled = buildAssistantTools(ctx, {
     locale: reply.locale,
     req,
-    ...(isApprovalContinuation ? {} : { hint }),
+    ...(isApprovalContinuation ? {} : { hint, latestUserText }),
     ledger,
   });
   // Client approval history cannot resurrect a disabled or wrong-vertical tool.
@@ -238,7 +239,7 @@ async function respond(req: Request) {
   const tools = limitToolCalls(assembled, ASK_FATHOM_MAX_TOOL_CALLS);
   const toolChoice = assistantToolChoice();
   const tier = assistantTurnTier({
-    latestUserText: recentUserText(messages, 1),
+    latestUserText,
     isApprovalContinuation,
     forcedTool: toolChoice !== 'auto',
     toolNames: Object.keys(tools),

@@ -17,6 +17,7 @@
  * is resolved by name only within the set the user may see, so a non-member
  * cannot even learn that a project exists.
  */
+import { approvedVersion, approvedTarget, writeScope } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
@@ -74,7 +75,8 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
     if (boards.length === 0)
       return { ok: false, result: { error: 'That project has no boards yet.' } };
     if (!boardName) {
-      if (boards.length === 1) return { ok: true, id: boards[0].id, name: boards[0].name };
+      if (boards.length === 1 && approvedTarget(boards[0].id))
+        return { ok: true, id: boards[0].id, name: boards[0].name };
       return {
         ok: false,
         result: { needsClarification: `Which board — ${boards.map((b) => b.name).join(', ')}?` },
@@ -266,7 +268,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       type: z.enum(['CLIENT', 'INTERNAL']).describe('CLIENT (for a client) or INTERNAL'),
       description: z.string().nullish(),
       status: z.enum(['ACTIVE', 'IN_DEVELOPMENT', 'ON_HOLD']).nullish().describe('Default ACTIVE'),
-      clientName: z.string().nullish().describe('Attach to a client by name (fuzzy match)'),
+      clientName: z.string().nullish().describe('Attach to a client by name (exact match)'),
       techStack: z.array(z.string()).nullish().describe('e.g. ["Next.js", "Postgres"]'),
       startDate: z.string().nullish().describe('ISO date'),
       endDate: z.string().nullish().describe('ISO date'),
@@ -400,7 +402,10 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
             'Nothing to update — provide a new status, name, description, dates or tech stack.',
         };
 
-      const updated = await db.project.update({ where: { id: pr.id }, data });
+      const updated = await db.project.update({
+        where: { id: pr.id, ...approvedVersion(pr.id) },
+        data,
+      });
 
       h.activity({
         type: 'project_updated',
@@ -430,7 +435,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
 
   tools.deleteProject = tool({
     description:
-      'Permanently delete a project and everything in it (boards, columns, tasks, milestones, files). Destructive and irreversible. Only a project LEAD or an admin may delete. Use for "delete <project>", "remove the <project> project". Call this DIRECTLY with the project name — it resolves the name itself, so do NOT look the project up with getProject first; the user confirms via the approval card.',
+      'Permanently delete a project and everything in it (boards, columns, tasks, milestones, files). Destructive and irreversible. Only a project LEAD or an admin may delete. Use for "delete <project>", "remove the <project> project". Use the exact project name. If uncertain, ask the user to identify the project first.',
     inputSchema: z.object({
       project: z.string().describe('The project to delete, by name'),
     }),
@@ -442,7 +447,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       if (!(await h.canManageProject(pr.id)))
         return { error: 'You do not have access to that project.' };
 
-      await db.project.delete({ where: { id: pr.id } });
+      await db.project.delete({ where: { id: pr.id, ...approvedVersion(pr.id) } });
 
       h.activity({ type: 'project_deleted', message: `deleted project ${pr.name}` });
       h.audit({
@@ -503,15 +508,26 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           }),
           tx.projectMember.count({ where: { projectId: pr.id, role: 'LEAD' } }),
         ]);
+        // A competing project edit may have committed while this approval was
+        // waiting for the lock. An approved add must never become a role edit.
+        const targets = writeScope.getStore()?.targets;
+        const expected = targets?.find((row) => row.kind === 'Membership');
+        if (targets && (target?.id !== expected?.id || target?.role !== expected?.name)) {
+          return { error: 'Project membership changed. Review it and request a new confirmation.' };
+        }
         if (target?.role === 'LEAD' && targetRole === 'MEMBER' && leadCount <= 1) {
           return { error: 'Cannot demote the last lead. Promote another member to lead first.' };
         }
 
-        await tx.projectMember.upsert({
-          where: { projectId_userId: { projectId: pr.id, userId: r.value.id } },
-          create: { projectId: pr.id, userId: r.value.id, role: targetRole },
-          update: { role: targetRole },
-        });
+        const key = { projectId: pr.id, userId: r.value.id };
+        if (target) {
+          await tx.projectMember.update({
+            where: { projectId_userId: key, id: target.id, role: target.role },
+            data: { role: targetRole },
+          });
+        } else {
+          await tx.projectMember.create({ data: { ...key, role: targetRole } });
+        }
         return null;
       });
       if (mutationError) return mutationError;
@@ -606,7 +622,8 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           }),
           tx.projectMember.count({ where: { projectId: pr.id, role: 'LEAD' } }),
         ]);
-        if (!currentTarget) return { error: `"${person}" is not a member of that project.` };
+        if (!currentTarget || !approvedTarget(currentTarget.id, currentTarget.role))
+          return { error: `"${person}" is not a member of that project.` };
         if (currentTarget.role === 'LEAD' && leadCount <= 1) {
           return { error: 'Cannot remove the last lead. Promote another member to lead first.' };
         }
@@ -688,7 +705,8 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           }),
           tx.projectMember.count({ where: { projectId: pr.id, role: 'LEAD' } }),
         ]);
-        if (!currentTarget) return { error: `"${person}" is not a member of that project.` };
+        if (!currentTarget || !approvedTarget(currentTarget.id, currentTarget.role))
+          return { error: `"${person}" is not a member of that project.` };
         if (role === 'MEMBER' && currentTarget.role === 'LEAD' && leadCount <= 1) {
           return { error: 'Cannot demote the last lead. Promote another member first.' };
         }
@@ -795,7 +813,10 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
             'Nothing to update — provide a new name, due date, description, or completion state.',
         };
 
-      const updated = await db.milestone.update({ where: { id: mr.value.id }, data });
+      const updated = await db.milestone.update({
+        where: { id: mr.value.id, ...approvedVersion(mr.value.id) },
+        data,
+      });
 
       h.audit({
         category: 'PROJECT',
@@ -840,7 +861,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       if (mr.kind === 'ambiguous')
         return { needsClarification: `Which milestone — ${mr.candidates.join(', ')}?` };
 
-      await db.milestone.delete({ where: { id: mr.value.id } });
+      await db.milestone.delete({ where: { id: mr.value.id, ...approvedVersion(mr.value.id) } });
 
       h.audit({
         category: 'PROJECT',
@@ -938,7 +959,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       const br = await resolveBoard(pr.id, board);
       if (!br.ok) return br.result;
 
-      await db.board.delete({ where: { id: br.id } });
+      await db.board.delete({ where: { id: br.id, ...approvedVersion(br.id) } });
 
       h.audit({
         category: 'PROJECT',
@@ -1032,7 +1053,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which column — ${cr.candidates.join(', ')}?` };
 
       const updated = await db.column.update({
-        where: { id: cr.value.id },
+        where: { id: cr.value.id, ...approvedVersion(cr.value.id) },
         data: { name: newName },
       });
 
@@ -1080,7 +1101,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       if (cr.kind === 'ambiguous')
         return { needsClarification: `Which column — ${cr.candidates.join(', ')}?` };
 
-      await db.column.delete({ where: { id: cr.value.id } });
+      await db.column.delete({ where: { id: cr.value.id, ...approvedVersion(cr.value.id) } });
 
       h.audit({
         category: 'PROJECT',
@@ -1144,7 +1165,10 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
             data: { order: { increment: 1 } },
           });
         }
-        await tx.column.update({ where: { id: cr.value.id }, data: { order: newOrder } });
+        await tx.column.update({
+          where: { id: cr.value.id, ...approvedVersion(cr.value.id) },
+          data: { order: newOrder },
+        });
       });
 
       h.audit({

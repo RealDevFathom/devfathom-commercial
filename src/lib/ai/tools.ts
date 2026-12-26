@@ -28,6 +28,8 @@ import {
   type AssistantContext,
   type ToolSet,
 } from '@/lib/ai/context';
+import { resolveApprovalTargets } from './approval-targets';
+import { writeScope } from './approval-scope';
 import type { AssistantReplyLocale } from './reply-locale';
 import { buildPeopleTools } from '@/lib/ai/tools/people';
 import { buildResignationsTools } from '@/lib/ai/tools/resignations';
@@ -98,7 +100,7 @@ const CORE_TOOLS = new Set([
 const UNSUPPORTED_TOOL_INTENT =
   /\b(?:company )?(?:logo|branding|theme)\b|\bexport\b.{0,80}\b(?:database|csv|download)\b/i;
 const FINANCE_INTENT =
-  /invoic|revenue|profit|expense|transaction|p&l|pnl|budget|\bpaid\b|owe|financ|money|billing|\bbill\b|payment|cash|margin/i;
+  /\b(?:invoic(?:e[sd]?|ing)|income|revenues?|profits?|expenses?|transactions?|p&l|pnl|budgets?|paid(?!\s+(?:sick\s+|annual\s+)?(?:leave|vacation|time off|holidays?))|ow(?:e[sd]?|ing)|financ(?:e[s]?|ial|ing)|money|billing|bills?|payments?|cash|margins?)\b|اخراجات|خرچ|آمدنی|منافع|انوائس|ادائیگی/i;
 const PHARMACY_REPORT_INTENT =
   /pharmacy|medicine|stock signal|expiry|quarantine|recall|pharmacist|dispensing|supplier claim|khata|lost demand|فروخت|سٹاک|کھاتہ|نہ مل/i;
 const PHARMACY_WORK_PACK_INTENT =
@@ -191,13 +193,15 @@ export function buildAssistantTools(
   ctx: AssistantContext,
   opts: {
     hint?: string;
+    latestUserText?: string;
     locale?: AssistantReplyLocale;
     ledger?: ActionLedgerContext;
     req?: Request;
   } = {}
 ): ToolSet {
   const hint = (opts.hint ?? '').trim();
-  if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
+  const current = opts.latestUserText?.trim() || hint;
+  if (current && UNSUPPORTED_TOOL_INTENT.test(current)) return {};
   const vertical = assistantVertical(ctx.vertical);
   const granted = (key: string) => assistantModuleGranted(ctx, key);
   // A revenue question can also target a licensed operational report. Its
@@ -205,12 +209,12 @@ export function buildAssistantTools(
   const pharmacyReports = vertical === 'PHARMACY' && granted('pharmacy-reports');
   const restaurantReports = vertical === 'RESTAURANT' && granted('restaurant-core');
   if (
-    hint &&
+    current &&
     !pharmacyReports &&
     !restaurantReports &&
     ctx.role !== 'ADMIN' &&
-    FINANCE_INTENT.test(hint) &&
-    !PHARMACY_REPORT_INTENT.test(hint)
+    FINANCE_INTENT.test(current) &&
+    !PHARMACY_REPORT_INTENT.test(current)
   )
     return {};
 
@@ -326,6 +330,9 @@ export function buildAssistantTools(
         if (adminTools.has(name) && !(await h.can('admin:access'))) {
           return { error: 'Administrator access is required.' };
         }
+        if (tools[name].needsApproval && !writeScope.getStore()) {
+          return await writeScope.run({}, () => orig(...args));
+        }
         return await orig(...args);
       } catch {
         console.error('ASSISTANT_TOOL_EXECUTION_FAILED');
@@ -336,5 +343,12 @@ export function buildAssistantTools(
 
   // The ledger wraps outside the try/catch above, so a thrown write is recorded
   // as FAILED with the same clean { error } the model sees.
-  return opts.ledger ? withActionLedger(tools, opts.ledger) : tools;
+  if (!opts.ledger) return tools;
+  opts.ledger.resolveTargets = async (name, input) => {
+    if (!tools[name]?.needsApproval || (adminTools.has(name) && !(await h.can('admin:access')))) {
+      return { targets: [], clarification: 'This action is unavailable.' };
+    }
+    return resolveApprovalTargets(h, name, input);
+  };
+  return withActionLedger(tools, opts.ledger);
 }

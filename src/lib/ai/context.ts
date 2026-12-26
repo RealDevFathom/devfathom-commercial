@@ -18,6 +18,7 @@
  * params MUST be `.nullish()` (NOT `.optional()`) — Groq/gpt-oss send `null` for
  * omitted optionals and reject a bare `.optional()` schema with a 400.
  */
+import { approvedTarget, writeScope } from './approval-scope';
 import type { Tool } from 'ai';
 import { ALL_VERTICALS, type OrganizationVertical } from '@/lib/vertical-catalog';
 import {
@@ -154,6 +155,12 @@ export type Resolution<T> =
 export type NamedRow = { id: string; name: string };
 
 export function resolveNamed<T extends NamedRow>(query: string, rows: T[]): Resolution<T> {
+  const exact = rows.filter((row) => norm(query) && norm(row.name) === norm(query));
+  if (exact.length === 1 && approvedTarget(exact[0].id, exact[0].name))
+    return { kind: 'resolved', value: exact[0] };
+  if (exact.length > 1)
+    return { kind: 'ambiguous', candidates: exact.slice(0, 6).map((row) => row.name) };
+  if (writeScope.getStore()) return { kind: 'notfound' };
   const scored = rows
     .map((r) => ({ r, score: matchScore(query, r.name) }))
     .filter((s) => s.score > 0)
@@ -246,6 +253,12 @@ export function createAssistantHelpers(
       },
       select: { id: true, name: true, title: true, department: true, role: true, status: true },
     });
+    const exact = users.filter((user) => norm(query) && norm(user.name) === norm(query));
+    if (exact.length === 1 && approvedTarget(exact[0].id, exact[0].name))
+      return { kind: 'resolved', value: exact[0] };
+    if (exact.length > 1)
+      return { kind: 'ambiguous', candidates: exact.slice(0, 6).map((user) => user.name) };
+    if (writeScope.getStore()) return { kind: 'notfound' };
     const scored = users
       .map((u) => ({ u, score: matchScore(query, u.name) }))
       .filter((s) => s.score > 0)

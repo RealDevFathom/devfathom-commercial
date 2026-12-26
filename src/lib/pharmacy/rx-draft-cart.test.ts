@@ -129,6 +129,21 @@ describe('DEV-63 Rx photo draft cart', () => {
     );
   });
 
+  it('flags uncertain or incomplete directions independently of a clear name and strength', () => {
+    const read = extraction(['Fathomcillin', '250 mg']);
+    const lines = [
+      field('as written', 0.05),
+      { value: null, confidence: 0, truncated: true as const },
+      field('as written', 0.6),
+    ].map((dose) => ({ ...read.lines[0]!, dose }));
+    const cart = buildRxDraftCart({ ...read, lines }, catalogue, { minConfidence: 0.6 });
+    expect(cart.lines).toMatchObject([
+      { doseLowConfidence: true, lowConfidence: true, confirmed: false },
+      { dose: { truncated: true }, doseLowConfidence: true, lowConfidence: true, confirmed: false },
+      { doseLowConfidence: false, lowConfidence: false, confirmed: false },
+    ]);
+  });
+
   it('parses strengths across units and combinations', () => {
     expect(parseReadStrength('250mg')).toEqual(parseReadStrength('0.25 g'));
     expect(parseReadStrength('500/125 mg')).toHaveLength(2);

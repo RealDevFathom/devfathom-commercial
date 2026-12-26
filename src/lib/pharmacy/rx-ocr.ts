@@ -2,6 +2,7 @@ import 'server-only';
 
 import { generateObject, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
+import { normalizeNameText } from './medicine-names';
 
 import { createAIModel, type AIModelSelection } from '@/lib/ai/provider';
 import {
@@ -39,7 +40,12 @@ export type RxOcrRequest = Readonly<{
   signal?: AbortSignal;
 }>;
 
-export type RxOcrField = Readonly<{ value: string | null; confidence: number }>;
+export type RxOcrField = Readonly<{
+  value: string | null;
+  confidence: number;
+  /** Overlong directions are withheld entirely so a partial instruction cannot be copied. */
+  truncated?: true;
+}>;
 
 export type RxOcrLine = Readonly<{
   drugName: RxOcrField;
@@ -75,13 +81,16 @@ const MAX_TEXT = 200;
 type RawField = { value?: unknown; confidence?: unknown } | null | undefined;
 type RawLine = { drugName?: RawField; strength?: RawField; dose?: RawField } | null | undefined;
 
-function field(raw: RawField): RxOcrField {
+function field(raw: RawField, kind: keyof RxOcrLine): RxOcrField {
   // Let the shared sanitizer clean the text without truncating UTF-16 code units.
   const sanitized = sanitizeExtractedText(raw?.value, Infinity);
-  const value =
-    sanitized === null ? null : Array.from(sanitized).slice(0, MAX_TEXT).join('').trimEnd();
-  // A field the page does not state carries no confidence, whatever was claimed.
-  return { value, confidence: value === null ? 0 : clampConfidence(raw?.confidence) };
+  // A lone surrogate cannot be a valid transcription. The Unicode regex leaves pairs intact.
+  if (!sanitized || /[\uD800-\uDFFF]/u.test(sanitized)) return { value: null, confidence: 0 };
+  const characters = Array.from(sanitized);
+  if (kind === 'dose' && characters.length > MAX_TEXT)
+    return { value: null, confidence: 0, truncated: true };
+  const value = characters.slice(0, MAX_TEXT).join('').trimEnd();
+  return { value, confidence: clampConfidence(raw?.confidence) };
 }
 
 /** Every adapter's output passes through here; no provider skips sanitization. */
@@ -98,9 +107,9 @@ export function normalizeRxOcrExtraction(
     adapterVersion,
     lines: lines
       .map((line) => ({
-        drugName: field(line?.drugName),
-        strength: field(line?.strength),
-        dose: field(line?.dose),
+        drugName: field(line?.drugName, 'drugName'),
+        strength: field(line?.strength, 'strength'),
+        dose: field(line?.dose, 'dose'),
       }))
       .filter((line) => line.drugName.value !== null || line.dose.value !== null)
       .slice(0, MAX_LINES),
@@ -289,13 +298,6 @@ export type RxOcrPrefill = Readonly<{
   lines: readonly RxPrefillLine[];
 }>;
 
-const token = (value: string) =>
-  value
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-
 /** Map read drug names onto catalogue medicines as candidates, never a choice. */
 export function proposeRxPrefill(
   extraction: RxOcrExtraction,
@@ -307,18 +309,26 @@ export function proposeRxPrefill(
     adapter: extraction.adapter,
     adapterVersion: extraction.adapterVersion,
     lines: extraction.lines.map((line) => {
-      const read = line.drugName.value ? token(line.drugName.value).split(' ')[0] : '';
-      const medicineCandidates =
-        read.length < 3
-          ? []
-          : medicines
-              .filter((medicine) =>
-                [medicine.productName, medicine.brandName ?? '']
-                  .map(token)
-                  .some((name) => name.split(' ').includes(read) || name.startsWith(read))
+      const read = normalizeNameText(line.drugName.value ?? '');
+      const first = read.split(' ')[0]!;
+      const medicineCandidates = !read
+        ? []
+        : medicines
+            .flatMap((medicine) => {
+              const names = [medicine.productName, medicine.brandName ?? ''].map(normalizeNameText);
+              const exact = names.includes(read);
+              if (
+                !exact &&
+                (first.length < 3 ||
+                  !names.some((name) => name.split(' ').includes(first) || name.startsWith(first)))
               )
-              .slice(0, 5)
-              .map((medicine) => ({ medicineId: medicine.id, label: medicine.productName }));
+                return [];
+              return [{ medicine, exact }];
+            })
+            // Exact catalogue spellings take precedence over partial first-word matches.
+            .sort((a, b) => Number(b.exact) - Number(a.exact))
+            .slice(0, 5)
+            .map(({ medicine }) => ({ medicineId: medicine.id, label: medicine.productName }));
       return { ...line, medicineCandidates };
     }),
   };

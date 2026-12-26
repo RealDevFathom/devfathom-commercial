@@ -23,7 +23,9 @@ vi.mock('@/lib/abac', async () => ({
 function toolExecute(timeZone = 'Asia/Karachi') {
   const db = {
     user: { findUnique: async () => ({ organizationRole: null }) },
-    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: timeZone }) },
+    organization: {
+      findUnique: vi.fn().mockResolvedValue({ timezone: timeZone, currency: 'PKR' }),
+    },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,
     pharmacyRecallNotice: { count },
@@ -351,6 +353,48 @@ describe('Ask Fathom pharmacy reports', () => {
       availableBranches: ['Main Pharmacy'],
     });
     expect(queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('marks each expiry horizon as money and provides only the converted amount for display', async () => {
+    queryRaw.mockImplementation(async (query: { sql: string }) =>
+      query.sql.includes('AS "d30"')
+        ? [{ d30: 27890, d60: 27890, d90: 27890, d180: 27890, quarantine: 0 }]
+        : []
+    );
+    const metricKeys = [30, 60, 90, 180].map((days) => `expiryValueMinor${days}`);
+    expect(await toolExecute()({ metricKeys })).toMatchObject({
+      kind: 'answer',
+      claims: metricKeys.map((metricKey) => ({
+        metricKey,
+        value: 27890,
+        moneyUnit: 'integer_minor',
+        currency: 'PKR',
+        display: 'Rs 278.90',
+      })),
+    });
+  });
+
+  it('keeps a sales link scoped to the branch without narrowing organization-wide counts', async () => {
+    const result = await toolExecute()({
+      metricKeys: ['salesMinor', 'safetyQueue', 'openRecalls'],
+      branch: 'Main Pharmacy',
+      from: '2026-09-04',
+      to: '2026-09-05',
+    });
+    const [sales, ...organization] = result.claims as { scope: object; drillThrough: string }[];
+    const link = new URL(sales.drillThrough, 'https://example.invalid');
+    expect(link.pathname).toBe('/pharmacy/reports/operations');
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      section: 'sales',
+      branch: 'branch_1',
+      from: '2026-09-04',
+      to: '2026-09-05',
+    });
+    expect(organization).toHaveLength(2);
+    for (const claim of organization) {
+      expect(claim.scope).toEqual({ contract: 'organization' });
+      expect(claim.drillThrough).not.toContain('branch=');
+    }
   });
 
   it('maps every numeric claim to a complete metric contract citation', async () => {

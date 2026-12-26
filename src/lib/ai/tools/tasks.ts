@@ -17,6 +17,7 @@
  * (resolved among tasks the user can SEE; ambiguity asks which one) or, when
  * known, a task id. Ids are never surfaced unless the model asked for them.
  */
+import { approvedVersion, approvedTarget } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
@@ -99,16 +100,37 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
   async function resolveTask(args: {
     taskId?: string | null;
     title?: string | null;
+    fuzzyRead?: boolean;
   }): Promise<{ ok: true; task: ResolvedTask } | Fail> {
     if (args.taskId) {
       const rows = await loadTasks({ AND: [{ id: args.taskId }, h.taskVisibility()] }, 1);
-      if (rows.length === 0)
+      if (
+        rows.length === 0 ||
+        !approvedTarget(rows[0].id) ||
+        (args.title && norm(rows[0].title) !== norm(args.title))
+      )
         return { ok: false, error: 'No task with that id that you can access.' };
       return { ok: true, task: rows[0] };
     }
     const title = args.title?.trim();
     if (!title)
       return { ok: false, error: 'Provide a task title (or id) to identify which task you mean.' };
+
+    if (!args.fuzzyRead) {
+      const rows = await loadTasks(
+        { AND: [h.taskVisibility(), { title: { equals: title, mode: 'insensitive' } }] },
+        2
+      );
+      const exact = rows.filter((t) => norm(t.title) === norm(title));
+      if (exact.length > 1)
+        return {
+          ok: false,
+          needsClarification: 'Several visible tasks have that title. Provide a task ID.',
+        };
+      if (!exact.length || !approvedTarget(exact[0].id))
+        return { ok: false, error: 'Provide an exact visible task title or ID.' };
+      return { ok: true, task: exact[0] };
+    }
 
     let candidates = await loadTasks(
       { AND: [h.taskVisibility(), { title: { contains: title, mode: 'insensitive' } }] },
@@ -182,7 +204,8 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
         where: { id: projectId },
         select: { id: true, name: true },
       });
-      if (!p) return { ok: false, error: 'No project found with that id.' };
+      if (!p || !approvedTarget(p.id) || (projectName && norm(p.name) !== norm(projectName)))
+        return { ok: false, error: 'No project found with that id.' };
       return { ok: true, id: p.id, name: p.name };
     }
     if (projectName) {
@@ -364,7 +387,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
       'A deep view of ONE task: description, project/board, status column, priority, due date, assignees, labels, checklist items (with done state), and the comment thread. Use for "tell me about the <title> task", "what is left on <task>", "show the comments on <task>". Give the task title (or id).',
     inputSchema: z.object({ ...taskRef }),
     execute: async ({ taskTitle, taskId }) => {
-      const r = await resolveTask({ taskId, title: taskTitle });
+      const r = await resolveTask({ taskId, title: taskTitle, fuzzyRead: true });
       if (!r.ok) return asFail(r);
       const { task } = r;
 
@@ -447,10 +470,8 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
     description:
       'Create a task in a project and (optionally) assign people to it. Identify the project by name (or id). The task lands in the named column (default "To Do" / the first column) and is assigned to YOU unless you name other assignees. Newly-assigned teammates are notified by email. Use for "add a task to <project>", "create a bug for <name> in <project>".',
     inputSchema: z.object({
-      projectName: z
-        .string()
-        .nullish()
-        .describe('Project to create the task in (fuzzy name match)'),
+      projectName: z.string().nullish().describe('Project to create the task in (exact name)'),
+      board: z.string().nullish().describe('Exact board name when the project has several boards'),
       projectId: z.string().nullish().describe('Project id, if already known'),
       title: z.string().min(1),
       description: z.string().nullish(),
@@ -466,6 +487,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
     execute: async ({
       projectName,
       projectId,
+      board: boardName,
       title,
       description,
       priority,
@@ -480,22 +502,28 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
         return { error: 'You do not have access to that project.' };
 
       const board = await h.db.board.findFirst({
-        where: { projectId: proj.id },
+        where: {
+          projectId: proj.id,
+          ...(boardName && { name: { equals: boardName.trim(), mode: 'insensitive' } }),
+        },
         select: {
           id: true,
           name: true,
-          columns: { orderBy: { order: 'asc' }, select: { id: true, name: true } },
+          columns: { orderBy: [{ order: 'asc' }, { id: 'asc' }], select: { id: true, name: true } },
         },
       });
-      if (!board || board.columns.length === 0)
+      if (!board || !approvedTarget(board.id) || board.columns.length === 0)
         return { error: 'That project has no board or columns to add a task to.' };
 
+      const matches = columnName
+        ? board.columns.filter((c) => norm(c.name) === norm(columnName))
+        : [];
+      if (columnName && matches.length !== 1)
+        return { needsClarification: 'Provide one exact destination column.' };
       const column =
-        (columnName
-          ? board.columns.find((c) => c.name.toLowerCase() === columnName.toLowerCase())
-          : undefined) ??
-        board.columns.find((c) => c.name.toLowerCase() === 'to do') ??
-        board.columns[0];
+        matches[0] ?? board.columns.find((c) => norm(c.name) === 'to do') ?? board.columns[0];
+      if (!approvedTarget(column.id))
+        return { error: 'The destination column changed. Please ask again.' };
 
       let dueAt: Date | null = null;
       if (dueDate != null) {
@@ -647,7 +675,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
         };
 
       const updated = await h.db.task.update({
-        where: { id: task.id },
+        where: { id: task.id, ...approvedVersion(task.id) },
         data,
         select: { title: true, priority: true, dueDate: true },
       });
@@ -693,7 +721,8 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
         where: { boardId: task.column.board.id },
         select: { id: true, name: true },
       });
-      const target = columns.find((c) => c.name.toLowerCase() === columnName.toLowerCase());
+      const matches = columns.filter((c) => norm(c.name) === norm(columnName));
+      const target = matches.length === 1 && approvedTarget(matches[0].id) ? matches[0] : undefined;
       if (!target)
         return {
           error: `No column named "${columnName}" on this board. Available: ${columns
@@ -722,7 +751,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
           data: { order: { increment: 1 } },
         });
         await tx.task.update({
-          where: { id: task.id },
+          where: { id: task.id, ...approvedVersion(task.id) },
           data: { columnId: target.id, order: newOrder },
         });
         // Auto-assign the target column's default assignees (additive).
@@ -784,7 +813,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
       if (!(await h.canManageProject(task.column.board.projectId)))
         return { error: 'You do not have access to that task’s project.' };
 
-      await h.db.task.delete({ where: { id: task.id } });
+      await h.db.task.delete({ where: { id: task.id, ...approvedVersion(task.id) } });
       h.audit({
         category: 'TASK',
         action: 'task.delete',
@@ -951,7 +980,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
       'Check off or un-check a checklist item on a task. Identify the task by title (or id) and the item by its text. Omit "completed" to flip its current state. Use for "check off <item> on <task>", "mark <item> done".',
     inputSchema: z.object({
       ...taskRef,
-      itemText: z.string().describe('The checklist item text (fuzzy match within the task)'),
+      itemText: z.string().describe('Exact checklist item text within the task'),
       completed: z.boolean().nullish().describe('true=done, false=open; omit to toggle'),
     }),
     needsApproval: true,
@@ -975,15 +1004,7 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
       );
       if (items.length === 0) return { error: 'That task has no checklist items.' };
 
-      let matches = items.filter((i) => norm(i.text) === norm(itemText));
-      if (matches.length === 0)
-        matches = items.filter((i) => i.text.toLowerCase().includes(itemText.toLowerCase()));
-      if (matches.length === 0)
-        matches = items
-          .map((i) => ({ i, s: matchScore(itemText, i.text) }))
-          .filter((x) => x.s >= 70)
-          .sort((a, b) => b.s - a.s)
-          .map((x) => x.i);
+      const matches = items.filter((i) => norm(i.text) === norm(itemText) && approvedTarget(i.id));
       if (matches.length === 0)
         return { error: `No checklist item matches "${itemText}" on that task.` };
       if (matches.length > 1)
@@ -1017,23 +1038,28 @@ export function buildTasksTools(h: AssistantHelpers): ToolSet {
     description:
       "Create a new label on a project's board (so it can be applied to tasks). Identify the project by name (or id). Provide a hex color (defaults to grey). Use for \"make a 'Blocked' label in <project>\".",
     inputSchema: z.object({
-      projectName: z.string().nullish().describe('Project whose board gets the label (fuzzy name)'),
+      projectName: z.string().nullish().describe('Project whose board gets the label (exact name)'),
+      board: z.string().nullish().describe('Exact board name when the project has several boards'),
       projectId: z.string().nullish(),
       name: z.string().min(1).describe('Label name, e.g. "Blocked"'),
       color: z.string().nullish().describe('Hex color, e.g. "#EF4444"; defaults to grey'),
     }),
     needsApproval: true,
-    execute: async ({ projectName, projectId, name, color }) => {
+    execute: async ({ projectName, projectId, board: boardName, name, color }) => {
       const proj = await resolveProjectTarget(projectId, projectName);
       if (!proj.ok) return asFail(proj);
       if (!(await h.canAccessProject(proj.id)))
         return { error: 'You do not have access to that project.' };
 
       const board = await h.db.board.findFirst({
-        where: { projectId: proj.id },
+        where: {
+          projectId: proj.id,
+          ...(boardName && { name: { equals: boardName.trim(), mode: 'insensitive' } }),
+        },
         select: { id: true, name: true },
       });
-      if (!board) return { error: 'That project has no board to add a label to.' };
+      if (!board || !approvedTarget(board.id))
+        return { error: 'That project has no board to add a label to.' };
 
       const label = await h.db.label.create({
         data: { name, color: color ?? '#6B7280', boardId: board.id },

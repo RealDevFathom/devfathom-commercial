@@ -55,6 +55,19 @@ describe('reportNetSales', () => {
     expect(reportNetSales(close).toString()).toBe('66.5');
   });
 
+  it('keeps current net sales when a refund consists entirely of tax and service', () => {
+    const close = closeFor([
+      {
+        amount: D(3),
+        taxRefundAmount: D(2),
+        serviceChargeRefundAmount: D(1),
+        deliveryFeeRefundAmount: D(0),
+      },
+    ]);
+    expect(close.refundTotal.toString()).toBe('3');
+    expect(reportNetSales(close).toString()).toBe('90');
+  });
+
   it('keeps closes without refunds unchanged', () => {
     const close = closeFor([]);
     expect(reportNetSales(close).toString()).toBe('90');

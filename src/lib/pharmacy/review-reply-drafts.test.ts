@@ -93,3 +93,38 @@ it('uses an English template if the provider replies in the wrong script', async
   expect(result.source).toBe('TEMPLATE');
   expect(result.body).toContain('Thank you');
 });
+
+it.each([
+  'We confirm you are our customer.',
+  'Thank you for your purchase.',
+  'We will refund you in full.',
+  'We will return your payment in full.',
+  'We will return every penny.',
+  'Our records confirm you shopped with us.',
+  'We can confirm you made a purchase.',
+  'Thank you for telling us about your HIV status.',
+  'We will give you a discount.',
+  'Thank you for sharing your diabetes history.',
+  'We hope your health improves.',
+  'Thank you {name}.',
+])('uses the reviewed fallback for prohibited public copy: %s', async (text) => {
+  mocks.route.mockResolvedValue({ text, finishReason: 'stop' });
+  const input = { rating: 2, tone: 'FORMAL' } as const;
+  expect(await draftReviewReply(input, context)).toEqual({
+    body: templateReviewReply(input),
+    source: 'TEMPLATE',
+    posted: false,
+    approved: false,
+  });
+});
+
+it('retains a generic invitation to contact the branch', async () => {
+  const text = 'Thank you for your feedback. Please feel free to contact customer support.';
+  mocks.route.mockResolvedValue({ text, finishReason: 'stop' });
+  expect(await draftReviewReply({ rating: 3, tone: 'FORMAL' }, context)).toEqual({
+    body: text,
+    source: 'AI',
+    posted: false,
+    approved: false,
+  });
+});

@@ -367,7 +367,10 @@ export function parseInvoiceAmountMinor(printed: string | null): number | null {
 /** A printed whole count (packs). Fractions, signs and words are null. */
 export function parseInvoiceCount(printed: string | null): number | null {
   if (printed === null) return null;
-  const text = printed.trim().replace(/,/g, '');
+  // Check grouping before removing separators: a decimal comma is not a pack count.
+  const match = AMOUNT_SHAPE.exec(printed.trim());
+  if (!match || match[2] !== undefined) return null;
+  const text = match[1]!.replace(/,/g, '');
   if (!/^\d{1,6}$/.test(text)) return null;
   return Number(text);
 }
@@ -417,6 +420,9 @@ export function parseInvoiceBonus(
 
 /** Invoice dates are day-precise: a month-only or two-way date is left for a person. */
 export function parseInvoiceDate(printed: string | null): string | null {
+  // Every supported day-precise form starts with a number. Do not let the
+  // pack-label parser strip an expiry or use-by label from an invoice date.
+  if (!printed || !/^\d/.test(printed.trim())) return null;
   const parsed = parsePrintedExpiry(printed);
   return parsed.kind === 'read' && parsed.candidate.precision === 'DAY'
     ? parsed.candidate.date
