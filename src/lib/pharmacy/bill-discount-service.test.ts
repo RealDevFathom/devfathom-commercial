@@ -44,6 +44,7 @@ function line(id: string, gross: number, cost: number, extra: Record<string, unk
 function db(
   options: {
     enabled?: boolean;
+    shopBill?: boolean;
     status?: string;
     tender?: boolean;
     attempt?: boolean;
@@ -66,7 +67,9 @@ function db(
       })),
     },
     $queryRaw: vi.fn(async () =>
-      options.status === 'MISSING' ? [] : [{ status: options.status ?? 'OPEN' }]
+      options.status === 'MISSING'
+        ? []
+        : [{ status: options.status ?? 'OPEN', shopBill: options.shopBill }]
     ),
     pharmacyTender: { findFirst: vi.fn(async () => (options.tender ? { id: 't1' } : null)) },
     pharmacyCardTerminalAttempt: {
@@ -118,6 +121,14 @@ describe('applyBillDiscount (DEV-956)', () => {
     await expect(
       run(db({ status: 'MISSING' }), { kind: 'AMOUNT', minor: 10 })
     ).rejects.toMatchObject({ reason: 'CROSS_BRANCH_REFERENCE' });
+  });
+
+  it('leaves the online shop quote intact even with a discount approval', async () => {
+    const fake = db({ shopBill: true });
+    await expect(run(fake, { kind: 'AMOUNT', minor: 10 })).rejects.toMatchObject({
+      reason: 'LINE_ON_ORDER_BILL',
+    });
+    expect(fake.pharmacySaleLine.update).not.toHaveBeenCalled();
   });
 
   it('needs an approval to give a discount, never to remove one', async () => {

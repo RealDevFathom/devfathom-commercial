@@ -207,6 +207,10 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{
     message: 'clinical',
   },
   {
+    reason: 'Accepting or declining shop orders and dispensing linked prescription medicine.',
+    mutations: ['pharmacyOrdering.shopDecide', 'pharmacyOrdering.shopDispense'],
+  },
+  {
     reason: 'Access links handed to people outside the business.',
     mutations: [
       'meetings.createGuestInvitation',
@@ -232,6 +236,14 @@ export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
     reason:
       'Reviewing offline receipts and matching held cash to unpaid sales require a branch supervisor’s own session.',
     queries: ['pharmacyOffline.refusedReceipts', 'pharmacyOffline.matchingUnpaidSales'],
+  },
+  {
+    reason: 'Online orders and private prescription evidence require a branch staff session.',
+    queries: [
+      'pharmacyOrdering.shopQueue',
+      'pharmacyOrdering.shopPrescription',
+      'pharmacyOrdering.shopDispenseOptions',
+    ],
   },
   {
     reason: 'Hotel staff assignments require a property administrator’s own session.',

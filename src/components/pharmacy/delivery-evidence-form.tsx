@@ -1,5 +1,6 @@
 'use client';
 
+import { OrderReturnWitness, readOrderWitness } from './store/acceptance/shop-queue';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useState } from 'react';
 import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
@@ -17,7 +18,9 @@ export function DeliveryEvidenceForm({
   branchId,
   orderId,
   currency,
+  controlled,
 }: {
+  controlled?: boolean;
   branchId: string;
   orderId: string;
   /** The order's currency: the amount is typed in it, with up to 2 decimals. */
@@ -89,6 +92,9 @@ export function DeliveryEvidenceForm({
                 ? { quarantineLocationId: location }
                 : {}),
               ...(pin ? { managerPin: pin } : {}),
+              ...(controlled && action === 'PHYSICAL_RETURN'
+                ? readOrderWitness(event.currentTarget)
+                : {}),
             });
             setNotice(
               `${result.replayed ? 'Already recorded' : 'Recorded'}; collected ${formatOrderMoney(result.totals.collectedMinor, currency)}, remitted ${formatOrderMoney(result.totals.remittedMinor, currency)}, cash still with runner ${formatOrderMoney(result.totals.custodyMinor, currency)}.`
@@ -186,6 +192,9 @@ export function DeliveryEvidenceForm({
             <Input value={location} onChange={(event) => setLocation(event.target.value)} />
           </Label>
         ) : null}
+        {action === 'PHYSICAL_RETURN' && controlled && (
+          <OrderReturnWitness branchId={branchId} orderId={orderId} />
+        )}
         {action === 'PHYSICAL_RETURN' && !refundAuthorized ? (
           <p role="note" className="text-sm text-text-muted sm:col-span-2">
             Refunding paid cash or returning a completed sale needs a manager or owner. Ask one to

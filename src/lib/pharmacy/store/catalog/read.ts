@@ -71,6 +71,7 @@ async function catalogue(
   if (pack && !listing.items.length) return null;
   return {
     preview: scope.preview,
+    revision: shop.revision,
     basePath: scope.preview ? '/pharmacy/settings/online-store/preview' : '/shop/' + scope.key,
     name: shop.shopName || org.displayName,
     currency: org.currency,
@@ -110,6 +111,18 @@ export async function previewCatalogue(ctx: TRPCContext, params: ShopParams) {
  * domain claims, fallback organization, staff cookies or query tenant IDs. */
 export async function publicCatalogue(request: Request, key: string, params: ShopParams) {
   if (!shopKeyPattern.test(key) || !readFilters(params)) return null;
+  const org = await resolvePublicShop(request, key);
+  if (!org) return null;
+  // Keep exclusions, branch visibility, prices and stock quotes on the same
+  // snapshot even if the owner edits the shop between catalogue queries.
+  return withTenantDb(org.id, (db) => catalogue(db, org, params, { preview: false, key }), {
+    isolationLevel: 'RepeatableRead',
+  });
+}
+
+/** The public catalogue and checkout must resolve the same licensed tenant. */
+export async function resolvePublicShop(request: Request, key: string) {
+  if (!shopKeyPattern.test(key)) return null;
   const host = classifyHost(request.headers.get(TENANT_HOST_HEADER));
   if (host.kind !== 'tenant' || !host.slug || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(host.slug))
     return null;
@@ -135,9 +148,5 @@ export async function publicCatalogue(request: Request, key: string, params: Sho
   if (!enabled) return null;
   const entitlements = await resolveOrganizationEntitlements(org.id, tenant);
   if (entitlements.organizationId !== org.id || !shopLicensed({ entitlements })) return null;
-  // Keep exclusions, branch visibility, prices and stock quotes on the same
-  // snapshot even if the owner edits the shop between catalogue queries.
-  return withTenantDb(org.id, (db) => catalogue(db, org, params, { preview: false, key }), {
-    isolationLevel: 'RepeatableRead',
-  });
+  return org;
 }

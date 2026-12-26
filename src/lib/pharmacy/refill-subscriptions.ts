@@ -566,7 +566,10 @@ type ActiveUser = Subject & { organizationId: string | null };
 export async function verifyRefillCyclePharmacistPin(
   db: ScopedDb,
   scope: LedgerScope,
-  input: RefillCyclePin
+  input: RefillCyclePin,
+  action:
+    | 'pharmacy.refillCycleApproval'
+    | 'pharmacyOrdering.shopDispense' = 'pharmacy.refillCycleApproval'
 ): Promise<RefillCycleApproval | null> {
   await db.$queryRaw`SELECT id FROM restaurant_operator_credentials WHERE "organizationId"=${scope.organizationId} AND "staffProfileId"=${input.staffProfileId} AND type='PIN' AND "revokedAt" IS NULL AND "deviceId" IS NULL FOR UPDATE`;
   const credential = await db.restaurantOperatorCredential.findFirst({
@@ -600,7 +603,7 @@ export async function verifyRefillCyclePharmacistPin(
       approvalPinMustChange: credential.approvalPinMustChange,
       deviceBound: credential.deviceId != null,
       secret: input.pin,
-      action: 'pharmacy.refillCycleApproval',
+      action,
       approverRight: REFILL_CYCLE_APPROVAL_CAPABILITY,
       requestedById: scope.actorId,
       now,

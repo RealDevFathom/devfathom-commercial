@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { ShopCatalogue, type ShopCatalogueProps } from './shop-catalogue';
 
@@ -22,6 +22,8 @@ const rx = {
   medicineId: 'other-medicine-id',
   packLevelId: 'strip',
   productName: 'Prescription tablets',
+  presentation: 'Tablets 50mg',
+  unitsPerPack: 5,
   packLabel: 'Strip',
   unitPriceMinor: 3000,
   availablePacks: 1,
@@ -44,6 +46,7 @@ const shop: ShopCatalogueProps = {
   items: [otc, rx],
   hasMore: false,
   preview: false,
+  revision: 3,
 };
 
 it('renders a browser GET form and navigable product links without exposing medicine IDs or checkout fields', () => {
@@ -52,7 +55,7 @@ it('renders a browser GET form and navigable product links without exposing medi
   expect(html).toContain('1 pack available');
   expect(html).toContain('PKR 123.45');
   expect(html).toContain('Prescription needed');
-  expect(html).toContain('Checkout closed');
+  expect(html).toContain('My orders');
   expect(html).not.toMatch(/medicine-id|settings|type="file"|\/api\/|type="tel"/);
 });
 
@@ -122,7 +125,7 @@ it('prices a mixed basket across results, caps quantities and removes whole line
   expect(basket.getByText('PKR 246.90')).toBeVisible();
   expect(basket.getByText('PKR 276.90')).toBeVisible();
   expect(basket.getByText(/pharmacist must approve/i)).toBeVisible();
-  expect(basket.getByText('Checkout closed')).toBeVisible();
+  expect(basket.getByRole('button', { name: 'Checkout' })).toBeEnabled();
   fireEvent.click(basket.getByRole('button', { name: /Decrease Example/ }));
   expect(basket.getByText('PKR 153.45')).toBeVisible();
   fireEvent.click(basket.getByRole('button', { name: /Remove Prescription/ }));
@@ -147,4 +150,180 @@ it('updates a selected pack when another result shows a new price, lower stock o
   const basket = within(await screen.findByRole('dialog'));
   expect(basket.getByText('PKR 65.00 per pack', { exact: false })).toBeVisible();
   expect(basket.getByText('Prescription needed')).toBeVisible();
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+const signedIn = { signedIn: true, orders: [] };
+const order = {
+  id: 'order-1',
+  createdAt: '2026-11-20T00:00:00Z',
+  status: 'PENDING',
+  totalMinor: otc.unitPriceMinor,
+  prescriptionNeeded: false,
+  fulfillment: 'COLLECT',
+};
+
+async function openCheckout(mixed = false) {
+  render(<ShopCatalogue {...shop} />);
+  fireEvent.click(screen.getByRole('button', { name: /Add to basket · Example/ }));
+  if (mixed) fireEvent.click(screen.getByRole('button', { name: /Add to basket · Prescription/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Basket \(/ }));
+  const drawer = within(await screen.findByRole('dialog'));
+  fireEvent.click(drawer.getByRole('button', { name: 'Checkout' }));
+  return drawer;
+}
+
+it('keeps preview browse-only even with packs in the basket', async () => {
+  const api = vi.fn();
+  vi.stubGlobal('fetch', api);
+  render(<ShopCatalogue {...shop} preview />);
+  expect(screen.queryByRole('button', { name: 'My orders' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Add to basket · Example/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Basket (1)' }));
+  const drawer = within(await screen.findByRole('dialog'));
+  expect(drawer.getByText(/unavailable in owner preview/)).toBeVisible();
+  expect(drawer.queryByRole('button', { name: 'Checkout' })).toBeNull();
+  expect(api).not.toHaveBeenCalled();
+});
+
+it('verifies the phone, preserves a failed code entry and sends a pickup proposal without private catalogue keys', async () => {
+  const api = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ signedIn: false }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ error: 'Invalid code.' }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json(signedIn))
+    .mockResolvedValueOnce(Response.json({ order }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  vi.stubGlobal('fetch', api);
+  const drawer = await openCheckout();
+  const phone = '03001234567';
+  fireEvent.change(await drawer.findByLabelText('Phone number'), { target: { value: phone } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Send code' }));
+  const code = await drawer.findByLabelText('Verification code');
+  expect(code).toHaveValue('');
+  fireEvent.change(code, { target: { value: '123456' } });
+  fireEvent.change(drawer.getByLabelText('Full name'), { target: { value: 'Test shopper' } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Verify and sign in' }));
+  expect(await drawer.findByRole('alert')).toHaveTextContent('Invalid code.');
+  expect(code).toHaveValue('123456');
+  fireEvent.change(code, { target: { value: '000123' } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Verify and sign in' }));
+  const place = await drawer.findByRole('button', { name: 'Place order' });
+  expect(drawer.queryByLabelText('Prescription photo')).toBeNull();
+  expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({
+    action: 'start',
+    shopKey: 'example',
+    branchId: 'north',
+    phone,
+  });
+  expect(JSON.parse(String(api.mock.calls[3][1]?.body))).toEqual({
+    action: 'verify',
+    shopKey: 'example',
+    branchId: 'north',
+    phone,
+    otp: '000123',
+    displayName: 'Test shopper',
+  });
+  fireEvent.click(place);
+  expect(await drawer.findByText('Order submitted')).toBeVisible();
+  expect(drawer.getByText('Waiting for pharmacy')).toBeVisible();
+  const [url, init] = api.mock.calls[5];
+  expect(url).toBe('/api/pharmacy/shop/checkout?shopKey=example&branchId=north');
+  const data = init?.body as FormData;
+  expect(data.has('prescription')).toBe(false);
+  expect(JSON.parse(String(data.get('order')))).toEqual({
+    shopKey: 'example',
+    branchId: 'north',
+    revision: 3,
+    fulfillment: 'COLLECT',
+    clientRequestKey: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    lines: [{ packLevelId: 'box', quantity: 1, unitsPerPack: 10, unitPriceMinor: 12345 }],
+  });
+  expect(screen.getByText('Basket (0)')).toBeInTheDocument();
+  fireEvent.click(drawer.getByRole('button', { name: 'Sign out' }));
+  expect(await drawer.findByText('Your basket')).toBeVisible();
+  expect(drawer.queryByText('Order order-1')).toBeNull();
+  expect(JSON.parse(String(api.mock.calls[6][1]?.body))).toMatchObject({ action: 'signOut' });
+});
+
+it('requires a bounded prescription for a mixed order and retries delivery with the original key, quote and photo', async () => {
+  const api = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(signedIn))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(
+      Response.json({
+        order: { ...order, prescriptionNeeded: true, fulfillment: 'DELIVER', totalMinor: 15345 },
+      })
+    );
+  vi.stubGlobal('fetch', api);
+  const drawer = await openCheckout(true);
+  const place = await drawer.findByRole('button', { name: 'Place order' });
+  const form = place.closest('form')!;
+  expect(drawer.getByText('Tablets 100mg · Box · 10 units per pack')).toBeVisible();
+  expect(drawer.getByText('Tablets 50mg · Strip · 5 units per pack')).toBeVisible();
+  expect(
+    drawer.getByText('Prescription tablets · Tablets 50mg · Strip · 5 units per pack')
+  ).toBeVisible();
+  fireEvent.click(drawer.getByRole('radio', { name: /Delivery/ }));
+  expect(drawer.getByLabelText('Delivery address')).toBeRequired();
+  fireEvent.change(drawer.getByLabelText('Delivery address'), { target: { value: '4 Test Road' } });
+  fireEvent.change(drawer.getByLabelText('City'), { target: { value: 'Lahore' } });
+  fireEvent.change(drawer.getByLabelText(/Delivery instructions/), {
+    target: { value: 'Call first' },
+  });
+  const photo = drawer.getByLabelText('Prescription photo');
+  expect(photo).toBeRequired();
+  fireEvent.submit(form);
+  expect(drawer.getByRole('alert')).toHaveTextContent(/Choose a JPEG/);
+  const large = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.png', { type: 'image/png' });
+  fireEvent.change(photo, { target: { files: [large] } });
+  expect(drawer.getByText(/Choose a smaller photo/)).toBeVisible();
+  expect(api).toHaveBeenCalledTimes(1);
+  const file = new File(['fixture'], 'rx.png', { type: 'image/png' });
+  fireEvent.change(photo, { target: { files: [file] } });
+  fireEvent.submit(form);
+  expect(await drawer.findByRole('alert')).toHaveTextContent(/Could not confirm/);
+  fireEvent.submit(form);
+  expect(await drawer.findByText('Waiting for pharmacist')).toBeVisible();
+  const bodies = api.mock.calls.slice(1).map(([, init]) => init!.body as FormData);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0].get('order')).toBe(bodies[1].get('order'));
+  expect(bodies[1].get('prescription')).toBe(file);
+  expect(JSON.parse(String(bodies[1].get('order')))).toMatchObject({
+    fulfillment: 'DELIVER',
+    addressLine: '4 Test Road',
+    city: 'Lahore',
+    deliveryInstructions: 'Call first',
+    lines: [{ packLevelId: 'box' }, { packLevelId: 'strip' }],
+  });
+});
+
+it('tracks the current branch on demand, refreshes statuses and clears private information on expiry', async () => {
+  const api = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ signedIn: true, orders: [order] }))
+    .mockResolvedValueOnce(
+      Response.json({ signedIn: true, orders: [{ ...order, status: 'READY_FOR_COLLECTION' }] })
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
+  vi.stubGlobal('fetch', api);
+  render(<ShopCatalogue {...shop} branchId="south" />);
+  expect(api).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'My orders' }));
+  const drawer = within(await screen.findByRole('dialog'));
+  expect(await drawer.findByText('Waiting for pharmacy')).toBeVisible();
+  expect(JSON.parse(String(api.mock.calls[0][1]?.body))).toEqual({
+    action: 'status',
+    shopKey: 'example',
+    branchId: 'south',
+  });
+  fireEvent.click(drawer.getByRole('button', { name: 'Refresh status' }));
+  expect(await drawer.findByText('Ready for pickup')).toBeVisible();
+  fireEvent.click(drawer.getByRole('button', { name: 'Refresh status' }));
+  expect(await drawer.findByLabelText('Phone number')).toBeVisible();
+  expect(drawer.queryByText('Order order-1')).toBeNull();
 });

@@ -100,8 +100,15 @@ export async function applyBillDiscount(
   const removal =
     input.request.kind === 'PERCENT' ? input.request.bps === 0 : input.request.minor === 0;
   if (!removal && !input.approval) throw new PharmacySaleError('APPROVAL_REQUIRED');
-  const [locked] = await db.$queryRaw<Array<{ status: string; requiresManager: boolean }>>(
-    Prisma.sql`SELECT status, "createdByUserId" <> ${scope.actorId} AS "requiresManager"
+  const [locked] = await db.$queryRaw<
+    Array<{ status: string; requiresManager: boolean; shopBill: boolean }>
+  >(
+    Prisma.sql`SELECT status, "createdByUserId" <> ${scope.actorId} AS "requiresManager",
+        EXISTS (SELECT 1 FROM pharmacy_customer_orders co
+          JOIN pharmacy_shop_orders shop ON shop."organizationId"=co."organizationId"
+            AND shop."branchId"=co."branchId" AND shop."orderId"=co.id
+          WHERE co."organizationId"=pharmacy_sales."organizationId" AND co."branchId"=pharmacy_sales."branchId"
+            AND co."counterSaleId"=pharmacy_sales.id) AS "shopBill"
       FROM pharmacy_sales
       WHERE id = ${input.saleId} AND "organizationId" = ${scope.organizationId}
         AND "branchId" = ${scope.branchId}
@@ -109,6 +116,7 @@ export async function applyBillDiscount(
   );
   if (!locked) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
   if (locked.status !== 'OPEN') throw new PharmacySaleError('INVALID_STATE');
+  if (locked.shopBill) throw new PharmacySaleError('LINE_ON_ORDER_BILL');
   if (locked.requiresManager) {
     const actor = await db.user.findFirst({
       where: { id: scope.actorId, organizationId: scope.organizationId },

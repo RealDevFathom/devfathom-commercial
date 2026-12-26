@@ -8,6 +8,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
   blockReasonFor,
+  byFefo,
   planAllocation,
   PharmacyInventoryError,
   type AllocationScope,
@@ -21,7 +22,14 @@ import { deliveryTotals } from './customer-delivery';
 import { refundPharmacyTenderRouted } from './refund-entry';
 import { requirePharmacyTodayOpenForTrading, saleTotalMinor } from './settlement';
 import { MAX_DELIVERY_DISTANCE_METERS } from './delivery-radius-profitability';
-import { addReservedSaleLine, changeSaleStatus, createSale, returnSaleLine } from './sales';
+import type { ControlledRestorationPin } from './controlled-restoration-authorization';
+import {
+  addReservedSaleLine,
+  changeSaleStatus,
+  createSale,
+  returnSaleLine,
+  prepareOrderReturn,
+} from './sales';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 import {
   DEVICE_QUOTA_HELD,
@@ -31,6 +39,11 @@ import {
   type SaleLineLevel,
 } from './stock-ledger';
 import { lockStockRowsFrom } from './stock-lock-order';
+import {
+  prepareShopDispensing,
+  recordShopDispensing,
+  type ShopDispenseInput,
+} from './store/acceptance/dispense';
 
 export type CustomerOrderFulfillment = 'COLLECT' | 'DELIVER';
 export type CustomerOrderStatus =
@@ -66,6 +79,10 @@ export class PharmacyCustomerOrderError extends Error {
       | 'RESERVATION_UNAVAILABLE'
       | 'INVALID_DELIVERY_DISTANCE'
       | 'REQUEST_KEY_CONFLICT'
+      | 'PRESCRIPTION_REQUIRED'
+      | 'PRESCRIPTION_REFUSED'
+      | 'CONTROLLED_DETAILS_REQUIRED'
+      | 'WITNESS_REQUIRED'
   ) {
     super(reason);
   }
@@ -99,6 +116,7 @@ type ReservationCandidate = {
   unitsPerPack: number;
   printedMrpMinor: number;
   sealedPacks: number;
+  looseUnits?: number;
 };
 
 const RELEASABLE_ORDER_STATUSES: CustomerOrderStatus[] = [
@@ -148,13 +166,13 @@ export async function activateBranchScope(
 export async function catalogStockSql(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  packLevelId?: string
+  packLevelId?: string | string[]
 ) {
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
   return Prisma.sql`
       SELECT batch."medicineId", lot."packLevelId", lot."id" AS "inventoryLotId",
              lot."unitsPerPack", lot."printedMrpMinor", batch."expiresAt", lot."receivedAt",
-             balance."sealedPacks",
+             balance."sealedPacks", balance."looseUnits",
              GREATEST(0, balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}
                - COALESCE((SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
                    WHERE claim."organizationId" = balance."organizationId"
@@ -176,7 +194,15 @@ export async function catalogStockSql(
       WHERE balance."organizationId" = ${scope.organizationId}
         AND balance."branchId" = ${scope.branchId}
         AND balance."disposition" = 'AVAILABLE'
-        ${packLevelId === undefined ? Prisma.empty : Prisma.sql`AND lot."packLevelId" = ${packLevelId}`}
+        ${
+          packLevelId === undefined
+            ? Prisma.empty
+            : typeof packLevelId === 'string'
+              ? Prisma.sql`AND lot."packLevelId" = ${packLevelId}`
+              : packLevelId.length
+                ? Prisma.sql`AND lot."packLevelId" IN (${Prisma.join(packLevelId)})`
+                : Prisma.sql`AND FALSE`
+        }
         AND lot."receivedAt" <= CURRENT_TIMESTAMP
         AND batch."state" = 'ACTIVE'
         -- DEV-853: an unrecorded expiry is never treated as expired.
@@ -263,7 +289,7 @@ async function readCandidateRows(
            batch."medicineId",
            batch."state"::text AS "batchState", balance."disposition"::text AS disposition,
            batch."expiresAt", lot."receivedAt", lot."packLevelId", lot."unitsPerPack", lot."printedMrpMinor",
-           balance."sealedPacks",
+           balance."sealedPacks", balance."looseUnits",
            (balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}
              - COALESCE((SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
                  WHERE claim."organizationId" = balance."organizationId"
@@ -298,6 +324,25 @@ function candidateSource(
       AND balance."branchId" = ${scope.branchId}
       AND batch."medicineId" IN (${Prisma.join(medicineIds)})
       AND lot."packLevelId" IN (${Prisma.join(packLevelIds)})`;
+}
+
+// A shop acceptance quotes again after taking every affected stock lock in one pass.
+export async function lockOrderStock(
+  db: ScopedDb,
+  scope: LedgerScope,
+  lines: readonly { medicineId: string; packLevelId: string }[]
+) {
+  if (!lines.length) throw new PharmacyCustomerOrderError('ITEM_NOT_ORDERABLE');
+  const medicines = lines.map((line) => line.medicineId);
+  const levels = lines.map((line) => line.packLevelId);
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`
+    SELECT batch.id AS "batchId", batch."medicineId", balance."branchId", balance."inventoryLotId",
+           balance."stockLocationId", balance."disposition"::text AS disposition
+    ${candidateSource(scope, medicines, levels)}`
+  );
 }
 
 export async function reservationCandidates(
@@ -359,6 +404,7 @@ export async function reservableOrderPacks(
 type OrderPackQuote = {
   firstLot: ReservationCandidate | undefined;
   frozenSizeOnly: boolean;
+  shopUnitPriceMinor?: number;
   counts: { units: number; packs: number };
 };
 
@@ -368,7 +414,8 @@ async function orderPackQuote(
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   packLevelId: string,
   candidates: readonly ReservationCandidate[],
-  levels?: readonly SaleLineLevel[]
+  levels?: readonly SaleLineLevel[],
+  shopPrice?: number | null
 ): Promise<OrderPackQuote> {
   const at = new Date();
   const firstLot = firstOrderableLot(candidates, packLevelId, { ...scope, at });
@@ -387,20 +434,38 @@ async function orderPackQuote(
     at,
     levels
   );
-  const units = sized.rows.reduce(
-    (total, row) =>
+  const frozenSizeOnly = sized.wholePacks.has(firstLot.inventoryLotId);
+  const shopUnitPriceMinor =
+    shopPrice === undefined
+      ? undefined
+      : frozenSizeOnly
+        ? firstLot.printedMrpMinor
+        : Math.min(shopPrice ?? firstLot.printedMrpMinor, firstLot.printedMrpMinor);
+  // An accepted basket must draw in the same FEFO order as planAllocation.
+  // A cheaper lot caps the quantity at this price. Never skip it to reach a
+  // later expensive lot or advertise packs that cannot be reserved together.
+  const rows = shopUnitPriceMinor === undefined ? sized.rows : [...sized.rows].sort(byFefo);
+  let units = 0;
+  for (const row of rows) {
+    if (
       blockReasonFor(row, {
         organizationId: scope.organizationId,
         branchId: scope.branchId,
         at,
-      }) === null
-        ? total + Number(row.availableUnits)
-        : total,
-    0
-  );
+      }) !== null
+    )
+      continue;
+    if (
+      shopUnitPriceMinor !== undefined &&
+      (row.unitsPerPack !== size || row.printedMrpMinor < shopUnitPriceMinor)
+    )
+      break;
+    units += Number(row.availableUnits);
+  }
   return {
     firstLot,
-    frozenSizeOnly: sized.wholePacks.has(firstLot.inventoryLotId),
+    frozenSizeOnly,
+    shopUnitPriceMinor,
     counts: { units, packs: Math.floor(units / size) },
   };
 }
@@ -421,10 +486,24 @@ export async function reservableOrderPacksBatch(
   return result;
 }
 
+// Existing holds (including desk orders) can consume sealed stock. Start with
+// the sealed count before subtracting holds, even if many units were broken loose.
+function shopSealedUnits(row: ReservationCandidate) {
+  return saleLineServableUnits('WHOLE_PACKS', {
+    ...row,
+    availableUnits: Number(row.availableUnits) - Number(row.looseUnits ?? 0),
+  });
+}
+
 export async function orderPackQuotesBatch(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  pairs: readonly { medicineId: string; packLevelId: string; wholePackOnly?: boolean }[]
+  pairs: readonly {
+    medicineId: string;
+    packLevelId: string;
+    wholePackOnly?: boolean;
+    sellingPriceMinor?: number | null;
+  }[]
 ): Promise<Map<string, OrderPackQuote>> {
   const result = new Map<string, OrderPackQuote>();
   if (!pairs.length) return result;
@@ -455,10 +534,13 @@ export async function orderPackQuotesBatch(
     const stock = pair.wholePackOnly
       ? candidates.map((row) => ({
           ...row,
-          availableUnits: saleLineServableUnits('WHOLE_PACKS', row),
+          availableUnits: shopSealedUnits(row),
         }))
       : candidates;
-    result.set(key, await orderPackQuote(db, scope, pair.packLevelId, stock, levels));
+    result.set(
+      key,
+      await orderPackQuote(db, scope, pair.packLevelId, stock, levels, pair.sellingPriceMinor)
+    );
   }
   return result;
 }
@@ -477,6 +559,8 @@ async function reserveOrderLine(
     saleUnit: 'PACK' | 'STRIP' | 'UNIT';
     canonicalUnitsPerSaleUnit: number;
     requiredUnits: number;
+    wholePackOnly?: boolean;
+    shopPrice?: boolean;
     quotedPack?: QuotedPack;
   }
 ) {
@@ -494,7 +578,10 @@ async function reserveOrderLine(
     },
     candidates.map((candidate) => ({
       ...candidate,
-      availableUnits: Number(candidate.availableUnits),
+      wholePackOnly: input.wholePackOnly,
+      availableUnits: input.wholePackOnly
+        ? shopSealedUnits(candidate)
+        : Number(candidate.availableUnits),
     })),
     at
   );
@@ -521,7 +608,9 @@ async function reserveOrderLine(
       if (
         !lot ||
         Number(lot.unitsPerPack) !== quotedPack.unitsPerPack ||
-        Number(lot.printedMrpMinor) !== quotedPack.unitPriceMinor
+        (input.shopPrice
+          ? Number(lot.printedMrpMinor) < quotedPack.unitPriceMinor
+          : Number(lot.printedMrpMinor) !== quotedPack.unitPriceMinor)
       ) {
         throw new PharmacyCustomerOrderError('QUOTE_QUANTITY_UNAVAILABLE');
       }
@@ -614,7 +703,10 @@ export async function placeCustomerOrder(
       quantity: number;
       quotedPack?: QuotedPack;
     }>;
-  }
+  },
+  // From decideShopRequest only, after locking and revalidating the persisted quote.
+  // Never read from the protected place procedure's input.
+  shop?: { requestId: string; lines: { packLevelId: string; prescriptionNeeded: boolean }[] }
 ) {
   await activateBranchScope(db, scope);
   const customer = await resolveCustomer(
@@ -711,9 +803,17 @@ export async function placeCustomerOrder(
         },
       },
     });
+    const approved = shop?.lines.find((line) => line.packLevelId === inputLine.packLevelId);
     if (
       !medicine ||
-      !isCustomerOrderableMedicine(medicine) ||
+      (shop
+        ? !input.staff ||
+          !approved ||
+          !quotedPack ||
+          !medicine.saleable ||
+          approved.prescriptionNeeded !==
+            (medicine.rx || medicine.restricted || medicine.controlled)
+        : !isCustomerOrderableMedicine(medicine)) ||
       medicine.presentations[0]?.packLevels.length !== 1
     ) {
       throw new PharmacyCustomerOrderError('ITEM_NOT_ORDERABLE');
@@ -731,6 +831,9 @@ export async function placeCustomerOrder(
       inputLine.medicineId,
       inputLine.packLevelId
     );
+    if (shop && medicine.wholePackOnly) {
+      for (const row of candidates) row.availableUnits = shopSealedUnits(row);
+    }
     const firstLot = firstOrderableLot(candidates, inputLine.packLevelId, {
       ...scope,
       at: new Date(),
@@ -749,10 +852,13 @@ export async function placeCustomerOrder(
       canonicalUnitsInPack: Number(firstLot.unitsPerPack),
       canonicalUnitsPerSaleUnit,
     });
+    const unitPriceMinor = shop && quotedPack ? quotedPack.unitPriceMinor : pricing.unitPriceMinor;
     if (
       quotedPack &&
       (quotedPack.unitsPerPack !== canonicalUnitsPerSaleUnit ||
-        quotedPack.unitPriceMinor !== pricing.unitPriceMinor)
+        (shop
+          ? unitPriceMinor > pricing.unitPriceMinor
+          : unitPriceMinor !== quotedPack.unitPriceMinor))
     ) {
       throw new PharmacyCustomerOrderError('QUOTE_CHANGED');
     }
@@ -764,8 +870,8 @@ export async function placeCustomerOrder(
         ...inputLine,
         canonicalUnitsPerSaleUnit,
         canonicalUnits: requiredUnits,
-        unitPriceMinor: pricing.unitPriceMinor,
-        lineTotalMinor: pricing.unitPriceMinor * inputLine.quantity,
+        unitPriceMinor,
+        lineTotalMinor: unitPriceMinor * inputLine.quantity,
       },
     });
     await reserveOrderLine(db, scope, {
@@ -777,10 +883,25 @@ export async function placeCustomerOrder(
       saleUnit: line.saleUnit,
       canonicalUnitsPerSaleUnit,
       requiredUnits,
+      wholePackOnly: shop && medicine.wholePackOnly,
+      shopPrice: Boolean(shop),
       quotedPack,
     });
   }
-  await appendOrderEvent(db, scope, order.id, 'PLACED', null, 'PROPOSED');
+  await appendOrderEvent(
+    db,
+    scope,
+    order.id,
+    'PLACED',
+    null,
+    'PROPOSED',
+    shop
+      ? {
+          shopRequestId: shop.requestId,
+          prescriptionReviewed: shop.lines.some((line) => line.prescriptionNeeded),
+        }
+      : undefined
+  );
   return readOrder(db, scope.organizationId, order.id);
 }
 
@@ -826,7 +947,13 @@ export async function listStaffCustomerOrders(
   await activateBranchScope(db, scope);
   return db.pharmacyCustomerOrder.findMany({
     where: { organizationId: scope.organizationId, branchId: scope.branchId },
-    include: { ...orderInclude, counterSale: { select: { status: true } } },
+    include: {
+      ...orderInclude,
+      counterSale: {
+        select: { status: true, lines: { select: { medicine: { select: { controlled: true } } } } },
+      },
+      shopOrder: { select: { id: true, prescriptionNeeded: true } },
+    },
     orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
   });
 }
@@ -939,7 +1066,17 @@ const STAFF_TRANSITIONS = {
 
 // Runs inside the caller's transaction, after locking the order. Revalidate the
 // held lots themselves: selecting a fresh FEFO plan could silently swap stock.
-async function revalidateOrderReservations(db: ScopedDb, scope: LedgerScope, orderId: string) {
+async function revalidateOrderReservations(
+  db: ScopedDb,
+  scope: LedgerScope,
+  orderId: string,
+  shop?: {
+    status: string;
+    prescriptionNeeded: boolean;
+    decidedByUserId: string | null;
+    prescriptionFileRef: string | null;
+  } | null
+) {
   const lines = await db.pharmacyCustomerOrderLine.findMany({
     where: { organizationId: scope.organizationId, branchId: scope.branchId, orderId },
     select: { id: true, canonicalUnits: true },
@@ -979,7 +1116,9 @@ async function revalidateOrderReservations(db: ScopedDb, scope: LedgerScope, ord
            balance."disposition"::text AS disposition, batch."state"::text AS "batchState",
            batch."expiresAt", lot."receivedAt",
            medicine.saleable, medicine.otc, medicine.rx, medicine.restricted, medicine.controlled,
-           (balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`} - COALESCE((
+           (balance."onHandUnits"
+             - ${shop ? Prisma.sql`CASE WHEN medicine."wholePackOnly" THEN balance."looseUnits" ELSE 0 END` : Prisma.sql`0`}
+             - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`} - COALESCE((
              SELECT SUM(other."reservedUnits") FROM "pharmacy_restock_reservations" other
              WHERE other."organizationId" = balance."organizationId"
                AND other."branchId" = balance."branchId"
@@ -1022,7 +1161,13 @@ async function revalidateOrderReservations(db: ScopedDb, scope: LedgerScope, ord
   const coverage = new Map<string, number>();
   for (const reservation of reservations) {
     if (
-      !isCustomerOrderableMedicine(reservation) ||
+      (shop
+        ? shop.status !== 'ACCEPTED' ||
+          !shop.decidedByUserId ||
+          !reservation.saleable ||
+          ((reservation.rx || reservation.restricted || reservation.controlled) &&
+            (!shop.prescriptionNeeded || !shop.prescriptionFileRef))
+        : !isCustomerOrderableMedicine(reservation)) ||
       blockReasonFor(reservation, { ...scope, at }) ||
       !Number.isSafeInteger(reservation.reservedUnits) ||
       reservation.reservedUnits <= 0 ||
@@ -1106,7 +1251,11 @@ export async function eligibleOrderRunners(
   return result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-type UncollectedBillInput = { deviceId?: string; verifiedLotIds?: string[] };
+type UncollectedBillInput = {
+  deviceId?: string;
+  verifiedLotIds?: string[];
+  controlledWitness?: ControlledRestorationPin;
+};
 
 /** The linked bill owns the units after checkout. Serialize with other bill and tender writes. */
 async function closeUncollectedBill(
@@ -1124,7 +1273,15 @@ async function closeUncollectedBill(
     where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
       tenders: { include: { refunds: true } },
-      lines: { include: { allocations: true, returnLines: true, unidentifiedReturnHolds: true } },
+      customerOrder: { select: { shopOrder: { select: { id: true } } } },
+      lines: {
+        include: {
+          allocations: true,
+          returnLines: true,
+          unidentifiedReturnHolds: true,
+          medicine: { select: { controlled: true } },
+        },
+      },
     },
   });
   if (sale.status === 'VOID') return;
@@ -1161,6 +1318,11 @@ async function closeUncollectedBill(
   if (sale.status === 'COMPLETED') {
     // Settled lines must pass the counter's physical identification and safe-restock checks.
     const verified = new Set(input.verifiedLotIds);
+    const controlled = sale.lines.some((line) => line.medicine?.controlled);
+    const restore =
+      controlled || sale.customerOrder?.shopOrder
+        ? await prepareOrderReturn(db, scope, controlled, input.controlledWitness)
+        : (item: Parameters<typeof returnSaleLine>[2]) => returnSaleLine(db, scope, item);
     for (const line of sale.lines) {
       if (line.unidentifiedReturnHolds.length)
         throw new PharmacyCustomerOrderError('COLLECTION_LOTS_REQUIRED');
@@ -1178,7 +1340,7 @@ async function closeUncollectedBill(
       for (const [lotId, canonicalUnits] of lots) {
         if (!canonicalUnits) continue;
         if (!verified.has(lotId)) throw new PharmacyCustomerOrderError('COLLECTION_LOTS_REQUIRED');
-        await returnSaleLine(db, scope, {
+        await restore({
           saleLineId: line.id,
           lotId,
           canonicalUnits,
@@ -1217,7 +1379,15 @@ async function closeUncollectedBill(
     }
   }
   if (sale.status !== 'COMPLETED')
-    await changeSaleStatus(db, scope, sale.id, 'void', { kind: 'UNCOLLECTED_ORDER' }, reason);
+    await changeSaleStatus(
+      db,
+      scope,
+      sale.id,
+      'void',
+      { kind: 'UNCOLLECTED_ORDER' },
+      reason,
+      ...(input.controlledWitness ? ([input.controlledWitness] as const) : [])
+    );
 }
 
 export async function transitionCustomerOrder(
@@ -1229,11 +1399,13 @@ export async function transitionCustomerOrder(
     reason?: string;
     deviceId?: string;
     verifiedLotIds?: string[];
+    controlledWitness?: ControlledRestorationPin;
     runnerUserId?: string;
     /** DEV-63: route distance for a dispatch, kept for radius profitability. */
     deliveryDistanceMeters?: number;
   },
-  authorizeRefund?: () => Promise<void>
+  authorizeRefund?: () => Promise<void>,
+  shopDispense?: ShopDispenseInput
 ) {
   await activateBranchScope(db, scope);
   await db.$queryRaw(
@@ -1241,6 +1413,16 @@ export async function transitionCustomerOrder(
   );
   const order = await db.pharmacyCustomerOrder.findFirst({
     where: { id: input.orderId, organizationId: scope.organizationId, branchId: scope.branchId },
+    include: {
+      shopOrder: {
+        select: {
+          status: true,
+          prescriptionNeeded: true,
+          decidedByUserId: true,
+          prescriptionFileRef: true,
+        },
+      },
+    },
   });
   if (!order) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
   if (input.action === 'notCollected') {
@@ -1334,7 +1516,11 @@ export async function transitionCustomerOrder(
     if (order.reservationExpiresAt.getTime() <= Date.now()) {
       throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
     }
-    await revalidateOrderReservations(db, scope, order.id);
+    // A shop rider receives only stock already dispensed through Counter. A failed
+    // authorization, register entry or reservation check rolls back dispatch too.
+    if (input.action === 'dispatch' && order.shopOrder)
+      await startCustomerOrderCheckout(db, scope, order.id, shopDispense, true);
+    else await revalidateOrderReservations(db, scope, order.id, order.shopOrder);
     if (order.reservationExpiresAt.getTime() <= Date.now()) {
       throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
     }
@@ -1356,7 +1542,9 @@ export async function transitionCustomerOrder(
 export async function startCustomerOrderCheckout(
   db: ScopedDb,
   scope: LedgerScope,
-  orderId: string
+  orderId: string,
+  shopDispense?: ShopDispenseInput,
+  dispatching = false
 ) {
   await activateBranchScope(db, scope);
   await db.$queryRaw(
@@ -1365,12 +1553,24 @@ export async function startCustomerOrderCheckout(
   const order = await db.pharmacyCustomerOrder.findFirst({
     where: { id: orderId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
-      lines: { orderBy: { createdAt: 'asc' } },
+      lines: {
+        orderBy: { createdAt: 'asc' },
+        include: {
+          medicine: {
+            select: { controlled: true, rx: true, restricted: true, manufacturer: true },
+          },
+        },
+      },
+      shopOrder: true,
       deliveryEvidence: { select: { action: true } },
     },
   });
   if (!order) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
-  if (!['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY'].includes(order.status)) {
+  if (
+    dispatching
+      ? !order.shopOrder || order.status !== 'PACKING' || order.fulfillment !== 'DELIVER'
+      : !['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY'].includes(order.status)
+  ) {
     throw new PharmacyCustomerOrderError('INVALID_STATE');
   }
   if (
@@ -1383,7 +1583,32 @@ export async function startCustomerOrderCheckout(
   // DEV-631: no counter bill is opened, and no hold is released into one, while today's
   // business day is closed for trading. Takes the day lock before any stock lock.
   await requirePharmacyTodayOpenForTrading(db, scope);
-  const reservations = await revalidateOrderReservations(db, scope, order.id);
+  const shop = order.shopOrder;
+  // Open the private shop bill first to lock the bill, prescriptions and register before stock.
+  const shopSale = shop ? await createSale(db, scope) : null;
+  if (shopSale)
+    await db.pharmacySale.update({
+      where: { organizationId_id: { organizationId: scope.organizationId, id: shopSale.id } },
+      data: { customerId: order.customerId },
+    });
+  const dispensing =
+    shop && shopSale
+      ? await prepareShopDispensing(db, scope, shopSale.id, shop, order, shopDispense)
+      : undefined;
+  const reservations = await revalidateOrderReservations(db, scope, order.id, shop);
+  if (
+    shop &&
+    reservations.some((row) => {
+      const medicine = order.lines.find((line) => line.id === row.orderLineId)?.medicine;
+      return (
+        !medicine ||
+        row.rx !== medicine.rx ||
+        row.restricted !== medicine.restricted ||
+        row.controlled !== medicine.controlled
+      );
+    })
+  )
+    throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
   if (
     isCustomerOrderReservationDeadlineEnforced(order.status as CustomerOrderStatus) &&
     order.reservationExpiresAt.getTime() <= Date.now()
@@ -1391,13 +1616,14 @@ export async function startCustomerOrderCheckout(
     throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
   }
   await releaseOrderReservations(db, scope, order.id);
-  const sale = await createSale(db, scope);
-  await db.pharmacySale.update({
-    where: { organizationId_id: { organizationId: scope.organizationId, id: sale.id } },
-    data: { customerId: order.customerId },
-  });
+  const sale = shopSale ?? (await createSale(db, scope));
+  if (!shopSale)
+    await db.pharmacySale.update({
+      where: { organizationId_id: { organizationId: scope.organizationId, id: sale.id } },
+      data: { customerId: order.customerId },
+    });
   for (const line of order.lines) {
-    await addReservedSaleLine(
+    const added = await addReservedSaleLine(
       db,
       scope,
       {
@@ -1414,6 +1640,7 @@ export async function startCustomerOrderCheckout(
         // Handoff keeps this stock committed to the order, so the original deadline
         // no longer applies to the counter sale.
         expiresAt: null,
+        ...(shop ? { shop: { orderLineId: line.id, unitPriceMinor: line.unitPriceMinor } } : {}),
         allocations: reservations
           .filter((row) => row.orderLineId === line.id)
           .map((row) => ({
@@ -1423,6 +1650,7 @@ export async function startCustomerOrderCheckout(
           })),
       }
     );
+    if (dispensing) await recordShopDispensing(db, scope, dispensing, line, added);
   }
   await db.pharmacyCustomerOrder.update({
     where: { organizationId_id: { organizationId: scope.organizationId, id: order.id } },

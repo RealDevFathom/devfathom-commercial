@@ -50,6 +50,7 @@ export class PharmacyLoyaltyError extends Error {
       | 'PRESCRIPTION_PATIENT_MISMATCH'
       | 'SALE_ALREADY_LINKED'
       | 'SALE_NOT_OPEN'
+      | 'SHOP_CASH_REQUIRED'
       | 'SALE_NOT_LINKED'
       | 'INSUFFICIENT_POINTS'
       | 'INVALID_REDEMPTION'
@@ -110,11 +111,14 @@ export async function linkCustomerToSale(
       branchId: scope.branchId,
       status: 'OPEN',
     },
-    include: { tenders: { select: { id: true } } },
+    include: {
+      customerOrder: { select: { shopOrder: { select: { id: true } } } },
+      tenders: { select: { id: true } },
+    },
   });
   if (!sale || sale.tenders?.length) throw new PharmacyLoyaltyError('SALE_NOT_OPEN');
   // Another till may have linked the bill since the cashier searched for a Khata payer.
-  if (input.onlyIfUnlinked && sale.customerId)
+  if (sale.customerOrder?.shopOrder || (input.onlyIfUnlinked && sale.customerId))
     throw new PharmacyLoyaltyError('SALE_ALREADY_LINKED');
   const referencedLine = await db.pharmacySaleLine.findFirst({
     where: {
@@ -240,9 +244,13 @@ export async function redeemSalePoints(
       branchId: scope.branchId,
       status: 'OPEN',
     },
-    include: completionSaleInclude,
+    include: {
+      ...completionSaleInclude,
+      customerOrder: { select: { shopOrder: { select: { id: true } } } },
+    },
   });
   if (!sale) throw new PharmacyLoyaltyError('SALE_NOT_OPEN');
+  if (sale.customerOrder?.shopOrder) throw new PharmacyLoyaltyError('SHOP_CASH_REQUIRED');
   if (!sale.customerId) throw new PharmacyLoyaltyError('SALE_NOT_LINKED');
   // DEV-86: a regulated line added inside pharmacist-presence hours cannot be paid for,
   // and the sale completed, after those hours close.

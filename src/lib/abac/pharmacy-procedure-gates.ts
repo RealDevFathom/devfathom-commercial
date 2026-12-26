@@ -1398,6 +1398,41 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: "capabilityProcedure('pharmacy:orders') + branch assignment (pause/resume/cancel)",
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
+  'pharmacyOrdering.shopDecide': {
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, pharmacy:dispense for prescription review and dispensing",
+    lines: [
+      'customer-orders/work-customer-order-queue',
+      'dispense-prescriptions/handle-customer-orders-see',
+    ],
+  },
+  'pharmacyOrdering.shopDispense': {
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, pharmacy:dispense for prescription review and dispensing",
+    lines: [
+      'customer-orders/work-customer-order-queue',
+      'dispense-prescriptions/handle-customer-orders-see',
+    ],
+  },
+  'pharmacyOrdering.shopDispenseOptions': {
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, pharmacy:dispense for prescription review and dispensing",
+    lines: [
+      'customer-orders/work-customer-order-queue',
+      'dispense-prescriptions/handle-customer-orders-see',
+    ],
+  },
+  'pharmacyOrdering.shopPrescription': {
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, pharmacy:dispense for prescription review and dispensing",
+    lines: [
+      'customer-orders/work-customer-order-queue',
+      'dispense-prescriptions/handle-customer-orders-see',
+    ],
+  },
+  'pharmacyOrdering.shopQueue': {
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, pharmacy:dispense for prescription review and dispensing",
+    lines: [
+      'customer-orders/work-customer-order-queue',
+      'dispense-prescriptions/handle-customer-orders-see',
+    ],
+  },
   'pharmacyOrdering.staffQueue': {
     gate: "capabilityProcedure('pharmacy:orders') + branch assignment",
     lines: ['customer-orders/work-customer-order-queue'],

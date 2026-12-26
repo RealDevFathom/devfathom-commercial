@@ -16,6 +16,7 @@ import { formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
 import type { ShopPack } from '@/lib/pharmacy/store/catalog/listings';
 import { cn } from '@/lib/utils';
 
+import { MyOrders } from './shop-account';
 import { PackFacts } from './pack-facts';
 import { PackQuantity, PrescriptionNotice, ShopBasket, useShopBasket } from './shop-basket';
 
@@ -33,6 +34,7 @@ export type ShopCatalogueProps = {
   items: ShopPack[];
   hasMore: boolean;
   preview: boolean;
+  revision: number;
 };
 
 const navigation = buttonVariants({ size: 'touch', variant: 'outline' });
@@ -144,7 +146,10 @@ export function ShopCatalogue(props: ShopCatalogueProps) {
     return `${basePath}?${params}`;
   }
 
-  const { lines, changeQuantity } = useShopBasket(items);
+  const { lines, changeQuantity, clearBasket } = useShopBasket(items);
+  const scope = preview
+    ? null
+    : { shopKey: basePath.slice('/shop/'.length), branchId, revision: props.revision };
 
   return (
     <div
@@ -157,7 +162,11 @@ export function ShopCatalogue(props: ShopCatalogueProps) {
         variant="compact"
         eyebrow={preview ? 'Owner preview' : 'Online pharmacy'}
         heading={name}
-        description="Explore pack sizes, estimated prices and availability."
+        description={
+          preview
+            ? 'Explore pack sizes, estimated prices and availability.'
+            : 'Order for pickup or delivery. Pay in cash when you receive your order.'
+        }
         actions={
           <>
             {preview && (
@@ -166,7 +175,11 @@ export function ShopCatalogue(props: ShopCatalogueProps) {
                 Back to settings
               </Link>
             )}
-            <StatusPill status="Checkout closed" />
+            {scope ? (
+              <MyOrders scope={scope} branch={branch} currency={currency} />
+            ) : (
+              <StatusPill status="Checkout closed" />
+            )}
           </>
         }
       />
@@ -199,7 +212,14 @@ export function ShopCatalogue(props: ShopCatalogueProps) {
               <X aria-hidden /> Clear
             </Link>
           )}
-          <ShopBasket lines={lines} branch={branch} currency={currency} onChange={changeQuantity} />
+          <ShopBasket
+            scope={scope}
+            onPlaced={clearBasket}
+            lines={lines}
+            branch={branch}
+            currency={currency}
+            onChange={changeQuantity}
+          />
         </div>
       </div>
 

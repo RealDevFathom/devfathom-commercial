@@ -339,6 +339,7 @@ it('streams exact tRPC and portal upload routes without exempting their siblings
     '/api/trpc/passwordReset.request',
     '/api/trpc/trelloImport.importBoard,write?batch=1',
     '/api/pharmacy/portal/prescription-upload',
+    '/api/pharmacy/shop/checkout',
   ]) {
     expect(matches(route), route).toBe(false);
   }
@@ -347,6 +348,8 @@ it('streams exact tRPC and portal upload routes without exempting their siblings
     '/api/trpc/passwordReset.request/nested',
     '/api/pharmacy/portal/request',
     '/api/pharmacy/portal/prescription-upload-other',
+    '/api/pharmacy/shop/checkout-other',
+    '/api/pharmacy/shop/session',
   ]) {
     expect(matches(route), route).toBe(true);
   }

@@ -61,6 +61,27 @@ const customerLock = () => ({
 });
 
 describe('CRM-L01 pharmacy loyalty', () => {
+  it('refuses to reassign a shop sale even when the cashier normally may link a customer', async () => {
+    const db = {
+      ...earningFixture(),
+      pharmacySale: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'sale-a',
+          customerId: 'buyer',
+          customerOrder: { shopOrder: { id: 'request' } },
+          tenders: [],
+        }),
+      },
+    };
+    await expect(
+      linkCustomerToSale(db as never, scope, {
+        saleId: 'sale-a',
+        patientId: 'patient-a',
+        displayName: 'Ayesha',
+      })
+    ).rejects.toEqual(new PharmacyLoyaltyError('SALE_ALREADY_LINKED'));
+  });
+
   it('#2397 refuses a stale Khata link under the bill lock without replacing the customer', async () => {
     const db = {
       ...earningFixture(),

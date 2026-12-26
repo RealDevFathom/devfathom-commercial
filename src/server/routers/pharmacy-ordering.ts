@@ -16,6 +16,7 @@ import {
 } from '@/lib/pharmacy/customer-ordering';
 import {
   deliveryCommandInput,
+  orderWitnessInput,
   recordDeliveryCommand,
   PharmacyDeliveryError,
 } from '@/lib/pharmacy/customer-delivery';
@@ -35,6 +36,15 @@ import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
 import { MAX_DELIVERY_DISTANCE_METERS } from '@/lib/pharmacy/delivery-radius-profitability';
+import {
+  decideShopRequest,
+  listShopRequests,
+  mayReviewShopPrescription,
+  readShopPrescription,
+} from '@/lib/pharmacy/store/acceptance/requests';
+import { shopDispenseOptions, shopDispenseSchema } from '@/lib/pharmacy/store/acceptance/dispense';
+import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restoration-authorization';
+import { PharmacyRxReferenceError } from '@/lib/pharmacy/rx-prescription-reference';
 import { PharmacyRxSaleDenied } from '@/lib/pharmacy/rx-sale-gate';
 import {
   approveRefillCycle,
@@ -214,6 +224,10 @@ function fail(error: unknown): never {
     throw new TRPCError({ code: 'FORBIDDEN', message: error.reason });
   if (error instanceof PharmacyDeliveryError)
     throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+  if (error instanceof PharmacyRxReferenceError)
+    throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+  if (error instanceof ControlledRestorationDenied)
+    throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   if (error instanceof PharmacyRxSaleDenied)
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   if (error instanceof RefillCycleApprovalDenied)
@@ -300,6 +314,14 @@ const orderLine = z
 
 export const pharmacyOrderingRouter = router({
   deliveryCommand: staffProcedure.input(deliveryCommandInput).mutation(async ({ ctx, input }) => {
+    if (input.controlledWitness || input.managerPin)
+      annotateAudit(ctx, {
+        skipInput: true,
+        targetType: 'PharmacyCustomerOrder',
+        targetId: input.orderId,
+      });
+    if (input.controlledWitness && isSupportSessionActor(ctx))
+      throw new TRPCError({ code: 'FORBIDDEN' });
     try {
       return await ctx.db.$transaction(async (tx) => {
         const scope = await staffScopeFor(ctx, input.branchId);
@@ -418,6 +440,152 @@ export const pharmacyOrderingRouter = router({
       }
     }),
 
+  shopQueue: staffProcedure
+    .meta(refuseSupportSession)
+    .input(z.object({ branchId }).strict())
+    .query(async ({ ctx, input }) => {
+      const scope = await staffScopeFor(ctx, input.branchId);
+      return ctx.db.$transaction((tx) => listShopRequests(txDb(tx), scope));
+    }),
+
+  shopPrescription: staffProcedure
+    .meta(refuseSupportSession)
+    .input(z.object({ branchId, requestId: z.string().trim().min(1).max(128) }).strict())
+    .query(async ({ ctx, input }) => {
+      const scope = await staffScopeFor(ctx, input.branchId);
+      annotateAudit(ctx, {
+        targetType: 'PharmacyShopOrder',
+        targetId: input.requestId,
+        skipInput: true,
+        metadata: { branchId: input.branchId },
+      });
+      try {
+        return await ctx.db.$transaction((tx) =>
+          readShopPrescription(txDb(tx), scope, input.requestId)
+        );
+      } catch (error) {
+        fail(error);
+      }
+    }),
+
+  shopDecide: staffProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z
+        .object({
+          branchId,
+          requestId: z.string().trim().min(1).max(128),
+          decision: z.enum(['ACCEPT', 'REJECT']),
+          reviewedImage: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/)
+            .optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ ctx, input }) => {
+      annotateAudit(ctx, {
+        targetType: 'PharmacyShopOrder',
+        targetId: input.requestId,
+        skipInput: true,
+        metadata: { branchId: input.branchId, decision: input.decision },
+      });
+      const scope = await staffScopeFor(ctx, input.branchId);
+      try {
+        return await ctx.db.$transaction((tx) => decideShopRequest(txDb(tx), scope, input));
+      } catch (error) {
+        fail(error);
+      }
+    }),
+
+  shopDispenseOptions: staffProcedure
+    .meta(refuseSupportSession)
+    .input(z.object({ branchId, orderId: z.string().trim().min(1).max(128) }).strict())
+    .query(async ({ ctx, input }) => {
+      const scope = await staffScopeFor(ctx, input.branchId);
+      try {
+        return await ctx.db.$transaction(async (tx) => {
+          const db = txDb(tx);
+          const lines = await shopDispenseOptions(db, scope, input.orderId);
+          const witnesses = (await listRefillCyclePharmacists(db, scope)).filter(
+            (row) => !row.self
+          );
+          return { lines, witnesses };
+        });
+      } catch (error) {
+        fail(error);
+      }
+    }),
+
+  shopDispense: staffProcedure
+    .meta(refuseSupportSession)
+    .input(
+      shopDispenseSchema.extend({
+        branchId,
+        orderId: z.string().trim().min(1).max(128),
+        runnerUserId: z.string().trim().min(1).max(128).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      annotateAudit(ctx, {
+        targetType: 'PharmacyCustomerOrder',
+        targetId: input.orderId,
+        skipInput: true,
+        metadata: { branchId: input.branchId },
+      });
+      const scope = await staffScopeFor(ctx, input.branchId);
+      if (!(await mayReviewShopPrescription(ctx.db, scope)))
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      const { witness, orderId, runnerUserId, references, patientAddress, rxSerialWritten } = input;
+      // Keep failed PIN strikes even when the dispensing transaction rolls back.
+      const approval = witness
+        ? await withTenantDb(
+            scope.organizationId,
+            (db) =>
+              verifyRefillCyclePharmacistPin(db, scope, witness, 'pharmacyOrdering.shopDispense'),
+            { userId: scope.actorId, skipDrain: true }
+          )
+        : undefined;
+      if (witness && (!approval || approval.approvedByUserId === scope.actorId))
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'WITNESS_REQUIRED' });
+      const evidence = {
+        references,
+        patientAddress,
+        rxSerialWritten,
+        approval: approval ?? undefined,
+      };
+      try {
+        return await ctx.db.$transaction(async (tx) => {
+          const db = txDb(tx);
+          await bindBranch(db, scope.branchId);
+          const linked = await db.pharmacyShopOrder.findFirst({
+            where: {
+              organizationId: scope.organizationId,
+              branchId: scope.branchId,
+              orderId,
+              status: 'ACCEPTED',
+              prescriptionNeeded: true,
+            },
+            select: { fulfillment: true },
+          });
+          if (!linked) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
+          if (linked.fulfillment === 'DELIVER') {
+            const order = await transitionCustomerOrder(
+              db,
+              scope,
+              { orderId, action: 'dispatch', runnerUserId },
+              undefined,
+              evidence
+            );
+            return { saleId: order?.counterSaleId };
+          }
+          return startCustomerOrderCheckout(db, scope, orderId, evidence);
+        });
+      } catch (error) {
+        fail(error);
+      }
+    }),
+
   staffQueue: staffProcedure
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) =>
@@ -492,6 +660,7 @@ export const pharmacyOrderingRouter = router({
             'notCollected',
           ]),
           reason: z.string().trim().min(1).max(160).optional(),
+          controlledWitness: orderWitnessInput.optional(),
           verifiedLotIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
           deviceId: z.string().trim().min(1).max(128).optional(),
           managerPin: z.string().trim().min(1).max(128).optional(),
@@ -506,6 +675,12 @@ export const pharmacyOrderingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.controlledWitness || input.managerPin)
+        annotateAudit(ctx, {
+          skipInput: true,
+          targetType: 'PharmacyCustomerOrder',
+          targetId: input.orderId,
+        });
       if (input.action === 'notCollected' && isSupportSessionActor(ctx)) {
         annotateAudit(ctx, { skipInput: true, metadata: { supportSessionRefused: true } });
         throw new TRPCError({

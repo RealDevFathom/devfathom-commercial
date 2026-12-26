@@ -1307,3 +1307,535 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
     expect(await due('2026-03-08T05:00:00.000Z')).toEqual([subscription.id]);
   });
 });
+
+// The same protected branch, drawer, pharmacist and order fixtures as the legacy desk above.
+describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
+  const scope = scopeOf(STAFF);
+  const branchId = BRANCH;
+  const hash = 'a'.repeat(64);
+  const file = '/api/pharmacy/prescription-files?id=12345678-1234-4123-a123-123456789012';
+  const deviceId = 'shop-' + DEVICE;
+  beforeAll(async () => {
+    await inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+      await deps.settlement.openPharmacyDrawer(db, scope, {
+        businessDate,
+        deviceId,
+        openingFloatMinor: 0,
+      });
+    });
+  });
+  const setup = async (
+    options: {
+      regulated?: boolean;
+      delivery?: boolean;
+      last?: boolean;
+      override?: boolean;
+      nonControlled?: boolean;
+      oneSealed?: boolean;
+    } = {}
+  ) =>
+    inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      const { quoteShopOrder } = await import('./store/checkout/quote');
+      const { receiveLot, breakPack } = await import('./stock-ledger');
+      const key = randomBytes(8).toString('hex');
+      const shop = await db.pharmacyShop.upsert({
+        where: { organizationId: ORG },
+        create: { organizationId: ORG, branchIds: [BRANCH], enabled: true },
+        update: { branchIds: [BRANCH], enabled: true },
+      });
+      const medicine = await db.medicine.create({
+        data: {
+          organizationId: ORG,
+          productName: key,
+          saleable: true,
+          otc: !options.regulated,
+          controlled: !!options.regulated && !options.nonControlled,
+          rx: !!options.regulated,
+          productFamily: 'PHARMACEUTICAL',
+          presentations: { create: { organizationId: ORG, presentation: 'Tablet' } },
+        },
+        include: { presentations: true },
+      });
+      const presentationId = medicine.presentations[0]!.id;
+      const level = {
+        organizationId: ORG,
+        presentationId,
+        version: 1,
+        effectiveFrom: new Date('2020-01-01'),
+      };
+      const pack = await db.packLevel.create({
+        data: { ...level, versionGroupId: key, level: 'STRIP', unitsPerParent: 1 },
+      });
+      await db.packLevel.create({
+        data: {
+          ...level,
+          versionGroupId: key + 'unit',
+          level: 'UNIT',
+          unitsPerParent: 10,
+          parentPackLevelId: pack.id,
+        },
+      });
+      const expiresAt = new Date('2099-01-01');
+      const batch = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: ORG,
+          medicineId: medicine.id,
+          batchNumber: key,
+          expiresAt,
+          expiryPrecision: 'DAY',
+        },
+      });
+      const location = await db.pharmacyStockLocation.findFirstOrThrow({ where: { branchId } });
+      const { lot } = await receiveLot(db, scope, {
+        manufacturingBatchId: batch.id,
+        packLevelId: pack.id,
+        stockLocationId: location.id,
+        unitsPerPack: 10,
+        supplierName: 'Synthetic',
+        supplierInvoiceRef: key,
+        unitCostMinor: 1,
+        printedMrpMinor: 500,
+        receivedExpiresAt: expiresAt,
+        receivedExpiryPrecision: 'DAY',
+        quantityUnits: options.last ? 10 : 40,
+        idempotencyKey: key,
+        receivedAt: new Date('2020-01-01'),
+      });
+      if (options.oneSealed) {
+        await breakPack(db, scope, {
+          inventoryLotId: lot.id,
+          stockLocationId: location.id,
+          requiredLooseUnits: 30,
+          idempotencyKey: key + '-break',
+          at: new Date(),
+        });
+        await db.medicine.update({ where: { id: medicine.id }, data: { wholePackOnly: true } });
+      }
+      if (options.override)
+        await db.pharmacyPackPrice.create({
+          data: {
+            organizationId: ORG,
+            branchId,
+            presentationId,
+            packLevelId: pack.id,
+            source: 'manual',
+            createdById: STAFF,
+            mrpMinor: 500,
+            sellingPriceMinor: 350,
+            isOverride: true,
+            effectiveFrom: new Date('2020-01-01'),
+          },
+        });
+      const request = await quoteShopOrder(db, scope, {
+        revision: shop.revision,
+        lines: [
+          {
+            packLevelId: pack.id,
+            quantity: 1,
+            unitPriceMinor: options.override ? 350 : 500,
+            unitsPerPack: 10,
+          },
+        ],
+      });
+      return db.pharmacyShopOrder.create({
+        data: {
+          organizationId: ORG,
+          branchId,
+          revision: shop.revision,
+          customerId,
+          clientRequestKey: key,
+          requestFingerprint: hash,
+          ...request,
+          prescriptionFileRef: options.regulated ? file : null,
+          ...(options.delivery
+            ? { fulfillment: 'DELIVER', addressLine: 'Synthetic street', city: 'Lahore' }
+            : { fulfillment: 'COLLECT' }),
+        },
+      });
+    });
+
+  const decide = (requestId: string, reviewedImage?: string) =>
+    inOrg(STAFF, (db) =>
+      caller(db, STAFF).shopDecide({ branchId, requestId, decision: 'ACCEPT', reviewedImage })
+    );
+  const holds = (orderId: string) =>
+    inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      return db.pharmacyRestockReservation.count({
+        where: { status: 'RESERVED', interest: { orderLine: { orderId } } },
+      });
+    });
+
+  it('shows the shopper the pickup status without exposing the staff order', async () => {
+    const { recentOrders } = await import('./store/checkout/orders');
+    const request = await setup();
+    const orderId = (await decide(request.id)).orderId!;
+    const track = () =>
+      deps.scoped.withTenantDb(ORG, async (db) => {
+        await bindBranch(db);
+        expect(await db.pharmacyCustomerOrder.findFirst({ where: { id: orderId } })).toBeNull();
+        const rows = await recentOrders(db, { organizationId: ORG, branchId }, request.customerId);
+        return rows.find((row) => row.id === request.id);
+      });
+    expect(await track()).toMatchObject({ status: 'ACCEPTED' });
+    await transition(orderId, 'pack');
+    expect(await track()).toMatchObject({ status: 'PACKING' });
+    await transition(orderId, 'ready');
+    const ready = await track();
+    expect(ready).toMatchObject({ status: 'READY_FOR_COLLECTION' });
+    expect(Object.keys(ready!).sort()).toEqual([
+      'createdAt',
+      'fulfillment',
+      'id',
+      'prescriptionNeeded',
+      'status',
+      'totalMinor',
+    ]);
+  });
+
+  it('reserves once on acceptance, honors the branch price at Counter and refuses other tenders', async () => {
+    const request = await setup({ override: true });
+    expect(request.orderId).toBeNull();
+    const results = await Promise.all([decide(request.id), decide(request.id)]);
+    const orderId = results[0]!.orderId!;
+    expect(results[1]!.orderId).toBe(orderId);
+    expect(results.map((r) => r.replayed).sort()).toEqual([false, true]);
+    expect(await holds(orderId)).toBe(1);
+    await transition(orderId, 'pack');
+    await transition(orderId, 'ready');
+    const { saleId } = await inOrg(STAFF, (db) =>
+      deps.ordering.startCustomerOrderCheckout(db, scope, orderId)
+    );
+    expect(await holds(orderId)).toBe(0);
+    await expect(
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        expect(await db.pharmacySaleLine.findMany({ where: { saleId } })).toMatchObject([
+          { grossMinor: 350 },
+        ]);
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+        return deps.settlement.applyPharmacyTender(db, scope, {
+          saleId,
+          businessDate,
+          deviceId: DEVICE,
+          type: 'CARD',
+          amountMinor: 350,
+          idempotencyKey: request.id,
+        });
+      })
+    ).rejects.toThrow('SHOP_CASH_REQUIRED');
+    await expect(
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        const { redeemSalePoints } = await import('./customer-loyalty');
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+        return redeemSalePoints(db, scope, {
+          saleId,
+          businessDate,
+          deviceId,
+          points: 1,
+          idempotencyKey: request.id,
+        });
+      })
+    ).rejects.toThrow('SHOP_CASH_REQUIRED');
+    const cash = (amountMinor: number) =>
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+        return deps.settlement.applyPharmacyTender(db, scope, {
+          saleId,
+          deviceId,
+          businessDate,
+          type: 'CASH',
+          amountMinor,
+          cashReceivedMinor: amountMinor,
+          idempotencyKey: request.id,
+        });
+      });
+    await expect(cash(349)).rejects.toThrow('SHOP_CASH_REQUIRED');
+    await expect(cash(350)).resolves.toMatchObject({ settled: true });
+    await expect(
+      inOrg(STAFF, (db) => deps.ordering.completeCustomerOrder(db, scope, orderId))
+    ).resolves.toMatchObject({ status: 'COMPLETED' });
+  });
+
+  it('dispatches with one linked sale, reconciles only independently received cash and completes once', async () => {
+    const request = await setup({ delivery: true });
+    const orderId = (await decide(request.id)).orderId!;
+    await transition(orderId, 'pack');
+    await transition(orderId, 'dispatch', { runnerUserId: RUNNER });
+    const saleId = (
+      await inOrg(STAFF, (db) => deps.ordering.startCustomerOrderCheckout(db, scope, orderId))
+    ).saleId;
+    await expect(
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+        return deps.settlement.applyPharmacyTender(db, scope, {
+          saleId,
+          deviceId,
+          businessDate,
+          type: 'CASH',
+          amountMinor: 500,
+          idempotencyKey: request.id,
+        });
+      })
+    ).rejects.toThrow('SHOP_CASH_REQUIRED');
+    const evidence = (actor: string, action: 'COLLECT' | 'REMIT') =>
+      inOrg(actor, (db) =>
+        caller(db, actor).deliveryCommand({
+          orderId,
+          branchId,
+          action,
+          reference: 'Synthetic receipt',
+          requestKey: action,
+          deviceId,
+          amountMinor: 500,
+        })
+      );
+    await evidence(RUNNER, 'COLLECT');
+    await expect(evidence(RUNNER, 'REMIT')).rejects.toThrow('INDEPENDENT_RECEIVER_REQUIRED');
+    await expect(
+      inOrg(STAFF, (db) => deps.ordering.completeCustomerOrder(db, scope, orderId))
+    ).rejects.toThrow('SALE_NOT_COMPLETED');
+    await expect(evidence(STAFF, 'REMIT')).resolves.toMatchObject({ replayed: false });
+    await expect(evidence(STAFF, 'REMIT')).resolves.toMatchObject({ replayed: true });
+    await expect(
+      inOrg(STAFF, (db) => deps.ordering.completeCustomerOrder(db, scope, orderId))
+    ).resolves.toMatchObject({ status: 'COMPLETED' });
+  });
+
+  it('expires a held shop order and refuses duplicate releases', async () => {
+    const request = await setup();
+    const orderId = (await decide(request.id)).orderId!;
+    await expect(transition(orderId, 'expire')).rejects.toThrow('INVALID_STATE');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + HOLD_PASSED_MS);
+    await transition(orderId, 'expire');
+    await expect(transition(orderId, 'expire')).rejects.toThrow('INVALID_STATE');
+    expect(await holds(orderId)).toBe(0);
+  });
+
+  it('does not offer the last sealed pack while a desk order holds it, even with loose stock', async () => {
+    const request = await setup({ oneSealed: true });
+    const { shopLinesSchema } = await import('./store/checkout/quote');
+    const { medicineId, presentationId, packLevelId } = shopLinesSchema.parse(request.lines)[0]!;
+    const legacy = await place({
+      ...orderInput(request.id),
+      lines: [{ medicineId, presentationId, packLevelId, saleUnit: 'PACK', quantity: 1 }],
+    });
+    expect(await holds(legacy!.id)).toBe(1);
+    await expect(decide(request.id)).rejects.toThrow('ITEM_NOT_ORDERABLE');
+    await transition(legacy!.id, 'cancel');
+    const id = (await decide(request.id)).orderId!;
+    expect(await holds(id)).toBe(1);
+    await transition(id, 'cancel');
+  });
+
+  it('serializes last-pack contention and frees the winning hold when cancelled', async () => {
+    const request = await setup({ last: true });
+    const rival = await inOrg(STAFF, (db) =>
+      db.pharmacyShopOrder.create({
+        data: { ...request, id: undefined, clientRequestKey: request.id, lines: request.lines! },
+      })
+    );
+    const results = await Promise.allSettled([decide(request.id), decide(rival.id)]);
+    const winner = results.find((r) => r.status === 'fulfilled');
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    const id = winner!.value.orderId!;
+    expect(await holds(id)).toBe(1);
+    await transition(id, 'cancel');
+    expect(await holds(id)).toBe(0);
+    expect(await decide(results[0]?.status === 'rejected' ? request.id : rival.id)).toMatchObject({
+      status: 'ACCEPTED',
+    });
+  });
+
+  it('refuses cross-branch reads, stale quotes and rejected requests', async () => {
+    const request = await setup();
+    await expect(
+      inOrg(OTHER_RUNNER, (db) => caller(db, OTHER_RUNNER).shopQueue({ branchId }))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      inOrg(STAFF, (db) => caller(db, STAFF, { support: 'context' }).shopQueue({ branchId }))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await inOrg(STAFF, (db) =>
+      db.pharmacyShop.update({
+        where: { organizationId: ORG },
+        data: { revision: { increment: 1 } },
+      })
+    );
+    await expect(decide(request.id)).rejects.toThrow('QUOTE_CHANGED');
+    await inOrg(STAFF, (db) =>
+      caller(db, STAFF).shopDecide({ branchId, requestId: request.id, decision: 'REJECT' })
+    );
+    await expect(decide(request.id)).rejects.toThrow('INVALID_STATE');
+  });
+
+  it.each([false, true])(
+    'requires a reviewed private image, independent witness and one fill before delivery (non-controlled %s)',
+    async (nonControlled) => {
+      const request = await setup({ regulated: true, delivery: true, nonControlled });
+      const customer = await inOrg(STAFF, (db) =>
+        db.pharmacyCustomer.findFirstOrThrow({ where: { id: customerId } })
+      );
+      const storage = await import('./prescription-files');
+      const image = vi.spyOn(storage, 'loadPrescriptionFile').mockResolvedValue({
+        organizationId: ORG,
+        uploadedByUserId: `shop:${customer.id}`,
+        patientId: customer.patientId,
+        contentType: 'image/png',
+        dataBase64: 'AA==',
+        sha256: hash,
+        bytes: Buffer.from([0]),
+        version: 1,
+        id: 'synthetic',
+      });
+      try {
+        await expect(
+          inOrg(NO_ORDERS, (db) =>
+            caller(db, NO_ORDERS).shopPrescription({ branchId, requestId: request.id })
+          )
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(image).not.toHaveBeenCalled();
+        await expect(decide(request.id)).rejects.toThrow('PRESCRIPTION_REQUIRED');
+        await expect(decide(request.id, 'f'.repeat(64))).rejects.toThrow('PRESCRIPTION_REQUIRED');
+        const review = await inOrg(STAFF, (db) =>
+          caller(db, STAFF).shopPrescription({ branchId, requestId: request.id })
+        );
+        const orderId = (await decide(request.id, review.sha256)).orderId!;
+        await transition(orderId, 'pack');
+        await expect(transition(orderId, 'dispatch', { runnerUserId: RUNNER })).rejects.toThrow(
+          'PRESCRIPTION_REQUIRED'
+        );
+        expect(await holds(orderId)).toBe(1);
+        const refs = await inOrg(STAFF, async (db) => {
+          await bindBranch(db);
+          const { writePatientConsent } = await import('./consent-writer');
+          await db.pharmacyPatient.update({
+            where: { id: customer.patientId },
+            data: { cnic: '3111111111111' },
+          });
+          await writePatientConsent(db, ORG, STAFF, {
+            patientId: customer.patientId,
+            channel: 'IN_PERSON',
+            purpose: 'DISPENSING',
+            granted: true,
+          });
+          const line = await db.pharmacyCustomerOrderLine.findFirstOrThrow({ where: { orderId } });
+          const doctor = await db.pharmacyPrescriber.create({
+            data: { organizationId: ORG, name: 'Synthetic', registrationNumber: orderId },
+          });
+          const rx = await db.prescription.create({
+            data: {
+              organizationId: ORG,
+              patientId: customer.patientId,
+              capturedByUserId: STAFF,
+              prescriberId: doctor.id,
+              sourceKind: 'PAPER_IMAGE',
+              sourceFileRef: file,
+              validFrom: new Date('2020-01-01'),
+              validUntil: new Date('2099-01-01'),
+              lines: {
+                create: {
+                  medicineId: line.medicineId,
+                  presentationId: line.presentationId,
+                  lineNumber: 1,
+                  authorizedCanonicalUnits: 10,
+                  directions: 'Synthetic',
+                },
+              },
+            },
+            include: { lines: true },
+          });
+          return [{ orderLineId: line.id, prescriptionLineId: rx.lines[0]!.id }];
+        });
+        const dispense = (witness?: string) =>
+          inOrg(STAFF, (db) =>
+            caller(db, STAFF).shopDispense({
+              orderId,
+              branchId,
+              runnerUserId: RUNNER,
+              references: refs,
+              patientAddress: 'Synthetic street',
+              rxSerialWritten: true,
+              witness: witness ? { staffProfileId: profiles.get(witness)!, pin: PIN } : undefined,
+            })
+          );
+        await expect(dispense()).rejects.toThrow('WITNESS_REQUIRED');
+        await expect(dispense(STAFF)).rejects.toThrow('WITNESS_REQUIRED');
+        const result = await dispense(MANAGER);
+        expect(
+          await inOrg(STAFF, (db) => deps.ordering.startCustomerOrderCheckout(db, scope, orderId))
+        ).toMatchObject({ saleId: result.saleId, replayed: true });
+        await inOrg(STAFF, async (db) => {
+          await bindBranch(db);
+          const where = { prescriptionLineId: refs[0]!.prescriptionLineId };
+          expect(await db.prescriptionFill.count({ where })).toBe(1);
+          expect(await db.pharmacyControlledRegisterEntry.findMany({ where })).toMatchObject(
+            nonControlled
+              ? []
+              : [{ entryKind: 'SALE', witnessedByUserId: MANAGER, recordedByUserId: STAFF }]
+          );
+        });
+        const sales = await import('./sales');
+        await expect(
+          inOrg(STAFF, async (db) => {
+            await bindBranch(db);
+            return sales.changeSaleStatus(
+              db,
+              scope,
+              result.saleId!,
+              'void',
+              { kind: 'COUNTER', actorIsManager: true },
+              'Synthetic'
+            );
+          })
+        ).rejects.toThrow('LINE_ON_ORDER_BILL');
+        await inOrg(RUNNER, (db) =>
+          caller(db, RUNNER).deliveryCommand({
+            orderId,
+            branchId,
+            action: 'REFUSED',
+            requestKey: 'refused',
+            reference: 'Synthetic refusal',
+          })
+        );
+        const returnOrder = (witness: boolean) =>
+          inOrg(STAFF, (db) =>
+            caller(db, STAFF).deliveryCommand({
+              orderId,
+              branchId,
+              action: 'PHYSICAL_RETURN',
+              requestKey: 'return',
+              reference: 'Checked returned pack',
+              controlledWitness: witness
+                ? { staffProfileId: profiles.get(MANAGER)!, pin: PIN }
+                : undefined,
+            })
+          );
+        if (!nonControlled) await expect(returnOrder(false)).rejects.toThrow();
+        await expect(returnOrder(!nonControlled)).resolves.toMatchObject({ replayed: false });
+        await expect(returnOrder(false)).resolves.toMatchObject({ replayed: true });
+        await inOrg(STAFF, async (db) => {
+          await bindBranch(db);
+          expect(
+            await db.pharmacyCustomerOrder.findFirst({ where: { id: orderId } })
+          ).toMatchObject({
+            status: 'RETURNED',
+          });
+          expect(
+            await db.prescriptionFill.findFirst({
+              where: { prescriptionLineId: refs[0]!.prescriptionLineId },
+            })
+          ).toMatchObject({ reversedAt: expect.any(Date) });
+        });
+      } finally {
+        image.mockRestore();
+      }
+    }
+  );
+});

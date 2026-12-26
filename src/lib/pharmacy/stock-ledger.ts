@@ -1101,6 +1101,8 @@ export type ReservedSaleAllocation = {
    * over its reserved prescription-only stock. Restricted and controlled stock never.
    */
   pharmacistApprovedRx?: boolean;
+  /** Private handoff, scoped to a line in an accepted shop order. */
+  shop?: { orderLineId: string; unitPriceMinor: number };
 };
 
 export async function allocateReservedForSale(
@@ -1137,9 +1139,24 @@ export async function allocateReservedForSale(
       AND balance."branchId" = ${scope.branchId} AND lot."branchId" = ${scope.branchId}
       AND batch."medicineId" = ${input.medicineId} AND lot."packLevelId" = ${packLevelId}
       AND medicine.saleable
-      AND ((medicine.otc AND NOT medicine.rx)
+      ${
+        reservation.shop
+          ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM pharmacy_customer_order_lines line
+        JOIN pharmacy_shop_orders shop ON shop."organizationId" = line."organizationId"
+          AND shop."branchId" = line."branchId" AND shop."orderId" = line."orderId"
+        WHERE line."organizationId" = balance."organizationId" AND line."branchId" = balance."branchId"
+          AND line.id = ${reservation.shop.orderLineId} AND line."medicineId" = medicine.id
+          AND line."packLevelId" = lot."packLevelId" AND line."canonicalUnits" = ${input.requiredUnits}
+          AND line."unitPriceMinor" = ${reservation.shop.unitPriceMinor}
+          AND shop.status = 'ACCEPTED' AND shop."decidedByUserId" IS NOT NULL
+          AND ((NOT medicine.rx AND NOT medicine.restricted AND NOT medicine.controlled)
+            OR (shop."prescriptionNeeded" AND shop."prescriptionFileRef" IS NOT NULL))
+      )`
+          : Prisma.sql`AND ((medicine.otc AND NOT medicine.rx)
         OR (${reservation.pharmacistApprovedRx === true} AND medicine.rx))
-      AND NOT medicine.restricted AND NOT medicine.controlled
+      AND NOT medicine.restricted AND NOT medicine.controlled`
+      }
       AND balance.disposition = 'AVAILABLE'
       AND (${Prisma.join(
         allocations.map(
@@ -1164,7 +1181,7 @@ export async function allocateReservedForSale(
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
   const rows = await db.$queryRaw<CandidateRow[]>(Prisma.sql`
     /* reserved_sale_buckets */
-    SELECT ${candidateColumns(holds)}
+    SELECT ${candidateColumns(holds)}${reservation.shop ? Prisma.sql`, medicine."wholePackOnly"` : Prisma.empty}
     ${reservedBuckets}
     ORDER BY batch.id, lot.id, balance."stockLocationId"`);
   const byBucket = new Map(
@@ -1192,10 +1209,10 @@ export async function allocateReservedForSale(
   for (const part of allocations) {
     const row = byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)!;
     const fit = fits.get(part.inventoryLotId)?.fit ?? null;
-    if (fit === 'WHOLE_PACKS') wholePacks.add(part.inventoryLotId);
+    if (fit === 'WHOLE_PACKS' || row.wholePackOnly) wholePacks.add(part.inventoryLotId);
     if (
       fit === null ||
-      (fit === 'WHOLE_PACKS' &&
+      (wholePacks.has(part.inventoryLotId) &&
         (part.units % Number(row.unitsPerPack) !== 0 ||
           part.units / Number(row.unitsPerPack) > Number(row.sealedPacks)))
     )

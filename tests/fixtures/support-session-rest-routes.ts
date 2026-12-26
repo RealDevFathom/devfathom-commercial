@@ -220,6 +220,8 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'login',
     'pharmacy/portal/[action]',
     'pharmacy/portal/prescription-upload',
+    'pharmacy/shop/session',
+    'pharmacy/shop/checkout',
     'ready',
     'restaurant/checkout/comp',
     'sso/oidc/[connectionId]/callback',
