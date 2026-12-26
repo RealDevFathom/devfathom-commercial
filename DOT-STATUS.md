@@ -1,5 +1,13 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 07:55 PKT — Agency and University QA fixes; fallback update
+
+- [PR #3006](https://github.com/RealDevFathom/devfathom-commercial/pull/3006) `6f86fb4d28a7cbfcc2b8197e333bdfda357acdfd`: Agency billing, dates, permissions and UX. Targeted component/router/PostgreSQL checks reported passing; production build, full TypeScript and browser verification are not yet confirmed. Its migration `20270112000200_agency_task_completion_utc` shares prefix `20270112000200` with still-open University LMS #3002; Main must reconcile ordering before combining the PRs.
+- [PR #3007](https://github.com/RealDevFathom/devfathom-commercial/pull/3007) `b04a84d488d69a520348d60d41c09e5d735ea588`: University PR reports coverage of 20 pilot findings, 873 related passing tests and a 208-case staff matrix. Browser proof on the final navigation/CSV changes is pending per PR. No live acceptance.
+- [PR #3005](https://github.com/RealDevFathom/devfathom-commercial/pull/3005) advanced to `be930f44ad53d988c8765415e858cd3262239093`: handles Anthropic billing exhaustion and adds weekly-summary fallback. Reports 2,088 passing tests and 269 selected combined checks with #3003; provider responses simulated. Prior automated review was on the previous head and does not clear this head.
+
+No duplicate implementation or integration started. Snapshot: 36 issues and 37 PRs open; 64 merges into develop and nine issues closed since Dec 19. No new merges or closures; 0 tracked turns running or queued.
+
 ## 26 December 2026 · 07:35 PKT — Hotel QA evidence and provider-default candidate
 
 - [PR #3004](https://github.com/RealDevFathom/devfathom-commercial/pull/3004) `cfef95eba40714ed589c1c594deb70b2e65226cb` is evidence only. It documents three open Hotel rollout blockers: stale refresh can overwrite newer space prices and meal entitlements; a confirmed function can block a hall but be absent from the diary; Central reservations drops the selected departure date. No product fixes or rollout clearance. PR reports 1,168 Hotel and 78 support-session tests passed. Hotel remains outside Dot implementation scope.
