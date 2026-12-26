@@ -229,7 +229,8 @@ function SelectedPropertySettings({
       // Only advance across our own write. The subsequent refresh can include
       // someone else's edits, which the current draft has never displayed.
       setFactsSnapshot((draft) =>
-        draft.updatedAt.getTime() === new Date(variables.expectedUpdatedAt).getTime()
+        variables.expectedUpdatedAt instanceof Date &&
+        draft.updatedAt.getTime() === variables.expectedUpdatedAt.getTime()
           ? { ...draft, updatedAt: result.updatedAt }
           : draft
       );
