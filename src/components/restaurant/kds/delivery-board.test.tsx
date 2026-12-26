@@ -119,8 +119,10 @@ describe('DeliveryBoard', () => {
         onAuthorizationFailure={vi.fn()}
       />
     );
+    expect(screen.getByText('Loading delivery handoff…')).toBeVisible();
     await flush();
     expect(screen.getByText('No deliveries are waiting for dispatch or completion.')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'Delivery handoff' })).not.toBeInTheDocument();
   });
 
   it('does not queue offline and reports forbidden authorization', async () => {

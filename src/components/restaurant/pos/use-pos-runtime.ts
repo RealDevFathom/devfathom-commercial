@@ -39,6 +39,8 @@ import {
   type VoidItemInput,
 } from './order-ticket-panel';
 import { type OrderChannel } from '@/lib/restaurant/order-channels';
+import { quoteDraftSubtotal } from '@/lib/restaurant/draft-check-total';
+import { compare } from '@/lib/restaurant/money-arithmetic';
 import {
   createIndexedDbDriver,
   createMemoryDriver,
@@ -91,6 +93,7 @@ type DeliveryZone = {
   promisedMinutes: number;
 };
 type TerminalLayout = {
+  publishedChannels?: Channel[];
   floors: Array<{
     id: string;
     name: string;
@@ -104,6 +107,18 @@ type TerminalLayout = {
   }>;
   sections: Array<{ id: string; name: string }>;
 };
+
+// Renewing the composer proof replaces the runtime object without changing the session.
+function sameTerminalSession(current: Runtime | null, expected: Runtime) {
+  return (
+    current?.sessionId === expected.sessionId &&
+    current.state === expected.state &&
+    current.organizationId === expected.organizationId &&
+    current.branchId === expected.branchId &&
+    current.deviceId === expected.deviceId &&
+    current.operator?.staffProfileId === expected.operator?.staffProfileId
+  );
+}
 
 function effectiveMenuPath(channel: Channel, publicationId?: string | null) {
   const query = new URLSearchParams({ channel });
@@ -136,7 +151,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
   const {
     runtime,
     setRuntime,
-    runtimeBoundary,
+    runtimeBoundary: runtimeRef,
     enrollmentState,
     setEnrollmentState,
     operators,
@@ -181,8 +196,11 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
   const [openOrders, setOpenOrders] = useState<OpenOrder[]>([]);
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [draftLines, setDraftLines] = useState<LocalDraftLine[]>([]);
+  const [draftRevision, setDraftRevision] = useState(0);
   const [checkoutOrderId, setCheckoutOrderId] = useState<string | null>(null);
   const stateEpoch = useRef(0);
+  const latestOpenOrdersRequest = useRef(0);
+  const latestLayoutRequest = useRef(0);
   const closeInFlight = useRef(false);
   const deliveryCustomerBoundary = useRef<DeliveryCustomer | null>(null);
   const offlineRuntime = useRef<PosOfflineRuntime | null>(null);
@@ -209,19 +227,29 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     }
   }, []);
 
-  const loadLayout = useCallback(async (activeRuntime: Runtime) => {
-    setLayoutState('loading');
-    try {
-      const data = await request<TerminalLayout>('/api/restaurant/terminal/layout', {
-        headers: authHeaders(activeRuntime),
-      });
-      setLayout(data);
-      setLayoutState('ready');
-    } catch (error) {
-      setLayout(null);
-      setLayoutState(error instanceof RequestError && error.status === 403 ? 'denied' : 'error');
-    }
-  }, []);
+  const loadLayout = useCallback(
+    async (activeRuntime: Runtime) => {
+      const requestId = ++latestLayoutRequest.current;
+      const isCurrent = () =>
+        requestId === latestLayoutRequest.current &&
+        sameTerminalSession(runtimeRef.current, activeRuntime);
+      setLayoutState('loading');
+      try {
+        const data = await request<TerminalLayout>('/api/restaurant/terminal/layout', {
+          headers: authHeaders(activeRuntime),
+        });
+        if (!isCurrent()) return;
+        setLayout(data);
+        setLayoutState('ready');
+        return data;
+      } catch (error) {
+        if (!isCurrent()) return;
+        setLayout(null);
+        setLayoutState(error instanceof RequestError && error.status === 403 ? 'denied' : 'error');
+      }
+    },
+    [runtimeRef]
+  );
 
   const clearDeliveryState = useCallback((advanceEpoch = true) => {
     if (advanceEpoch) stateEpoch.current += 1;
@@ -265,7 +293,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
 
   const deliveryBoundaryIsCurrent = useCallback(
     (boundary: ReturnType<typeof captureDeliveryBoundary>) => {
-      const current = runtimeBoundary.current;
+      const current = runtimeRef.current;
       return (
         boundary.epoch === stateEpoch.current &&
         current?.organizationId === boundary.organizationId &&
@@ -276,12 +304,43 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         (deliveryCustomerBoundary.current?.customerId ?? null) === boundary.customerId
       );
     },
-    [runtimeBoundary]
+    [runtimeRef]
   );
 
   const syncQueue = useCallback(() => {
     setQueue(offlineRuntime.current?.snapshot().queue ?? null);
   }, []);
+
+  const loadOpenOrders = useCallback(
+    async (activeRuntime = runtime, standalone = true) => {
+      if (!activeRuntime || !sameTerminalSession(runtimeRef.current, activeRuntime)) return;
+      // Guest edits invalidate delivery lookups, not branch-wide replay results.
+      const requestId = ++latestOpenOrdersRequest.current;
+      if (standalone) setPending('orders');
+      try {
+        const data = await request<{ orders: OpenOrder[] }>('/api/restaurant/orders/open-orders', {
+          headers: authHeaders(activeRuntime),
+        });
+        if (
+          !sameTerminalSession(runtimeRef.current, activeRuntime) ||
+          requestId !== latestOpenOrdersRequest.current
+        )
+          return;
+        setOpenOrders(data.orders);
+        return data.orders;
+      } catch (error) {
+        if (
+          !sameTerminalSession(runtimeRef.current, activeRuntime) ||
+          requestId !== latestOpenOrdersRequest.current
+        )
+          return;
+        handleError(error);
+      } finally {
+        if (standalone) setPending(null);
+      }
+    },
+    [handleError, runtime, runtimeRef, setPending]
+  );
 
   // Read by replay notices only; a directory refresh must not re-trigger replay.
   const operatorsRef = useRef(operators);
@@ -295,6 +354,15 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       if (!local || !navigator.onLine || activeRuntime.state !== 'UNLOCKED') return;
       const staffProfileId = activeRuntime.operator?.staffProfileId;
       if (!staffProfileId || !activeRuntime.composerProof) return;
+      const waiting = new Set(
+        local
+          .snapshot()
+          .queue?.drafts.filter(
+            (draft) =>
+              draft.status !== 'COMPLETED' && draft.composerStaffProfileId === staffProfileId
+          )
+          .map((draft) => draft.draftId)
+      );
       await local.renewComposerProof(
         staffProfileId,
         async (originalProof) => {
@@ -339,6 +407,36 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           return { status: 0 };
         }
       });
+      if (
+        !sameTerminalSession(runtimeRef.current, activeRuntime) ||
+        local !== offlineRuntime.current
+      )
+        return;
+      const completed = local
+        .snapshot()
+        .queue?.drafts.filter(
+          (draft) => waiting.has(draft.draftId) && draft.status === 'COMPLETED'
+        );
+      if (completed?.length) {
+        // Reconcile the final ACK, including an add retried after a lost open response.
+        // Never select the replayed order over the cashier's current check.
+        const [orders] = await Promise.all([
+          loadOpenOrders(activeRuntime, false),
+          loadLayout(activeRuntime),
+        ]);
+        if (!sameTerminalSession(runtimeRef.current, activeRuntime)) return;
+        if (orders && result.state === 'IDLE') {
+          const numbers = orders
+            .filter((order) => completed.some((draft) => draft.serverOrderId === order.id))
+            .map((order) => `#${order.orderNumber}`);
+          setNotice({
+            tone: 'success',
+            message: numbers.length
+              ? `Synced ${numbers.join(', ')}. Check Open orders to resume.`
+              : 'Saved orders synced. Open orders refreshed.',
+          });
+        }
+      }
       syncQueue();
       if (result.state === 'PAUSED' && local.snapshot().queue?.replay === 'PAUSED_REAUTH') {
         const locked = { ...activeRuntime, state: 'LOCKED' as const, operator: null };
@@ -371,7 +469,17 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         });
       }
     },
-    [clearDeliveryState, clearTerminalState, syncQueue, setRuntime, setOperatorPin, setNotice]
+    [
+      clearDeliveryState,
+      clearTerminalState,
+      loadLayout,
+      loadOpenOrders,
+      runtimeRef,
+      syncQueue,
+      setRuntime,
+      setOperatorPin,
+      setNotice,
+    ]
   );
 
   function keyFor(intent: string) {
@@ -426,27 +534,6 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     [handleError, runtime, syncQueue, setPending, setNotice]
   );
 
-  const loadOpenOrders = useCallback(
-    async (activeRuntime = runtime, standalone = true) => {
-      if (!activeRuntime) return;
-      const epoch = stateEpoch.current;
-      if (standalone) setPending('orders');
-      try {
-        const data = await request<{ orders: OpenOrder[] }>('/api/restaurant/orders/open-orders', {
-          headers: authHeaders(activeRuntime),
-        });
-        if (epoch !== stateEpoch.current) return;
-        setOpenOrders(data.orders);
-      } catch (error) {
-        if (epoch !== stateEpoch.current) return;
-        handleError(error);
-      } finally {
-        if (standalone) setPending(null);
-      }
-    },
-    [handleError, runtime, setPending]
-  );
-
   async function loadDetail(orderId: string, activeRuntime = runtime, standalone = true) {
     if (!activeRuntime) return;
     const epoch = stateEpoch.current;
@@ -477,14 +564,39 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
   const loadUnlockedWorkspace = useCallback(
     async (activeRuntime: Runtime) => {
       await Promise.all([
-        loadMenu(channel, activeRuntime, false),
+        loadLayout(activeRuntime).then(async (layout) => {
+          if (!sameTerminalSession(runtimeRef.current, activeRuntime)) return;
+          // Keep a parked draft on its own channel. A fresh terminal can start
+          // directly on e.g. a delivery-only publication without a failed read.
+          const published = layout?.publishedChannels;
+          if (published?.length === 0) {
+            setDraftMenu(null);
+            setNotice({ tone: 'warning', message: 'No menu has been published for this branch.' });
+            return;
+          }
+          const initial =
+            !draftLines.length && published?.length && !published.includes(channel)
+              ? published[0]
+              : channel;
+          if (initial !== channel) setChannel(initial);
+          await loadMenu(initial, activeRuntime, false);
+        }),
         loadOpenOrders(activeRuntime, false),
-        loadLayout(activeRuntime),
         loadCommercialTerms(activeRuntime),
       ]);
       await replayQueue(activeRuntime);
     },
-    [channel, loadCommercialTerms, loadLayout, loadMenu, loadOpenOrders, replayQueue]
+    [
+      channel,
+      draftLines.length,
+      loadCommercialTerms,
+      loadLayout,
+      loadMenu,
+      loadOpenOrders,
+      replayQueue,
+      runtimeRef,
+      setNotice,
+    ]
   );
 
   function terminalRecovery() {
@@ -565,7 +677,9 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     refreshOrder = true
   ) {
     if (!runtime || pending) return false;
-    const intent = `mutation:${path}:${JSON.stringify(body)}`;
+    // A manager may have to enter a fresh code on retry. Keep the same void intent.
+    const payload = JSON.stringify(body, (key, value) => (key === 'secret' ? undefined : value));
+    const intent = `mutation:${path}:${payload}`;
     setPending(path);
     setNotice(null);
     try {
@@ -595,9 +709,38 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     }
   }
 
+  function clearDraft() {
+    setDraftRevision((revision) => revision + 1);
+    setDraftLines([]);
+    setTableIds([]);
+    setCovers('');
+    setSectionId('');
+    clearDeliveryState();
+  }
+
+  const selectedDeliveryZone = deliveryZones.find((zone) => zone.id === deliveryZoneId);
+  const deliverySubtotal =
+    channel === 'DELIVERY' && selectedDeliveryZone && draftLines.length
+      ? quoteDraftSubtotal(
+          draftLines.map((line) => ({
+            id: line.lineId,
+            unitPrice: line.quotedUnitPrice,
+            quantity: line.quantity,
+            modifierDeltas: line.quotedModifiers.map((modifier) => modifier.priceDelta),
+          }))
+        )
+      : null;
+  const deliveryMinimumMessage =
+    selectedDeliveryZone &&
+    deliverySubtotal &&
+    compare(deliverySubtotal, selectedDeliveryZone.minimumSubtotal) < 0
+      ? `Item subtotal ${deliverySubtotal} is below the delivery minimum of ${selectedDeliveryZone.minimumSubtotal}. Add more items before opening the order.`
+      : null;
+
   async function openOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!runtime || !draftMenu || pending) return;
+    if (!runtime || !draftMenu || order || pending) return;
+    if (channel === 'DELIVERY' && (!selectedDeliveryZone || deliveryMinimumMessage)) return;
     const body = {
       channel,
       publicationId: draftMenu.publicationId,
@@ -618,7 +761,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           throw new Error('Select a customer, saved address, and active delivery zone.');
         if (draftLines.length === 0)
           throw new Error('Add at least one item before sending delivery.');
-        const intent = `delivery-open:${JSON.stringify(body)}`;
+        const intent = `delivery-open:${draftRevision}:${JSON.stringify(body)}`;
         const opened = await request<{ orderId: string; orderNumber: number }>(
           '/api/restaurant/orders/open',
           {
@@ -660,8 +803,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           }),
         });
         idempotencyKeys.current.delete(intent);
-        setDraftLines([]);
-        clearDeliveryState();
+        clearDraft();
         setNotice({
           tone: 'success',
           message: `Delivery order ${opened.orderNumber} opened and fulfillment attached.`,
@@ -675,7 +817,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       if (navigator.onLine) {
         // Online, a composed draft is opened directly and becomes the active order;
         // only an offline draft goes through the local queue.
-        const intent = `open:${JSON.stringify(body)}`;
+        const intent = `open:${draftRevision}:${JSON.stringify(body)}`;
         const data = await request<{ orderId: string; orderNumber: number }>(
           '/api/restaurant/orders/open',
           {
@@ -705,7 +847,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           });
         }
         idempotencyKeys.current.delete(intent);
-        setDraftLines([]);
+        clearDraft();
         setNotice({ tone: 'success', message: `Order ${data.orderNumber} opened.` });
         await Promise.all([
           loadDetail(data.orderId, runtime, false),
@@ -736,12 +878,10 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         })),
       });
       if (!enqueued.ok) throw new Error(enqueued.message);
-      setDraftLines([]);
+      clearDraft();
       syncQueue();
       setNotice({ tone: 'success', message: 'Order saved to the queue.' });
       await replayQueue(runtime);
-      if (navigator.onLine)
-        await Promise.all([loadOpenOrders(runtime, false), loadLayout(runtime)]);
     } catch (error) {
       handleError(error);
     } finally {
@@ -749,13 +889,16 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     }
   }
 
-  /** A settled check is finished: clear it so the next taps compose a fresh draft. */
-  function startFreshDraft() {
+  /** A resumed ticket is independent of any unsent check parked behind it. */
+  function returnToDraft() {
     stateEpoch.current += 1;
     setOrder(null);
     setOrderMenu(null);
-    setDraftLines([]);
-    if (runtime && navigator.onLine) void loadOpenOrders(runtime, false);
+  }
+
+  function refreshOrders(standalone = false) {
+    if (!runtime || !navigator.onLine) return;
+    void Promise.all([loadOpenOrders(runtime, standalone), loadLayout(runtime)]);
   }
 
   async function closeForPayment() {
@@ -766,7 +909,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       closeInFlight.current = true;
       try {
         if (await mutate('close', { orderId: activeOrder.id }, 'Order closed.', false)) {
-          startFreshDraft();
+          returnToDraft();
         }
       } finally {
         closeInFlight.current = false;
@@ -843,7 +986,8 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
             ? 'Needs review'
             : `Queued ${queuedCount}`,
     } satisfies ComponentProps<typeof StatusPill>,
-    selectedDeliveryZone: deliveryZones.find((zone) => zone.id === deliveryZoneId),
+    selectedDeliveryZone,
+    deliveryMinimumMessage,
     enrollmentState,
     operators,
     operatorId,
@@ -868,6 +1012,15 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     openOrders,
     order,
     draftLines,
+    draftRevision,
+    hasDraft: !!(
+      draftLines.length ||
+      tableIds.length ||
+      covers ||
+      sectionId ||
+      customerQuery ||
+      deliveryInstructions
+    ),
     pending,
     notice,
     online,
@@ -980,6 +1133,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     openOrder: openOrder,
     changeChannel: ((event) => {
       const next = event.target.value as Channel;
+      if (next !== 'DELIVERY') clearDeliveryState();
       setChannel(next);
       if (next !== 'DINE_IN') {
         setTableIds([]);
@@ -1005,8 +1159,11 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       }
       void loadMenu(next);
     }) satisfies ChangeEventHandler<HTMLSelectElement>,
-    changeCustomerQuery: ((event) =>
-      setCustomerQuery(event.target.value)) satisfies ChangeEventHandler<HTMLInputElement>,
+    changeCustomerQuery: ((event) => {
+      // An edited search must not authorize an order for a now-hidden guest.
+      clearDeliveryState();
+      setCustomerQuery(event.target.value);
+    }) satisfies ChangeEventHandler<HTMLInputElement>,
     searchCustomers: (() => {
       const query = customerQuery.trim();
       const boundary = captureDeliveryBoundary(
@@ -1029,6 +1186,11 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     selectCustomer: (customer: (typeof deliveryCustomers)[number]) =>
       (() => {
         stateEpoch.current += 1;
+        if (deliveryCustomerBoundary.current?.customerId !== customer.customerId) {
+          setDeliveryInstructions('');
+          setDeliveryZones([]);
+          setDeliveryZoneId('');
+        }
         setDeliveryCustomer(customer);
         deliveryCustomerBoundary.current = customer;
         setDeliveryAddresses([]);
@@ -1091,12 +1253,25 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
               : item
           )
         )) satisfies MouseEventHandler<HTMLButtonElement>,
-    discardDraft: (() => setDraftLines([])) satisfies MouseEventHandler<HTMLButtonElement>,
-    refreshOrders: (() => void loadOpenOrders()) satisfies MouseEventHandler<HTMLButtonElement>,
+    discardDraft: (() => {
+      clearDraft();
+      setNotice({ tone: 'neutral', message: 'Draft discarded.' });
+    }) satisfies MouseEventHandler<HTMLButtonElement>,
+    startNewCheck: (() => {
+      if (!order || busy) return;
+      returnToDraft();
+      refreshOrders();
+      setNotice({
+        tone: 'neutral',
+        message: `Order #${order.orderNumber} is still in Open orders.`,
+      });
+    }) satisfies MouseEventHandler<HTMLButtonElement>,
+    refreshOrders: (() => refreshOrders(true)) satisfies MouseEventHandler<HTMLButtonElement>,
     selectOrder: (openOrder: (typeof openOrders)[number]) =>
       (() => void loadDetail(openOrder.id)) satisfies MouseEventHandler<HTMLButtonElement>,
     menuGridProps: {
       menu: order ? orderMenu : draftMenu,
+      orderNumber: order?.orderNumber,
       pending: order ? busy || !online : busy,
       onAdd: (input: AddMenuItemInput) => {
         if (!order) {
@@ -1190,7 +1365,11 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         })),
       onClose: ({ settled }) => {
         setCheckoutOrderId(null);
-        if (settled) startFreshDraft();
+        if (settled) {
+          returnToDraft();
+          setNotice({ tone: 'success', message: 'Payment complete.' });
+          refreshOrders();
+        }
       },
     } satisfies ComponentProps<typeof CheckoutPanel>,
   };

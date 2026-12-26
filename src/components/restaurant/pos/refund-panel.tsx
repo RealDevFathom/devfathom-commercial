@@ -22,6 +22,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StatusPill } from '@/components/ui/status-pill';
+import { ManagerApprovalField } from './manager-approval-field';
 import type { TerminalRequest } from './checkout-panel';
 
 type Tender = {
@@ -202,14 +203,10 @@ export function RefundPanel({
       return 'Enter a principal or tip amount to refund.';
     if (!reason.trim() || reason.trim().length > 240)
       return 'Enter a reason between 1 and 240 characters.';
-    if (
-      !managerId ||
-      (managerId === actingOperatorId &&
-        !operators.some((operator) => operator.id === managerId && operator.canSelfApprove))
-    )
-      return 'Select a distinct approving manager.';
+    if (!managerId || !managers.some((manager) => manager.id === managerId))
+      return 'Select an eligible approving manager.';
     if (!demo && !/^\d{4,8}$/.test(managerSecret))
-      return 'Enter the approving manager’s 4–8 digit PIN.';
+      return 'Enter the manager’s 4–8 digit PIN or 6-digit authenticator code.';
     return null;
   }
 
@@ -288,7 +285,7 @@ export function RefundPanel({
         <DialogHeader>
           <DialogTitle>Refund settled payment</DialogTitle>
           <DialogDescription>
-            Review the remaining balance, verify the approving manager PIN, then explicitly confirm.
+            Review the remaining balance and get manager approval before confirming the refund.
           </DialogDescription>
         </DialogHeader>
         {state === 'loading' ? (
@@ -338,7 +335,14 @@ export function RefundPanel({
               finalized by the server and shown on the receipt.
             </p>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setState('ready')}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setManagerSecret('');
+                  setState('ready');
+                }}
+              >
                 Back
               </Button>
               <Button type="button" variant="destructive" onClick={() => void confirm()}>
@@ -433,7 +437,10 @@ export function RefundPanel({
                 label={demo ? 'Demo approving manager' : 'Approving manager'}
                 staff={managers}
                 value={managerId}
-                onChange={setManagerId}
+                onChange={(id) => {
+                  setManagerId(id);
+                  setManagerSecret('');
+                }}
               />
             </div>
             {demo && listedDemoApproval ? (
@@ -448,18 +455,11 @@ export function RefundPanel({
                 </Link>
               </p>
             ) : (
-              <div>
-                <Label htmlFor="refund-pin">Manager PIN</Label>
-                <Input
-                  id="refund-pin"
-                  type="password"
-                  inputMode="numeric"
-                  minLength={4}
-                  maxLength={8}
-                  value={managerSecret}
-                  onChange={(e) => setManagerSecret(e.target.value.replace(/\D/g, ''))}
-                />
-              </div>
+              <ManagerApprovalField
+                id="refund-pin"
+                value={managerSecret}
+                onChange={setManagerSecret}
+              />
             )}
             <Button
               type="submit"

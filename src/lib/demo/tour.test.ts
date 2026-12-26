@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearTourProgress,
@@ -286,52 +286,53 @@ describe('restaurant demo tour', () => {
     expect(prepared.target).toBe(document.querySelector('[data-tour="daily-close"]'));
   });
 
-  it('selects real open-order buttons until Collect payment appears without closing an order', async () => {
-    document.body.innerHTML = `
-      <div data-slot="section-card">
-        <h3>Open orders</h3>
-        <button type="button">Refresh</button>
-        <button id="open-order" type="button" aria-pressed="false"><span>#101 · 2 items</span><span>4,200.00</span></button>
-        <button id="pending-order" type="button" aria-pressed="false"><span>#102 · 1 item</span><span>2,100.00</span></button>
-      </div>
-      <div id="order-detail"></div>
-      <div id="checkout"></div>
-    `;
-    const detail = document.querySelector('#order-detail')!;
-    let closeClicks = 0;
-    document.querySelector('#open-order')!.addEventListener('click', () => {
-      window.setTimeout(() => {
-        document.querySelector<HTMLElement>('[data-slot="section-card"]')!.outerHTML = `
-          <div data-slot="section-card">
-            <h3>Open orders</h3>
-            <button id="open-order" type="button" aria-pressed="true"><span>#101 · 2 items</span><span>4,200.00</span></button>
-            <button id="pending-order" type="button" aria-pressed="false"><span>#102 · 1 item</span><span>2,100.00</span></button>
-          </div>
-        `;
-        detail.innerHTML = '<button id="close-order" type="button">Close order</button>';
-        detail.querySelector('#close-order')!.addEventListener('click', () => closeClicks++);
-      }, 25);
-    });
-    document.querySelector('#pending-order')!.addEventListener('click', () => {
-      window.setTimeout(() => {
-        document.querySelector<HTMLElement>('[data-slot="section-card"]')!.outerHTML = `
-          <div data-slot="section-card">
-            <h3>Open orders</h3>
-            <button id="open-order" type="button" aria-pressed="false"><span>#101 · 2 items</span><span>4,200.00</span></button>
-            <button id="pending-order" type="button" aria-pressed="true"><span>#102 · 1 item</span><span>2,100.00</span></button>
-          </div>
-        `;
-        detail.innerHTML = '<button id="collect-payment" type="button">Collect payment</button>';
-        detail.querySelector('#collect-payment')!.addEventListener('click', () => {
-          document.querySelector('#checkout')!.innerHTML =
-            '<div data-tour="bill-settlement">Split tender and refund controls</div>';
-        });
-      }, 25);
-    });
+  it('waits for a slow pending ticket and never clicks a different order or the close action', async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `
+        <div data-slot="section-card">
+          <h3>Open orders</h3>
+          <button type="button">Refresh</button>
+          <button id="open" data-order-status="IN_PREPARATION" aria-pressed="true">#101</button>
+          <button id="pending" data-order-status="PAYMENT_PENDING" aria-pressed="false">#102</button>
+        </div>
+        <div id="detail"><button>Close order</button></div>
+        <div id="checkout"></div>
+      `;
+      const otherClick = vi.fn();
+      document.querySelector('#open')!.addEventListener('click', otherClick);
+      document.querySelector('#detail button')!.addEventListener('click', otherClick);
+      document.querySelector('#pending')!.addEventListener('click', () => {
+        window.setTimeout(() => {
+          document.querySelector('#pending')!.outerHTML =
+            '<button data-order-status="PAYMENT_PENDING" aria-pressed="true">#102</button>';
+          const detail = document.querySelector('#detail')!;
+          detail.innerHTML = '<button type="button">Collect payment</button>';
+          detail.querySelector('button')!.addEventListener('click', () => {
+            document.querySelector('#checkout')!.innerHTML =
+              '<div data-tour="bill-settlement">Split tender and refund controls</div>';
+          });
+        }, 3_200);
+      });
+      const preparing = prepareTourTarget(TOUR_STEPS[4], { document });
+      await vi.advanceTimersByTimeAsync(3_400);
+      const prepared = await preparing;
+      expect(prepared.target).toBe(document.querySelector('[data-tour="bill-settlement"]'));
+      expect(otherClick).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    const prepared = await prepareTourTarget(TOUR_STEPS[4], { document });
-    expect(prepared.target).toBe(document.querySelector('[data-tour="bill-settlement"]'));
-    expect(closeClicks).toBe(0);
+  it('offers a retry when the list has no pending ticket, without resetting demo data', async () => {
+    document.body.innerHTML = `
+      <section><h3>Open orders</h3>
+        <button data-order-status="SERVED" aria-pressed="false">#101</button>
+      </section>
+    `;
+    await expect(prepareTourTarget(TOUR_STEPS[4], { document })).rejects.toThrow(
+      'No order is awaiting payment. Refresh Open orders after service, then retry this step.'
+    );
   });
 
   it('proves recipe units before dynamically decorating and cleaning the real card', async () => {

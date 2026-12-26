@@ -285,7 +285,7 @@ export function PlatformShell({
             <FathomMark className="size-10" variant="brand" />
             <div className="hidden leading-tight sm:block">
               <span className="block text-sm font-semibold tracking-[-0.03em] text-foreground">
-                DevFathom
+                DevFathom{' '}
               </span>
               <span className="block text-xs text-muted-foreground">Platform control</span>
             </div>

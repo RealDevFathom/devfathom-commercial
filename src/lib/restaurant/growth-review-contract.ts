@@ -1,5 +1,15 @@
 import { z } from 'zod';
 
+// The report compares two equal periods within its 90-day limit. Both dates are inclusive.
+export function validGrowthPeriod({ from, to }: { from: string; to: string }) {
+  const first = Date.parse(from);
+  const days = (Date.parse(to) - first) / 86_400_000 + 1;
+  return days >= 1 && days <= 45 && first - days * 86_400_000 >= Date.parse('0001-01-01');
+}
+
+export type GrowthGenerationResult =
+  { insightId: string; status: string } | { error: 'INVALID' | 'DENIED' | 'CONFLICT' };
+
 const id = z.string().min(1).max(200);
 export const growthReadInput = z.object({ branchId: id, insightId: id }).strict();
 export const growthSettings = z

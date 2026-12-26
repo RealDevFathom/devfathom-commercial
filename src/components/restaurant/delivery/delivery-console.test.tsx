@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   zones: [] as Array<Record<string, unknown>>,
   addresses: [] as Array<Record<string, unknown>>,
   pendingProcedure: '',
+  customerMissing: false,
   mutationOptions: {} as Record<string, { onSuccess: () => void }>,
 }));
 
@@ -50,14 +51,16 @@ vi.mock('@/lib/trpc', () => ({
             return {
               data: options.enabled
                 ? {
-                    customers: [
-                      {
-                        id: 'customer_1',
-                        displayName: 'Ayesha Khan',
-                        givenName: null,
-                        familyName: null,
-                      },
-                    ],
+                    customers: mocks.customerMissing
+                      ? []
+                      : [
+                          {
+                            id: 'customer_1',
+                            displayName: 'Ayesha Khan',
+                            givenName: null,
+                            familyName: null,
+                          },
+                        ],
                   }
                 : undefined,
               error: null,
@@ -138,6 +141,7 @@ describe('DeliveryConsole', () => {
     mocks.zones.length = 0;
     mocks.addresses.length = 0;
     mocks.pendingProcedure = '';
+    mocks.customerMissing = false;
     mocks.mutationOptions = {};
   });
 
@@ -216,6 +220,67 @@ describe('DeliveryConsole', () => {
       sortOrder: 0,
       areaPostalLabel: null,
     });
+  });
+
+  it('clears the address scope and draft as soon as the operator searches for another customer', () => {
+    mocks.addresses.push({ id: 'address_1', label: 'Home' });
+    renderConsole();
+    const search = screen.getByLabelText('Find customer');
+    const picker = selectFieldControl(
+      screen.getByLabelText('Customer', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    );
+    fireEvent.change(picker, { target: { value: 'customer_1' } });
+    expect(screen.getByText('Home')).toBeVisible();
+    const add = screen.getByRole('button', { name: 'Add address' });
+    fireEvent.click(add);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('Ayesha Khan')).toBeVisible();
+    fireEvent.change(dialog.getByLabelText('Address label'), { target: { value: 'Private' } });
+
+    fireEvent.change(search, { target: { value: 'Second guest' } });
+    expect(picker).toHaveValue('');
+    expect(add).toBeDisabled();
+    expect(screen.queryByText('Home')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Address label')).not.toBeInTheDocument();
+    expect(mocks.addressCalls.at(-1)?.enabled).toBe(false);
+    expect(mocks.createAddress).not.toHaveBeenCalled();
+
+    fireEvent.change(search, { target: { value: '' } });
+    expect(add).toBeDisabled();
+    fireEvent.change(picker, { target: { value: 'customer_1' } });
+    fireEvent.click(add);
+    expect(screen.getByLabelText('Address label')).toHaveValue('');
+  });
+
+  it('dismisses address confirmation if refreshed results remove the customer', async () => {
+    mocks.addresses.push({ id: 'address_1', label: 'Home' });
+    const view = renderConsole();
+    const picker = selectFieldControl(
+      screen.getByLabelText('Customer', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    );
+    fireEvent.change(picker, { target: { value: 'customer_1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/Ayesha Khan/);
+    mocks.customerMissing = true;
+    view.rerender(
+      <EntitlementsProvider value={entitlements(true)}>
+        <DeliveryConsole />
+      </EntitlementsProvider>
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    mocks.customerMissing = false;
+    view.rerender(
+      <EntitlementsProvider value={entitlements(true)}>
+        <DeliveryConsole />
+      </EntitlementsProvider>
+    );
+    expect(picker).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Add address' })).toBeDisabled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
   });
 
   it('submits address PII only in the selected customer mutation payload', () => {

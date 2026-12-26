@@ -1,4 +1,5 @@
 import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
+import { nextRestaurantApprovalCode } from './fixtures/restaurant-approval-setup';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 import {
@@ -13,6 +14,9 @@ import {
   type RestaurantTerminalFixture,
 } from './restaurant-fixture';
 import { signInAs } from './fixtures/restaurant-actor-accessibility';
+
+// Neither the API approvals nor the refund form should record single-use codes.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 async function post(
   request: APIRequestContext,
@@ -56,6 +60,8 @@ test.describe('restaurant POS and KDS core flow', () => {
     request,
   }) => {
     test.slow();
+    // Three separate approvals can each wait for a 30-second code rollover.
+    test.setTimeout(test.info().timeout + 90_000);
     const actorOrigin = await signInAs(page, 'restaurantAdmin');
     await page.goto(new URL('/dashboard', actorOrigin).href);
     await expect(page).toHaveURL(new URL('/dashboard', actorOrigin).href);
@@ -127,9 +133,9 @@ test.describe('restaurant POS and KDS core flow', () => {
     const approval = await request.post('/api/restaurant/terminal/co-authorize', {
       headers: pos.headers,
       data: {
-        approvingStaffProfileId: fixture.manager.staffProfileId,
+        approvingStaffProfileId: fixture.approver.staffProfileId,
         type: 'PIN',
-        secret: fixture.manager.pin,
+        secret: await nextRestaurantApprovalCode(),
         capability: 'orders:void',
         reason: 'E2E manager co-authorization evidence',
         targetType: 'Order',
@@ -139,7 +145,7 @@ test.describe('restaurant POS and KDS core flow', () => {
     expect(approval.status()).toBe(201);
     expect((await approval.json()).coAuthorization).toMatchObject({
       actingStaffProfileId: fixture.operator.staffProfileId,
-      approvingStaffProfileId: fixture.manager.staffProfileId,
+      approvingStaffProfileId: fixture.approver.staffProfileId,
     });
 
     const deliveryPos = await establishDeliveryPosFixture(request);
@@ -341,7 +347,7 @@ test.describe('restaurant POS and KDS core flow', () => {
       page.getByRole('combobox', { name: 'Approving manager', exact: true }),
       { label: 'Alex Carter — Restaurant E2E Manager' }
     );
-    await page.getByLabel('Manager PIN').fill(fixture.manager.pin);
+    await page.getByLabel(/Manager PIN/).fill(await nextRestaurantApprovalCode());
     await page.getByRole('button', { name: 'Review refund' }).click();
     await expect(page.getByText('Confirm destructive refund')).toBeVisible();
     const refundResponse = page.waitForResponse(
@@ -402,9 +408,9 @@ test.describe('restaurant POS and KDS core flow', () => {
         amount: splitAmount,
         reason: 'Over-refund boundary must fail closed',
         approving: {
-          staffProfileId: fixture.manager.staffProfileId,
+          staffProfileId: fixture.approver.staffProfileId,
           type: 'PIN',
-          secret: fixture.manager.pin,
+          secret: await nextRestaurantApprovalCode(),
         },
       },
     });

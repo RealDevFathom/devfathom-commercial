@@ -1,18 +1,42 @@
 import type { Page } from '@playwright/test';
+import { setTimeout as waitForClock } from 'node:timers/promises';
 import { fixtureTotp } from '../../fixtures/restaurant-totp';
+
+// Enrollment consumes a code. A restarted serial worker may also inherit a
+// partially completed run, so its first usable code must postdate worker startup.
+const period = 30_000;
+let lastStep = Math.floor(Date.now() / period);
+// Keep the key in the worker only. Browser processes do not need to inherit it.
+const workerKey =
+  process.env.TEST_WORKER_INDEX !== undefined ? process.env.RESTAURANT_E2E_APPROVAL_KEY : undefined;
+if (workerKey) delete process.env.RESTAURANT_E2E_APPROVAL_KEY;
+
+export async function nextRestaurantApprovalCode() {
+  if (process.env.RESTAURANT_INTEGRATED_E2E !== '1' || !workerKey) {
+    throw new Error('A fresh local restaurant approver enrollment is required.');
+  }
+  while (Math.floor(Date.now() / period) <= lastStep) {
+    await waitForClock((lastStep + 1) * period - Date.now());
+  }
+  lastStep = Math.floor(Date.now() / period);
+  return fixtureTotp(workerKey, lastStep * period);
+}
 
 /** For disposable restaurant actors only. Callers check the database and disable recording. */
 export async function completeRestaurantApprovalSetup(
   page: Page,
   origin: string,
-  password: string
+  password: string,
+  onEnrolled?: (key: string) => void
 ) {
   const current = new URL(page.url());
   if (
     current.origin !== origin ||
     current.protocol !== 'http:' ||
     !current.port ||
-    !['chai-chowk.localhost', 'www.localhost'].includes(current.hostname)
+    !['chai-chowk.localhost', 'www.localhost', 'restaurant-first-sale.localhost'].includes(
+      current.hostname
+    )
   ) {
     throw new Error('Restaurant approval setup requires the expected local fixture host.');
   }
@@ -38,6 +62,7 @@ export async function completeRestaurantApprovalSetup(
       await page.getByRole('checkbox', { name: 'I have saved my recovery codes' }).check();
       await page.getByRole('button', { name: 'Continue to the workspace', exact: true }).click();
       await page.waitForURL(`${origin}/dashboard`);
+      onEnrolled?.(key);
     } catch {
       // Keep the setup key and recovery codes out of Playwright failure snapshots.
       await page.close();

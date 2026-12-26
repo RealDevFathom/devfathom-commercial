@@ -4,13 +4,15 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { generateGrowthRecommendations, type GrowthResult } from '@/lib/ai/growth-recommendations';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { validGrowthPeriod } from './growth-review-contract';
 import { restaurantGrowthEvidenceInput } from './growth-evidence';
 import { restaurantComparisonWindows } from './financial-comparison';
 import { lockRestaurantGrowthSource, readRestaurantGrowthSource } from './growth-source';
 import { authorizeRestaurantGrowth, GrowthReviewError, type GrowthActor } from './growth-review';
 export const growthGenerateInput = restaurantGrowthEvidenceInput
   .extend({ requestId: z.uuid() })
-  .strict();
+  .strict()
+  .refine(validGrowthPeriod, 'Choose a valid period of up to 45 days.');
 export const growthListInput = z.object({ branchId: z.string().min(1).max(200) }).strict();
 const summary = z.object({
   id: z.string(),

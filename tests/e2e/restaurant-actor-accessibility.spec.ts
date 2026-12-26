@@ -101,6 +101,23 @@ async function useTheme(page: Page, theme: (typeof themes)[number]) {
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme);
 }
 
+async function expectAdminDashboardReady(page: Page) {
+  await expect(page.getByRole('heading', { level: 2, name: 'Performance' })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('status', { name: /^Loading / })).toHaveCount(0);
+}
+
+async function signInAdmin(page: Page) {
+  const origin = await signInRestaurantAdmin(page);
+  // Enrollment opens the dashboard. Returning admins land on Orders, where the
+  // filters need the branch directory before it is safe to leave the page.
+  if (page.url() === `${origin}/dashboard`) {
+    await expectAdminDashboardReady(page);
+  } else {
+    await expect(page.getByRole('combobox', { name: 'Branch', exact: true })).toBeEnabled();
+  }
+  return origin;
+}
+
 async function expectExactHeadingHierarchy(page: Page, h1: RegExp) {
   const headings = page.getByRole('heading');
   const count = await headings.count();
@@ -210,7 +227,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
       page,
     }) => {
       await page.setViewportSize(viewport);
-      const actorOrigin = await signInRestaurantAdmin(page);
+      const actorOrigin = await signInAdmin(page);
 
       const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
       const sell = navigation.getByRole('button', { name: 'Sell', exact: true });
@@ -261,9 +278,11 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
       }) => {
         await page.setViewportSize(viewport);
         await useTheme(page, theme);
-        const actorOrigin = await signInAs(page, 'agency');
-        await page.goto(`${actorOrigin}/dashboard`);
+        const actorOrigin = await signInAs(page, 'agency', '/dashboard');
         await expect(page).toHaveURL(`${actorOrigin}/dashboard`);
+        await expect(
+          page.getByRole('main').getByText('Tasks Completed', { exact: true })
+        ).toBeVisible();
         await accessiblePage(page, /^Good (?:morning|afternoon|evening), .+\.$/);
         await page.goto(`${actorOrigin}/restaurant/catalog`);
         await expect(page.getByRole('heading', { level: 1 })).toHaveText(
@@ -290,11 +309,22 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
           await useTheme(page, theme);
           const actorOrigin =
             actor === 'restaurantAdmin'
-              ? await signInRestaurantAdmin(page)
-              : await signInAs(page, actor);
-          await page.goto(`${actorOrigin}/dashboard`);
+              ? await signInAdmin(page)
+              : await signInAs(page, actor, '/dashboard');
+          const dashboard = `${actorOrigin}/dashboard`;
+          if (page.url() !== dashboard) await page.goto(dashboard);
+          await expect(page).toHaveURL(dashboard);
+          const main = page.getByRole('main');
+          await expect(main.getByText('Restaurant workspace', { exact: true })).toBeVisible();
+          if (actor === 'restaurantAdmin') {
+            await expectAdminDashboardReady(page);
+          } else {
+            await expect(
+              main.getByText(/Branch analytics require management access/)
+            ).toBeVisible();
+            await expect(main.getByRole('link', { name: 'Point of sale' })).toBeVisible();
+          }
           await accessiblePage(page, /^Restaurant dashboard$/);
-          await expect(page.getByText(/restaurant/i).first()).toBeVisible();
           await page.screenshot({
             path: path.join(OUTPUT, `${label}-${viewport.name}-${theme}.png`),
             fullPage: true,
@@ -305,7 +335,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
   }
 
   test('Restaurant A session cannot select Restaurant B by a raw database id', async ({ page }) => {
-    const actorOrigin = await signInRestaurantAdmin(page);
+    const actorOrigin = await signInAdmin(page);
     await page.goto(
       `${actorOrigin}/dashboard?tab=activity&organizationId=org_restaurant_b_forbidden&view=compact`
     );
@@ -319,7 +349,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
   test('loading, error, retry and recovery remain named and keyboard operable', async ({
     page,
   }) => {
-    const actorOrigin = await signInRestaurantAdmin(page);
+    const actorOrigin = await signInAdmin(page);
     let failed = true;
     let mutationRequests = 0;
     await page.route('**/api/trpc/**', async (route) => {
@@ -354,8 +384,8 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
 
   test('reduced motion exposes content immediately', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const actorOrigin = await signInRestaurantAdmin(page);
-    await page.goto(`${actorOrigin}/dashboard`);
+    const actorOrigin = await signInAdmin(page);
+    if (page.url() !== `${actorOrigin}/dashboard`) await page.goto(`${actorOrigin}/dashboard`);
     await expect(page.getByRole('main')).toBeVisible();
   });
 });

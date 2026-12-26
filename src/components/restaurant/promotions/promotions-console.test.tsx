@@ -159,6 +159,33 @@ describe('PromotionsConsole', () => {
     expect(screen.getByRole('button', { name: 'Disable offer' })).toBeEnabled();
   });
 
+  it.each(['DRAFT', 'PUBLISHED'])(
+    'shows the latest %s version separately from code activity',
+    (status) => {
+      mocks.offers.data = [{ ...offer, latestVersion: { ...offer.latestVersion, status } }];
+      render(<PromotionsConsole />);
+      expect(screen.getAllByText(status)).toHaveLength(2);
+      expect(screen.getByText('ACTIVE')).toBeVisible();
+      expect(screen.getByText('Offline policy')).toBeVisible();
+    }
+  );
+
+  it('explains invalid offer codes and keeps the entered text for correction', () => {
+    render(<PromotionsConsole />);
+    fireEvent.click(screen.getAllByRole('button', { name: /Create offer/ })[0]!);
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Offer name'), { target: { value: 'Lunch' } });
+    const code = dialog.getByLabelText('Offer code');
+    fireEvent.change(code, { target: { value: 'LUNCH SPECIAL' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Create offer' }));
+    expect(code).toHaveAttribute('aria-invalid', 'true');
+    expect(code).toHaveAccessibleDescription(/LUNCH-10/);
+    expect(code).toHaveValue('LUNCH SPECIAL');
+    expect(mocks.create).not.toHaveBeenCalled();
+    fireEvent.change(code, { target: { value: 'lunch_1-2' } });
+    expect(code).toBeValid();
+  });
+
   it('creates an offer using named branch and product picker values', () => {
     render(<PromotionsConsole />);
     fireEvent.click(screen.getAllByRole('button', { name: /Create offer/ })[0]!);

@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import {
@@ -43,15 +44,8 @@ import {
  * Two further contract notes, both corrected against the real markup rather
  * than assumed:
  *
- *  1. Every `<select>` on these two pages is *wrapped* by its `<label>` with no
- *     `htmlFor`. Playwright folds the whole label subtree — including every
- *     `<option>` — into the computed label text, so the name of the location
- *     control is `"LocationSelect locationMain store"`, never `"Location"`, and
- *     `getByLabel(…, { exact: true })` can never match it. These controls are
- *     addressed by the form field name the server action itself reads, which is
- *     the stable contract; the visible caption is asserted separately so that
- *     coverage is kept rather than dropped. Inputs are unaffected — an
- *     `<input>` contributes no text — so their exact label locators stand.
+ *  1. SelectField keeps a successful native control and a visible trigger under
+ *     the same label. Read options by form name and change them through the trigger.
  *
  *  2. The movement ledger is a *global* newest-first window of 25 rows
  *     (`listStockMovements({ limit: 25 })`) and renders no reference, receipt id
@@ -134,13 +128,12 @@ async function settleServerAction(page: Page, pathname: string, act: () => Promi
   expect(response.status(), `${pathname} server action must not error`).toBeLessThan(400);
 }
 
-/**
- * A wrapped `<select>`, addressed by the field name its server action reads
- * (`supplierId`, `locationId`, `stockItemId`). See note 1 in the file header for
- * why the label cannot address it.
- */
 function selectField(scope: Locator, name: string) {
   return scope.locator(`select[name="${name}"]`);
+}
+
+function visibleField(scope: Locator, name: string) {
+  return scope.locator(`label:has(select[name="${name}"])`).getByRole('combobox');
 }
 
 /**
@@ -403,9 +396,9 @@ test('an approved purchase order receipt reaches the stock ledger and on-hand po
   await page.goto(purchasing);
   await settleServerAction(page, ROUTES.purchasing, async () => {
     const form = card(page, 'New purchase order');
-    await selectField(form, 'supplierId').selectOption({ label: supplierName });
-    await selectField(form, 'locationId').selectOption(location.value);
-    await selectField(form, 'stockItemId').selectOption(stockItem.value);
+    await chooseSelectField(visibleField(form, 'supplierId'), { label: supplierName });
+    await chooseSelectField(visibleField(form, 'locationId'), location.value);
+    await chooseSelectField(visibleField(form, 'stockItemId'), stockItem.value);
     await form.getByLabel('Ordered quantity', { exact: true }).fill(String(orderedQuantity));
     await form.getByLabel('Unit cost', { exact: true }).fill('3.00');
     await form.getByLabel('Reference', { exact: true }).fill(orderReference);
@@ -545,7 +538,7 @@ test('a physical count freezes its snapshot and posts the variance to the stock 
   const countReference = unique('QA-COUNT');
 
   await settleServerAction(page, ROUTES.inventory, async () => {
-    await selectField(startCard, 'locationId').selectOption(location.value);
+    await chooseSelectField(visibleField(startCard, 'locationId'), location.value);
     await startCard.getByLabel('Reference (optional)', { exact: true }).fill(countReference);
     await startCard.getByRole('button', { name: 'Create count', exact: true }).click();
   });
@@ -591,7 +584,7 @@ test('a physical count freezes its snapshot and posts the variance to the stock 
   ).toHaveLength(0);
 
   await settleServerAction(page, ROUTES.inventory, async () => {
-    await selectField(countLineForm, 'stockItemId').selectOption(stockItem.value);
+    await chooseSelectField(visibleField(countLineForm, 'stockItemId'), stockItem.value);
     await countLineForm.getByLabel('Counted quantity', { exact: true }).fill(countedText);
     await countLineForm.getByRole('button', { name: 'Add count line', exact: true }).click();
   });

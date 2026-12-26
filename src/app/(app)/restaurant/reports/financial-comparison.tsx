@@ -11,6 +11,8 @@ import {
   type FinancialComparisonExportFile,
 } from './financial-comparison-export';
 
+const sourceLabel = 'Latest daily close for each branch and business date';
+
 const labels: Record<RestaurantFinancialDriver, string> = {
   netSales: 'Settled net sales',
   grossSales: 'Gross sales',
@@ -125,7 +127,7 @@ export function financialComparisonExport(
       '',
       report.refundAdjustedNetSalesUnavailableReason,
     ],
-    ['Source', report.source],
+    ['Source', report.source, '', '', '', sourceLabel],
     ['As of', report.asOf],
     ['Observed through', report.observedThrough],
     [
@@ -369,10 +371,7 @@ export function FinancialComparison({
               {report.refundAdjustedNetSalesUnavailableReason}
             </p>
             <div className="space-y-2 border-t border-border-subtle pt-4 text-sm text-text-muted">
-              <p>
-                Source: daily-close chain tips · Decimal major currency units · Business-date
-                periods
-              </p>
+              <p>Source: {sourceLabel} · Decimal major currency units · Business-date periods</p>
               <p className="break-words">
                 As of: {report.asOf} · Observed through: {report.observedThrough}
               </p>

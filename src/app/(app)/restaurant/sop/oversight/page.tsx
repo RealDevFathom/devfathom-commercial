@@ -521,7 +521,7 @@ export default function RestaurantSopOversightPage() {
             </form>
 
             <div className="mt-6 overflow-x-auto">
-              <Table>
+              <Table scrollLabel="Escalation policies">
                 {policies.length === 0 ? (
                   <TableCaption>
                     No escalation policies yet. Create one above to start escalating overdue SOP
@@ -706,7 +706,7 @@ export default function RestaurantSopOversightPage() {
               </form>
 
               <div className="mt-6 overflow-x-auto">
-                <Table>
+                <Table scrollLabel="Policy steps">
                   {selectedPolicy.steps.length === 0 ? (
                     <TableCaption>
                       This policy has no steps, so it will never fire. Add step 1 above.
@@ -830,7 +830,7 @@ export default function RestaurantSopOversightPage() {
                 <ScoreMethod report={report} />
 
                 <div className="mt-6 overflow-x-auto">
-                  <Table>
+                  <Table scrollLabel="Compliance scores">
                     {report.staff.length === 0 ? (
                       <TableCaption>
                         No occurrence in this window records who completed it, so there is nothing
@@ -961,7 +961,7 @@ export default function RestaurantSopOversightPage() {
               </p>
             ) : (
               <div className="mt-6 overflow-x-auto">
-                <Table>
+                <Table scrollLabel="Occurrence audit history">
                   {auditTrail.length === 0 ? (
                     <TableCaption>
                       This occurrence has no recorded acts yet — no step completed, evidence

@@ -89,3 +89,53 @@ it('uses the workspace clock for a saved instant and translates status labels', 
   );
   expect(screen.getByRole('link')).toHaveTextContent('3 Nov 2026, 1:00 AM PKT · Ready to review');
 });
+
+it.each(['2026-09-30', '2026-11-15'])(
+  'rejects an invalid period ending %s and accepts a 45-day correction',
+  async (to) => {
+    const generate = vi.fn().mockResolvedValue({ insightId: 'saved', status: 'READY' });
+    render(
+      <GrowthEntries
+        branchId="b"
+        entries={{ status: 'AVAILABLE', items: [], truncated: false }}
+        onGenerate={generate}
+      />
+    );
+    const start = screen.getByLabelText('From');
+    const end = screen.getByLabelText('Through');
+    fireEvent.change(start, { target: { value: '2026-10-01' } });
+    fireEvent.change(end, { target: { value: to } });
+    fireEvent.click(screen.getByText('Generate insight'));
+    expect(generate).not.toHaveBeenCalled();
+    expect(end).toHaveFocus();
+    expect(end).toHaveAccessibleDescription(/45 days/);
+    expect(start).toBeEnabled();
+    expect(end).toBeEnabled();
+
+    fireEvent.change(end, { target: { value: '2026-11-14' } });
+    fireEvent.click(screen.getByText('Generate insight'));
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  }
+);
+
+it.each(['INVALID', 'DENIED', 'CONFLICT'])(
+  'unlocks dates after a definite %s response',
+  async (error) => {
+    render(
+      <GrowthEntries
+        branchId="b"
+        entries={{ status: 'AVAILABLE', items: [], truncated: false }}
+        onGenerate={vi.fn().mockResolvedValue({ error })}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByLabelText('Through'), { target: { value: '2026-10-01' } });
+    fireEvent.click(screen.getByText('Generate insight'));
+    await screen.findByRole('alert');
+    expect(screen.getByLabelText('From')).toBeEnabled();
+    expect(screen.getByLabelText('Through')).toBeEnabled();
+    expect(screen.getByText('Generate insight')).toBeEnabled();
+    expect(screen.queryByText('Reconcile saved request')).toBeNull();
+  }
+);

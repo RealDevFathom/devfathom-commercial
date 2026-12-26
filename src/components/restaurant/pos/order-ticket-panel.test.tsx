@@ -169,7 +169,7 @@ describe('OrderTicketPanel', () => {
         target: { value: 'manager-1' },
       }
     );
-    fireEvent.change(within(dialog).getByLabelText('Manager PIN'), {
+    fireEvent.change(within(dialog).getByLabelText('Manager PIN or authenticator code'), {
       target: { value: '5678' },
     });
     fireEvent.change(
@@ -223,7 +223,7 @@ describe('OrderTicketPanel', () => {
         target: { value: 'manager-1' },
       }
     );
-    fireEvent.change(within(dialog).getByLabelText('Manager PIN'), {
+    fireEvent.change(within(dialog).getByLabelText('Manager PIN or authenticator code'), {
       target: { value: '5678' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm void' }));
@@ -238,7 +238,7 @@ describe('OrderTicketPanel', () => {
         })
       )
     ).toHaveValue('manager-1');
-    expect(within(dialog).getByLabelText('Manager PIN')).toHaveValue('5678');
+    expect(within(dialog).getByLabelText('Manager PIN or authenticator code')).toHaveValue('5678');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     rerender(
@@ -252,6 +252,7 @@ describe('OrderTicketPanel', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Void Steak' }));
     dialog = screen.getByRole('dialog', { name: 'Void Steak' });
+    expect(within(dialog).getByLabelText('Manager PIN or authenticator code')).toHaveValue('');
     fireEvent.change(within(dialog).getByLabelText('Void reason'), {
       target: { value: 'Approval required' },
     });
@@ -260,7 +261,7 @@ describe('OrderTicketPanel', () => {
         selector: ':not([data-select-field-native][aria-hidden="true"])',
       })
     ).not.toHaveTextContent('Sam Cashier');
-    fireEvent.change(within(dialog).getByLabelText('Manager PIN'), {
+    fireEvent.change(within(dialog).getByLabelText('Manager PIN or authenticator code'), {
       target: { value: '1234' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm void' }));

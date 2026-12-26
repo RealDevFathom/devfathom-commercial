@@ -12,6 +12,16 @@ import { RefundPanel } from './refund-panel';
 import { OrderTicketPanel } from './order-ticket-panel';
 import { FathomMark } from '@/components/brand/logo';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
@@ -29,7 +39,21 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'F2' && event.key !== 'F9') return;
-      if (!shouldHandleCounterKey(event, document.querySelector('[role="dialog"]') !== null))
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      if (
+        !shouldHandleCounterKey(
+          event,
+          document.querySelector('[role="dialog"],[role="alertdialog"]') !== null
+        )
+      )
         return;
       if (event.key === 'F2') {
         const search = document.getElementById('pos-menu-search');
@@ -252,11 +276,38 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
         ) : null}
 
         <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-2 overflow-y-auto p-2 md:auto-rows-auto md:overflow-hidden md:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]">
-          <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto md:col-start-2 md:row-start-1">
+          <div
+            key={pos.order?.id ?? 'draft'}
+            className="flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto md:col-start-2 md:row-start-1"
+          >
+            {pos.order ? (
+              <SectionCard
+                compact
+                eyebrow="Editing"
+                title={`Order #${pos.order.orderNumber}`}
+                className="shrink-0"
+                actions={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11"
+                    disabled={pos.busy}
+                    onClick={workspace.startNewCheck}
+                  >
+                    {pos.hasDraft ? 'Return to draft' : 'Start new check'}
+                  </Button>
+                }
+              >
+                <p className="text-sm text-text-muted">
+                  Menu additions go directly to this ticket.
+                </p>
+              </SectionCard>
+            ) : null}
             <SectionCard
               compact
               eyebrow="New check"
               title="Open order"
+              hidden={!!pos.order}
               className="flex shrink-0 flex-col"
             >
               <form onSubmit={workspace.openOrder} className="flex min-h-0 flex-1 flex-col gap-2">
@@ -449,9 +500,13 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                     Server: {runtime.operator?.displayName ?? 'Active operator'}
                   </p>
                 </div>
+                {pos.deliveryMinimumMessage && (
+                  <p role="status" className="text-sm text-warning">
+                    {pos.deliveryMinimumMessage}
+                  </p>
+                )}
                 <Button
                   type="submit"
-                  aria-label={pos.pending === 'open' ? 'Opening…' : 'Open order'}
                   disabled={
                     pos.busy ||
                     !pos.draftMenu?.channelOpen ||
@@ -459,14 +514,13 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                       (!pos.online ||
                         !pos.deliveryCustomer ||
                         !pos.deliveryAddressId ||
-                        !pos.deliveryZoneId ||
+                        !pos.selectedDeliveryZone ||
+                        !!pos.deliveryMinimumMessage ||
                         pos.draftLines.length === 0))
                   }
                   className="h-11 w-full shrink-0 shadow-none hover:translate-y-0 active:translate-y-0"
                 >
-                  {pos.pending === 'open'
-                    ? 'Sending…'
-                    : `Send order${pos.draftLines.length ? ` (${pos.draftLines.length})` : ''}`}
+                  {pos.pending === 'open' ? 'Opening…' : 'Open order'}
                 </Button>
               </form>
             </SectionCard>
@@ -474,6 +528,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
             <SectionCard
               compact
               title="Composed order"
+              hidden={!!pos.order}
               className="shrink-0"
               actions={
                 <span className="flex min-w-24 flex-col items-end text-right">
@@ -506,7 +561,8 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
               </p>
               {pos.draftLines.length === 0 ? (
                 <p className="text-sm text-text-muted">
-                  Tap menu items to compose. Nothing is sent until Send order.
+                  Add dishes, then choose Open order. Use Send whole order to send the ticket to the
+                  kitchen.
                 </p>
               ) : (
                 <div className="space-y-1">
@@ -559,15 +615,39 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                       </span>
                     </div>
                   ))}
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    className="h-11 w-full shadow-none hover:translate-y-0 active:translate-y-0"
-                    disabled={pos.busy}
-                    onClick={workspace.discardDraft}
-                  >
-                    Discard draft
-                  </Button>
+                  <Dialog>
+                    <DialogTrigger
+                      disabled={pos.busy}
+                      render={
+                        <Button type="button" variant="destructive" className="h-11 w-full" />
+                      }
+                    >
+                      Discard draft
+                    </DialogTrigger>
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Discard this draft?</DialogTitle>
+                        <DialogDescription>
+                          This removes all unsent items and check details. Open orders are
+                          unchanged.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <DialogFooter>
+                        <DialogClose render={<Button variant="outline" className="h-11" />}>
+                          Cancel
+                        </DialogClose>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          className="h-11"
+                          disabled={pos.busy}
+                          onClick={workspace.discardDraft}
+                        >
+                          Discard draft
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
                 </div>
               )}
             </SectionCard>
@@ -599,6 +679,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                       type="button"
                       variant={pos.order?.id === openOrder.id ? 'default' : 'outline'}
                       aria-pressed={pos.order?.id === openOrder.id}
+                      data-order-status={openOrder.status}
                       onClick={workspace.selectOrder(openOrder)}
                       disabled={pos.busy}
                       className="min-h-11 h-auto w-full min-w-0 justify-between px-3 py-2"
@@ -619,7 +700,10 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
           </div>
 
           <div className="min-h-128 min-w-0 md:min-h-0 md:col-start-1 md:row-start-1">
-            <MenuGrid {...workspace.menuGridProps} />
+            <MenuGrid
+              key={pos.order?.id ?? `${pos.channel}:${pos.draftRevision}`}
+              {...workspace.menuGridProps}
+            />
           </div>
         </div>
       </div>

@@ -15,7 +15,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { SectionCard } from '@/components/ui/section-card';
-import { Skeleton } from '@/components/ui/skeleton';
 import { StatusPill } from '@/components/ui/status-pill';
 
 type DeliveryStatus = 'PENDING' | 'DISPATCHED';
@@ -178,6 +177,21 @@ export function DeliveryBoard({
     }
   }
 
+  if (loading && !queue) {
+    return (
+      <p role="status" className="text-sm text-text-muted">
+        Loading delivery handoff…
+      </p>
+    );
+  }
+  if (!error && !confirm && queue?.deliveries.length === 0) {
+    return (
+      <p role="status" className="text-sm text-text-muted">
+        {notice ?? 'No deliveries are waiting for dispatch or completion.'}
+      </p>
+    );
+  }
+
   return (
     <SectionCard
       title="Delivery handoff"
@@ -254,22 +268,7 @@ export function DeliveryBoard({
             </DialogFooter>
           </DialogContent>
         </Dialog>
-        {loading && !queue ? (
-          <div
-            aria-label="Loading delivery handoff"
-            className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
-          >
-            <Skeleton className="h-40 w-full" />
-            <Skeleton className="h-40 w-full" />
-          </div>
-        ) : queue?.deliveries.length === 0 ? (
-          <p
-            role="status"
-            className="rounded-md border border-border-subtle bg-surface-sunken p-4 text-sm text-text-muted"
-          >
-            No deliveries are waiting for dispatch or completion.
-          </p>
-        ) : queue ? (
+        {queue ? (
           <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {queue.deliveries.map((delivery) => {
               const promisedAt = new Date(delivery.promisedAt);

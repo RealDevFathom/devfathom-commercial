@@ -56,9 +56,10 @@ export function createRestaurantGrowthRouter(binding: RestaurantGrowthBinding | 
             code:
               error instanceof GrowthReviewError && error.code === 'DENIED'
                 ? 'FORBIDDEN'
-                : 'BAD_REQUEST',
-            message:
-              'Insight could not be saved. Reconcile the same request before trying another.',
+                : error instanceof GrowthReviewError && error.code === 'CONFLICT'
+                  ? 'CONFLICT'
+                  : 'INTERNAL_SERVER_ERROR',
+            message: 'Insight could not be saved.',
           });
         }
       }),

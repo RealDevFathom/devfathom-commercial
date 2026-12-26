@@ -387,8 +387,8 @@ export default async function InventoryPage({
         <div
           className={`rounded-[var(--radius-sm)] border p-3 text-sm ${
             query.kind === 'error'
-              ? 'border-destructive bg-destructive-background text-destructive-foreground'
-              : 'border-success bg-success-background text-success-foreground'
+              ? 'border-destructive bg-destructive/10 text-destructive'
+              : 'border-success bg-success/10 text-success'
           }`}
           role={query.kind === 'error' ? 'alert' : 'status'}
         >
@@ -412,7 +412,7 @@ export default async function InventoryPage({
             </span>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <Table>
+            <Table scrollLabel="Stock on hand">
               <TableHeader>
                 <TableRow>
                   <TableHead>Item</TableHead>
@@ -457,7 +457,7 @@ export default async function InventoryPage({
             </span>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <Table>
+            <Table scrollLabel="Low-stock rules">
               <TableHeader>
                 <TableRow>
                   <TableHead>Item</TableHead>
@@ -504,7 +504,7 @@ export default async function InventoryPage({
           </span>
         </div>
         <div className="mt-4 overflow-x-auto">
-          <Table>
+          <Table scrollLabel="Movement ledger">
             <TableHeader>
               <TableRow>
                 <TableHead>When</TableHead>
@@ -732,7 +732,7 @@ export default async function InventoryPage({
             </span>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <Table>
+            <Table scrollLabel="Physical counts">
               <TableHeader>
                 <TableRow>
                   <TableHead>Count</TableHead>
@@ -865,7 +865,7 @@ export default async function InventoryPage({
               )}
 
               <div className="mt-5 overflow-x-auto">
-                <Table>
+                <Table scrollLabel="Count lines">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Item</TableHead>
@@ -942,7 +942,7 @@ export default async function InventoryPage({
             </span>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <Table>
+            <Table scrollLabel="Stock transfers">
               <TableHeader>
                 <TableRow>
                   <TableHead>Reference</TableHead>

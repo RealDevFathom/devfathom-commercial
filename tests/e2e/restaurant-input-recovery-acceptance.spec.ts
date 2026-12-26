@@ -1,3 +1,5 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
+import { nextRestaurantApprovalCode } from './fixtures/restaurant-approval-setup';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 import {
@@ -8,6 +10,9 @@ import {
   restaurantE2eCredentials as fixture,
   type RestaurantTerminalFixture,
 } from './restaurant-fixture';
+
+// The cleanup request carries a manager's single-use approval code.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 /**
  * WHA-1240 — tablet, touch, keyboard and order-recovery acceptance for POS, KDS and
@@ -192,6 +197,12 @@ async function assertTabletLayout(page: Page, scope: string, label: string) {
       const isVisible = (element: Element) => {
         const style = getComputedStyle(element);
         const box = element.getBoundingClientRect();
+        // A hydrated Studio field has a 1px form bridge. Measure its visible trigger.
+        if (
+          box.width === 1 &&
+          element.matches('select[data-select-field-native],input[id$="-hidden-input"]')
+        )
+          return false;
         return (
           style.visibility !== 'hidden' &&
           style.display !== 'none' &&
@@ -268,7 +279,10 @@ async function unlockPos(
   activate: 'tap' | 'click' = 'click'
 ) {
   await expect(page.getByRole('heading', { name: 'Terminal locked' })).toBeVisible();
-  await page.getByLabel('Operator', { exact: true }).selectOption(staff.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    staff.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(staff.pin);
   const unlock = page.getByRole('button', { name: 'Unlock terminal' });
   await expect(unlock).toBeEnabled();
@@ -289,7 +303,7 @@ async function unlockPos(
  * elsewhere).
  */
 async function openTakeawayOrder(page: Page, activate: 'tap' | 'click' = 'click') {
-  await page.getByLabel('Channel').selectOption('TAKEAWAY');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'TAKEAWAY');
   const openedResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/restaurant/orders/open') &&
@@ -367,9 +381,9 @@ test.afterEach(async ({ request }) => {
           ? {
               wastageDisposition: 'WASTE',
               approving: {
-                staffProfileId: fixture.manager.staffProfileId,
+                staffProfileId: fixture.approver.staffProfileId,
                 type: 'PIN',
-                secret: fixture.manager.pin,
+                secret: await nextRestaurantApprovalCode(),
               },
             }
           : {}),
@@ -409,11 +423,15 @@ for (const viewport of TABLET_VIEWPORTS) {
       // Floor picker: the seeded dine-in table renders inside its floor fieldset and is
       // reachable by touch. It is read here only — occupying it would strand the single
       // seeded table for the sibling dine-in specs.
-      await expect(page.getByLabel('Channel')).toHaveValue('DINE_IN');
+      await expect(
+        await selectFieldNative(page.getByRole('combobox', { name: 'Channel', exact: true }))
+      ).toHaveValue('DINE_IN');
       const seededTable = page.locator('label').filter({ hasText: fixture.table.name });
       await expect(seededTable).toHaveCount(1);
       await expect(seededTable).toContainText(/4 seats|Occupied/);
-      await expect(page.getByLabel('Floor section')).toBeVisible();
+      await expect(
+        page.getByRole('combobox', { name: 'Floor section', exact: true })
+      ).toBeVisible();
 
       const opened = await openTakeawayOrder(page, 'tap');
       await addSeededLine(page, 'tap');
@@ -533,7 +551,10 @@ for (const viewport of TABLET_VIEWPORTS) {
       await page.goto('/kds');
       await assertTabletLayout(page, 'main#kds-main', `KDS lock screen ${viewport.name}`);
 
-      await page.getByLabel('Acting operator').selectOption(fixture.operator.staffProfileId);
+      await chooseSelectField(
+        page.getByRole('combobox', { name: 'Acting operator', exact: true }),
+        fixture.operator.staffProfileId
+      );
       await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
       await page.getByRole('button', { name: 'Verify PIN and unlock' }).tap();
       await expect(page.getByRole('heading', { name: 'Kitchen floor' })).toBeVisible();
@@ -580,8 +601,6 @@ test('a keyboard-only operator opens an order and adds a line with no pointer in
   await page.goto('/pos');
   await unlockPos(page, fixture.operator);
 
-  await page.getByLabel('Channel').selectOption('TAKEAWAY');
-
   // From here the order is driven by the keyboard alone; any pointer event would mean
   // the assertion below is measuring a mouse, not keyboard operability.
   await page.evaluate(() => {
@@ -612,7 +631,13 @@ test('a keyboard-only operator opens an order and adds a line with no pointer in
     expect(await focused(), `${label} was not reachable within ${maxTabs} Tab presses`).toBe(true);
   }
 
-  await page.getByLabel('Channel').selectOption('TAKEAWAY');
+  const channel = page.getByRole('combobox', { name: 'Channel', exact: true });
+  await tabTo(channel, 'Channel');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(await selectFieldNative(channel)).toHaveValue('TAKEAWAY');
   const openedResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/restaurant/orders/open') &&

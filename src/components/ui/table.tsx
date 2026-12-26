@@ -2,18 +2,31 @@
 
 import * as React from 'react';
 
+import { useScrollOverflow } from './use-scroll-overflow';
 import { cn } from '@/lib/utils';
 
 function Table({
   className,
   containerProps,
+  scrollLabel,
   ...props
-}: React.ComponentProps<'table'> & { containerProps?: React.ComponentProps<'div'> }) {
+}: React.ComponentProps<'table'> & {
+  containerProps?: React.ComponentProps<'div'>;
+  scrollLabel?: string;
+}) {
+  const [measure, scrolls] = useScrollOverflow<HTMLDivElement>('horizontal');
   return (
     <div
+      ref={measure}
+      role={scrolls && scrollLabel ? 'region' : undefined}
+      aria-label={scrolls ? scrollLabel : undefined}
+      tabIndex={scrolls ? 0 : undefined}
       {...containerProps}
       data-slot="table-container"
-      className={cn('relative w-full overflow-x-auto', containerProps?.className)}
+      className={cn(
+        'relative w-full overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+        containerProps?.className
+      )}
     >
       <table
         data-slot="table"

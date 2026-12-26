@@ -15,6 +15,8 @@ export const restaurantE2eCredentials = {
     pin: '812736',
   },
   manager: { staffProfileId: 'staff_restaurant_e2e_manager', pin: '848484' },
+  // Alex is the second branch manager enrolled by the approval setup UI.
+  approver: { staffProfileId: 'staff_chai_chowk_alex' },
   pos: {
     deviceId: 'device_restaurant_e2e_pos',
     secret: 'rdk_restaurant_e2e_pos_local_ci_only',

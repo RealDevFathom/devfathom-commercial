@@ -18,6 +18,8 @@ import { Textarea } from '@/components/ui/textarea';
 import type { RestaurantStaffOption } from '@/components/restaurant/restaurant-staff-select';
 import { RestaurantStaffSelect } from '@/components/restaurant/restaurant-staff-select';
 
+import { ManagerApprovalField } from './manager-approval-field';
+
 export type OrderItem = {
   id: string;
   course: number;
@@ -133,12 +135,17 @@ export function OrderTicketPanel({
     setVoidError(null);
   }
 
+  function closeVoid() {
+    setManagerPin('');
+    setVoidItem(null);
+  }
+
   async function submitVoid(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!voidItem || !voidReason.trim() || pending) return;
     const postPrep = POST_PREP.has(voidItem.status);
     if (postPrep && (!managerId.trim() || !/^\d{4,8}$/.test(managerPin))) {
-      setVoidError('Select a manager and enter their 4–8 digit PIN.');
+      setVoidError('Select a manager and enter their PIN or authenticator code.');
       return;
     }
     if (
@@ -164,7 +171,7 @@ export function OrderTicketPanel({
           }
         : {}),
     });
-    if (succeeded) setVoidItem(null);
+    if (succeeded) closeVoid();
     else setVoidError('Void was not completed. Review the error and try again.');
   }
 
@@ -478,10 +485,13 @@ export function OrderTicketPanel({
       <Dialog
         open={Boolean(voidItem)}
         onOpenChange={(open) => {
-          if (!open && !pending) setVoidItem(null);
+          if (!open && !pending) closeVoid();
         }}
       >
-        <DialogContent showCloseButton={false} className="sm:max-w-lg">
+        <DialogContent
+          showCloseButton={false}
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        >
           <form onSubmit={submitVoid}>
             <DialogHeader>
               <DialogTitle>Void {voidItem?.name}</DialogTitle>
@@ -513,25 +523,19 @@ export function OrderTicketPanel({
                         (operator) => operator.id !== actingOperatorId || operator.canSelfApprove
                       )}
                       value={managerId}
-                      onChange={setManagerId}
+                      onChange={(id) => {
+                        setManagerId(id);
+                        setManagerPin('');
+                      }}
                       label="Approving manager"
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="manager-pin">Manager PIN</Label>
-                    <Input
-                      id="manager-pin"
-                      type="password"
-                      required
-                      inputMode="numeric"
-                      pattern="[0-9]{4,8}"
-                      minLength={4}
-                      maxLength={8}
-                      value={managerPin}
-                      onChange={(event) => setManagerPin(event.target.value.replace(/\D/g, ''))}
-                      className="h-11"
-                    />
-                  </div>
+                  <ManagerApprovalField
+                    id="manager-pin"
+                    value={managerPin}
+                    onChange={setManagerPin}
+                    required
+                  />
                   <div className="space-y-1.5">
                     <Label htmlFor="wastage-disposition">Wastage disposition</Label>
                     <StudioSelect
@@ -559,7 +563,7 @@ export function OrderTicketPanel({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setVoidItem(null)}
+                onClick={closeVoid}
                 disabled={pending}
                 className="h-11"
               >

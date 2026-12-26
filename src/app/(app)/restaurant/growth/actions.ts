@@ -6,6 +6,7 @@ import { appRouter } from '@/server/routers/_app';
 import {
   growthReadInput,
   growthReviewInput,
+  type GrowthGenerationResult,
   type GrowthView,
 } from '@/lib/restaurant/growth-review-contract';
 
@@ -40,9 +41,21 @@ export async function listGrowth(raw: unknown) {
     return { status: 'UNAVAILABLE' as const };
   }
 }
-export async function generateGrowth(raw: unknown) {
+export async function generateGrowth(raw: unknown): Promise<GrowthGenerationResult> {
   const { growthGenerateInput } = await import('@/lib/restaurant/growth-generation');
-  return appRouter
-    .createCaller(await createTRPCContext())
-    .restaurantGrowth.generate(growthGenerateInput.parse(raw));
+  const input = growthGenerateInput.safeParse(raw);
+  if (!input.success) return { error: 'INVALID' };
+  try {
+    return await appRouter
+      .createCaller(await createTRPCContext())
+      .restaurantGrowth.generate(input.data);
+  } catch (error) {
+    if (error instanceof TRPCError) {
+      if (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED') return { error: 'DENIED' };
+      if (error.code === 'CONFLICT') return { error: 'CONFLICT' };
+      if (error.code === 'BAD_REQUEST') return { error: 'INVALID' };
+    }
+    // A transport or database failure can leave the original write outcome unknown.
+    throw error;
+  }
 }
