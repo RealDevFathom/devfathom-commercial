@@ -37,7 +37,7 @@ export function PageTransition({
       className={className}
       initial={mounted && !still ? { opacity: 0, y: 10 } : false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: still ? 0 : 0.42, ease: easeOutExpo }}
+      transition={{ duration: still ? 0 : 0.3, ease: easeOutExpo }}
     >
       {children}
     </m.div>

@@ -58,6 +58,6 @@ describe('PageTransition', () => {
 
     expect(screen.getByText('Dashboard')).toHaveAttribute('data-motion-element', 'true');
     expect(motionProps.initial).toEqual({ opacity: 0, y: 10 });
-    expect(motionProps.transition).toMatchObject({ duration: 0.42 });
+    expect(motionProps.transition).toMatchObject({ duration: 0.3 });
   });
 });

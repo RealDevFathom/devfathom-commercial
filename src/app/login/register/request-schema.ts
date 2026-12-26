@@ -1,16 +1,21 @@
 import { z } from 'zod';
 const text = z.string().trim().min(1).max(200);
 const optional = z.string().trim().max(200).default('');
-export const workspaceRequestSchema = z
+const contact = {
+  companyName: text,
+  ownerName: text,
+  email: z
+    .email()
+    .max(254)
+    .transform((s) => s.toLowerCase()),
+  phone: text,
+  authorized: z.literal('on'),
+};
+
+const premisesRequest = z
   .object({
     vertical: z.enum(['pharmacy', 'restaurant', 'hotel']),
-    companyName: text,
-    ownerName: text,
-    email: z
-      .email()
-      .max(254)
-      .transform((s) => s.toLowerCase()),
-    phone: text,
+    ...contact,
     address: text,
     city: optional,
     branchName: optional,
@@ -32,7 +37,6 @@ export const workspaceRequestSchema = z
     rooms: optional,
     checkIn: optional,
     checkOut: optional,
-    authorized: z.literal('on'),
   })
   .superRefine((data, ctx) => {
     const requireField = (key: keyof typeof data) => {
@@ -99,3 +103,9 @@ export const workspaceRequestSchema = z
         ctx.addIssue({ code: 'custom', path: [key], message: 'Enter a valid time.' });
     }
   });
+
+// An agency request is a sales lead only. Strip unrelated premises, licence and branch data.
+export const workspaceRequestSchema = z.discriminatedUnion('vertical', [
+  z.object({ vertical: z.literal('agency'), ...contact }),
+  premisesRequest,
+]);

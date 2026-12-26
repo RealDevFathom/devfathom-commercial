@@ -501,6 +501,12 @@ describeIfDatabase('meeting occurrences, against PostgreSQL', () => {
       })
     );
     expect(asMember).toHaveLength(1);
+    const attendance = await deps.withTenantDb(ORGANIZATION_A, (db) =>
+      caller(db, { id: MEMBER_A, role: 'EMPLOYEE' }, ORGANIZATION_A).getAttendanceReport({
+        meetingId: meeting.id,
+      })
+    );
+    expect(attendance).toEqual({ heldOccurrences: 0, attendees: [] });
     // A join PATH, carrying the locator and nothing else.
     expect(asMember[0].joinPath).toBe(`/join/${asMember[0].publicId}`);
     expect(asMember[0].joinPath).not.toContain('secret');

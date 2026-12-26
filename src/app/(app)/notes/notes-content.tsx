@@ -31,6 +31,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { QueryError } from '@/components/ui/query-error';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc';
@@ -63,8 +64,8 @@ const SCOPE_LABELS: Record<Scope, string> = {
 
 const visibilityConfig: Record<Visibility, { icon: typeof Lock; label: string; bg: string }> = {
   PRIVATE: { icon: Lock, label: 'Private', bg: 'bg-muted text-muted-foreground' },
-  SHARED: { icon: Users, label: 'Shared', bg: 'bg-blue-500/10 text-blue-500' },
-  TEAM: { icon: Globe2, label: 'Team', bg: 'bg-emerald-500/10 text-emerald-500' },
+  SHARED: { icon: Users, label: 'Shared', bg: 'bg-muted text-foreground' },
+  TEAM: { icon: Globe2, label: 'Team', bg: 'bg-success/10 text-success' },
 };
 
 export interface NotesContentProps {
@@ -113,8 +114,8 @@ export function NotesContent({ selectedId, projectId, clientId, embedded }: Note
     placeholderData: (prev) => prev,
   });
 
-  const activeIsLoading = scope === 'mentions' ? mentionsResult.isLoading : listResult.isLoading;
-  const activeData = scope === 'mentions' ? mentionsResult.data : listResult.data;
+  const activeList = scope === 'mentions' ? mentionsResult : listResult;
+  const activeData = activeList.data;
 
   const createNote = trpc.notes.create.useMutation({
     onSuccess: (note) => {
@@ -210,7 +211,9 @@ export function NotesContent({ selectedId, projectId, clientId, embedded }: Note
 
           {/* List */}
           <div className="space-y-1.5">
-            {activeIsLoading ? (
+            {activeList.isError ? (
+              <QueryError subject="notes" onRetry={() => void activeList.refetch()} />
+            ) : activeList.isLoading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <Card key={i} className="border-border/60">
                   <CardContent className="p-3">
@@ -259,11 +262,16 @@ export function NotesContent({ selectedId, projectId, clientId, embedded }: Note
                 <p className="mt-1 text-sm text-muted-foreground">
                   Pick one from the list or create a new note to get started.
                 </p>
-                <p className="mt-3 max-w-sm text-xs text-muted-foreground/80">
-                  Tip: type <span className="rounded bg-muted px-1.5 py-0.5 font-mono">[[</span>{' '}
+                <p className="mt-3 max-w-sm text-xs text-muted-foreground">
+                  Tip: type{' '}
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                    [[
+                  </span>{' '}
                   inside any note to link to another note, or{' '}
-                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono">@name</span> to mention
-                  a teammate (they&rsquo;re notified on save if they can see the note).
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                    @name
+                  </span>{' '}
+                  to mention a teammate (they&rsquo;re notified on save if they can see the note).
                 </p>
               </CardContent>
             </Card>

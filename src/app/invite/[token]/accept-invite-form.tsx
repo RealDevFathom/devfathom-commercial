@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { PasswordInput } from '@/components/ui/password-input';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { signIn } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Check, X } from 'lucide-react';
@@ -32,6 +32,31 @@ export function AcceptInviteForm({ token }: { token: string }) {
   const [skillInput, setSkillInput] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
   const [error, setError] = useState('');
+
+  const [activation, setActivation] = useState<'idle' | 'signing-in' | 'manual'>('idle');
+
+  // The invitation is consumed once acceptance succeeds. A sign-in failure must
+  // never send someone back to the single-use form.
+  if (activation !== 'idle') {
+    return (
+      <div role="status" className="space-y-5">
+        <h1 className="text-2xl font-semibold tracking-tight text-text-strong">Account created</h1>
+        {activation === 'manual' ? (
+          <>
+            <p className="text-sm text-text-muted">
+              Sign in with your invitation email and the password you just set to open your
+              workspace.
+            </p>
+            <a className={buttonVariants({ size: 'touch' })} href="/login">
+              Go to sign in
+            </a>
+          </>
+        ) : (
+          <p className="text-sm text-text-muted">Signing you in…</p>
+        )}
+      </div>
+    );
+  }
 
   // Loading
   if (isLoading) {
@@ -104,25 +129,26 @@ export function AcceptInviteForm({ token }: { token: string }) {
         bio: bio || undefined,
         skills,
       });
-
-      const result = await signIn('credentials', {
-        email: data.email,
-        password,
-        redirect: false,
-      });
-
-      if (!result || result.error) {
-        // Account is activated but auto sign-in failed — send them to login.
-        router.push('/login');
-        router.refresh();
-        return;
-      }
-
-      router.push('/dashboard?landing=1');
-      router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+      return;
     }
+
+    setActivation('signing-in');
+    setPassword('');
+    setConfirm('');
+    const result = await signIn('credentials', {
+      email: data.email,
+      password,
+      redirect: false,
+    }).catch(() => null);
+
+    if (!result || result.error || result.ok === false) {
+      setActivation('manual');
+      return;
+    }
+    router.push('/dashboard?landing=1');
+    router.refresh();
   };
 
   return (

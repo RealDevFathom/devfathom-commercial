@@ -1,7 +1,7 @@
 import { Fragment, useId, useState } from 'react';
 import { format } from 'date-fns';
 import { Input } from '@/components/ui/input';
-import { TimePicker } from '@/components/ui/time-picker';
+import { TimePicker, formatTime12h } from '@/components/ui/time-picker';
 import { isMeetingTimeRangeValid, MEETING_TIME_ORDER_ERROR } from '@/lib/meetings/time-range';
 
 type Instants = { startTime: Date; endTime: Date };
@@ -84,6 +84,7 @@ export function MeetingTimeFields({
       {(['start', 'end'] as const).map((side) => {
         const end = side === 'end';
         const name = end ? 'End' : 'Start';
+        const timeValue = end ? value.endTime : value.startTime;
         const inputId = id + '-' + side;
         return (
           <Fragment key={side}>
@@ -117,8 +118,8 @@ export function MeetingTimeFields({
               </label>
               <TimePicker
                 id={inputId}
-                aria-label={name + ' time'}
-                value={end ? value.endTime : value.startTime}
+                aria-label={`${name} time, ${formatTime12h(timeValue) ?? 'Select time'}`}
+                value={timeValue}
                 onChange={(time) =>
                   onChange(end ? { ...value, endTime: time } : { ...value, startTime: time })
                 }

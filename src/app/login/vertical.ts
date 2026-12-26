@@ -32,7 +32,7 @@ export const verticalCopy = {
     lines: ['Your clients.', 'Your team.', 'One studio.'],
     description: 'Projects, clients and your team’s next decision, together in your workspace.',
     signIn: 'Sign in to continue your client and project work.',
-    setup: 'Request your workspace',
+    setup: 'Request an agency workspace',
     opening: 'Starting a new studio?',
   },
   pharmacy: {
