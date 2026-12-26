@@ -95,7 +95,7 @@ function clientRow(): Row {
 
 const findUnique = vi.fn(async (args: Args) => shape(clientRow(), args));
 const findMany = vi.fn(async (args: Args) => [shape(clientRow(), args)]);
-const groupBy = vi.fn(async () => []);
+const readRevenue = vi.fn(async () => []);
 const update = vi.fn();
 
 function caller(userId: string, role: 'ADMIN' | 'EMPLOYEE') {
@@ -103,7 +103,7 @@ function caller(userId: string, role: 'ADMIN' | 'EMPLOYEE') {
     db: {
       client: { findUnique, findMany, update, delete: update },
       project: { update },
-      invoice: { groupBy },
+      $queryRaw: readRevenue,
     },
     entitlements: { enabledModules: [] },
     session: {
@@ -169,7 +169,9 @@ describe('clients router — linked project visibility (DEV-839)', () => {
     const [outsider] = await caller('emp-3', 'EMPLOYEE').getAll();
     expect(outsider._count.projects).toBe(0);
 
+    expect(readRevenue).not.toHaveBeenCalled();
     const [admin] = await caller('admin-1', 'ADMIN').getAll();
+    expect(readRevenue).toHaveBeenCalledOnce();
     expect(admin._count.projects).toBe(2);
   });
 

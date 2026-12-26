@@ -41,6 +41,9 @@ import { trpc } from '@/lib/trpc';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
+import { QueryError } from '@/components/ui/query-error';
+import { daysUntilProjectDate, projectCalendarDate } from '@/lib/project-dates';
+import { useProjectAssignees } from './use-project-assignees';
 import { TaskDetailSheet } from './task-detail-sheet';
 
 const priorityColors: Record<string, string> = {
@@ -85,7 +88,12 @@ type TaskData = {
 export function KanbanBoardContent({ projectId, boardId }: { projectId: string; boardId: string }) {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
-  const { data: board, isLoading } = trpc.projects.getBoardWithTasks.useQuery({ boardId });
+  const {
+    data: board,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.projects.getBoardWithTasks.useQuery({ boardId });
   const [ownerPickerColumnId, setOwnerPickerColumnId] = useState<string | null>(null);
 
   // Replace the raw project/board ids in the topbar breadcrumb with their names.
@@ -142,7 +150,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
   const bulkRemoveLabelM = trpc.projects.removeLabelFromTask.useMutation();
   const bulkAssignM = trpc.projects.updateTaskAssignees.useMutation();
 
-  const { data: teamMembers } = trpc.projects.memberOptions.useQuery();
+  const teamMembers = useProjectAssignees(board?.project.members);
   const [addingToColumn, setAddingToColumn] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<{ id: string; opener: HTMLElement } | null>(
     null
@@ -332,15 +340,22 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
   const handleAddTask = useCallback(
     (columnId: string, title: string, assigneeIds: string[]) => {
-      createTask.mutate({ title, columnId, assigneeIds });
-      setAddingToColumn(null);
-      // IMP-PROJ-07: non-blocking warning if adding this task exceeds the limit.
-      const col = board?.columns.find((c) => c.id === columnId);
-      if (col?.wipLimit != null && col.tasks.length + 1 > col.wipLimit) {
-        setWipWarning(
-          `"${col.name}" is over its WIP limit (${col.tasks.length + 1}/${col.wipLimit}).`
-        );
-      }
+      if (createTask.isPending) return;
+      createTask.mutate(
+        { title, columnId, assigneeIds },
+        {
+          onSuccess: () => {
+            setAddingToColumn(null);
+            // IMP-PROJ-07: non-blocking warning if adding this task exceeds the limit.
+            const col = board?.columns.find((c) => c.id === columnId);
+            if (col?.wipLimit != null && col.tasks.length + 1 > col.wipLimit) {
+              setWipWarning(
+                `"${col.name}" is over its WIP limit (${col.tasks.length + 1}/${col.wipLimit}).`
+              );
+            }
+          },
+        }
+      );
     },
     [createTask, board, setAddingToColumn, setWipWarning]
   );
@@ -458,10 +473,12 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
   };
 
   if (isLoading) return <BoardSkeleton />;
-  if (!board) return null;
+  const loadError = isError && <QueryError subject="the board" onRetry={() => void refetch()} />;
+  if (!board) return loadError;
 
   return (
     <>
+      {loadError}
       <div className="flex h-full min-h-0 flex-col">
         {/* Header */}
         <div className="flex items-center justify-between mb-3 shrink-0">
@@ -615,7 +632,8 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                             {/* Drag handle */}
                             <div
                               {...colProvided.dragHandleProps}
-                              className="flex h-6 w-5 items-center justify-center rounded-md text-muted-foreground/0 group-hover/col:text-muted-foreground cursor-grab active:cursor-grabbing transition-colors shrink-0 mr-1"
+                              className="flex h-6 w-5 items-center justify-center rounded-md text-muted-foreground/0 group-hover/col:text-muted-foreground focus-visible:text-muted-foreground cursor-grab active:cursor-grabbing transition-colors shrink-0 mr-1"
+                              aria-label={`Reorder ${column.name} column`}
                               title="Drag to reorder"
                             >
                               <GripVertical className="h-3.5 w-3.5" />
@@ -693,7 +711,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                       'flex h-6 w-6 items-center justify-center rounded-md transition-all hover:bg-secondary hover:text-foreground',
                                       wipLimit != null || wipEditorColumnId === column.id
                                         ? 'text-muted-foreground'
-                                        : 'text-muted-foreground/0 group-hover/col:text-muted-foreground'
+                                        : 'text-muted-foreground/0 group-hover/col:text-muted-foreground focus-visible:text-muted-foreground'
                                     )}
                                     title={
                                       wipLimit != null ? `WIP limit: ${wipLimit}` : 'Set WIP limit'
@@ -703,13 +721,17 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                   </button>
                                   <button
                                     onClick={() => setDeletingColumnId(column.id)}
-                                    className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/0 group-hover/col:text-muted-foreground hover:!bg-red-500/10 hover:!text-red-500 transition-all"
+                                    className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/0 group-hover/col:text-muted-foreground focus-visible:text-muted-foreground hover:!bg-red-500/10 hover:!text-red-500 transition-all"
                                     title="Delete column"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
                                   <button
-                                    onClick={() => setAddingToColumn(column.id)}
+                                    disabled={createTask.isPending}
+                                    onClick={() => {
+                                      createTask.reset();
+                                      setAddingToColumn(column.id);
+                                    }}
                                     aria-label={`Add task to ${column.name}`}
                                     className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
                                   >
@@ -862,6 +884,8 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                     <AddTaskForm
                                       columnId={column.id}
                                       teamMembers={teamMembers}
+                                      pending={createTask.isPending}
+                                      error={createTask.error?.message}
                                       onAdd={handleAddTask}
                                       onCancel={() => setAddingToColumn(null)}
                                     />
@@ -1151,13 +1175,13 @@ const TaskCard = memo(function TaskCard({ task }: { task: TaskData }) {
             <span
               className={cn(
                 'flex items-center gap-1 text-[11px]',
-                new Date(task.dueDate) < new Date()
-                  ? 'text-red-500 font-medium'
+                daysUntilProjectDate(task.dueDate) < 0
+                  ? 'text-destructive font-medium'
                   : 'text-muted-foreground'
               )}
             >
               <Calendar className="h-3 w-3" />
-              {format(new Date(task.dueDate), 'MMM d')}
+              {format(projectCalendarDate(task.dueDate), 'MMM d')}
             </span>
           )}
 
@@ -1165,7 +1189,7 @@ const TaskCard = memo(function TaskCard({ task }: { task: TaskData }) {
             <span
               className={cn(
                 'flex items-center gap-1 text-[11px]',
-                completedItems === totalItems ? 'text-emerald-500' : 'text-muted-foreground'
+                completedItems === totalItems ? 'text-success' : 'text-muted-foreground'
               )}
             >
               <CheckSquare className="h-3 w-3" />
@@ -1221,11 +1245,15 @@ const TaskCard = memo(function TaskCard({ task }: { task: TaskData }) {
 function AddTaskForm({
   columnId,
   teamMembers,
+  pending,
+  error,
   onAdd,
   onCancel,
 }: {
   columnId: string;
   teamMembers: Array<{ id: string; name: string; avatar: string | null }> | undefined;
+  pending: boolean;
+  error?: string;
   onAdd: (columnId: string, title: string, assigneeIds: string[]) => void;
   onCancel: () => void;
 }) {
@@ -1233,7 +1261,7 @@ function AddTaskForm({
   const [assignees, setAssignees] = useState<string[]>([]);
 
   const submit = () => {
-    if (!title.trim()) return;
+    if (pending || !title.trim()) return;
     onAdd(columnId, title.trim(), assignees);
   };
 
@@ -1241,6 +1269,8 @@ function AddTaskForm({
     <div className="rounded-xl border border-primary/30 bg-card p-3 space-y-2">
       <input
         autoFocus
+        aria-label="Task title"
+        disabled={pending}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => {
@@ -1251,10 +1281,13 @@ function AddTaskForm({
         className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
       {/* Assignee picker */}
-      <div className="flex flex-wrap gap-1">
-        {teamMembers?.slice(0, 6).map((m) => (
+      <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto">
+        {teamMembers?.map((m) => (
           <button
             key={m.id}
+            disabled={pending}
+            aria-label={`Assign ${m.name}`}
+            aria-pressed={assignees.includes(m.id)}
             onClick={() =>
               setAssignees((prev) =>
                 prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
@@ -1275,15 +1308,21 @@ function AddTaskForm({
           </button>
         ))}
       </div>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
       <div className="flex items-center justify-between">
         <button
           onClick={submit}
-          disabled={!title.trim()}
+          disabled={pending || !title.trim()}
           className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
         >
           Add
         </button>
         <button
+          disabled={pending}
           aria-label="Cancel adding task"
           onClick={onCancel}
           className="text-muted-foreground hover:text-foreground"

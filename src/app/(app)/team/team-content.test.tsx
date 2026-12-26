@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verticalForModuleKey, type EntitlementView } from '@/lib/module-catalog';
 
@@ -263,6 +263,7 @@ describe('tenant department invitation', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Send Invite' }));
     act(() => state.invite.mutate.mock.calls[0][1].onError({ message: 'Forbidden' }));
+    expect(screen.getByRole('alert')).toHaveFocus();
     expect(screen.getByText('Forbidden')).toBeVisible();
     expect(
       selectFieldControl(
@@ -362,7 +363,8 @@ describe('vertical-aware invitation copy', () => {
       { id: 'role_manager', key: 'manager', name: 'Manager' },
       { id: 'role_pharmacist', key: 'pharmacist', name: 'Pharmacist' },
     ];
-    const { container } = render(<AddMemberModal onClose={vi.fn()} />);
+    render(<AddMemberModal onClose={vi.fn()} />);
+    const container = screen.getByRole('dialog', { name: 'Add Team Member' });
     const roleSelect = screen.getByLabelText('Role', {
       selector: ':not([data-select-field-native][aria-hidden="true"])',
     });
@@ -738,7 +740,7 @@ describe('pharmacy team without HR', () => {
     expect(state.invite.mutate).not.toHaveBeenCalled();
   });
 
-  it('opens the explicit invite action and refreshes workspace members after a successful invite', () => {
+  it('opens the explicit invite action and refreshes workspace members after a successful invite', async () => {
     const view = render(<TeamContent />);
     expect(screen.getByText('1 team member in this workspace.')).toBeVisible();
     expect(
@@ -777,6 +779,9 @@ describe('pharmacy team without HR', () => {
     expect(state.invalidateOverview).toHaveBeenCalledOnce();
     expect(screen.getByText('Invitation sent to ayesha@e2e.invalid')).toBeVisible();
     expect(state.directory).toHaveBeenCalledWith(undefined, { enabled: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // The invalidated overview returns the invitation, while the server layout's
     // entitlement snapshot remains unchanged for this client session.
@@ -848,7 +853,7 @@ describe('team heading count (QA pack 12)', () => {
       isLoading: false,
     } as never);
     render(<TeamContent />);
-    expect(screen.getByText('1 team member across 1 departments.')).toBeVisible();
+    expect(screen.getByText('1 team member across 1 department.')).toBeVisible();
   });
 });
 
@@ -876,6 +881,38 @@ describe('team directory accessibility', () => {
       ],
       isLoading: false,
     } as never);
+  });
+
+  it('reports directory errors without a false zero or empty prompt and can retry', () => {
+    const refetch = vi.fn();
+    state.directory.mockReturnValue({ isError: true, isLoading: false, refetch } as never);
+    render(<TeamContent />);
+    expect(screen.getByRole('alert')).toHaveTextContent('team members');
+    expect(screen.queryByText(/No team members found|0 team members/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps cached team members alongside the refresh error', () => {
+    const cached = state.directory();
+    state.directory.mockReturnValue({ ...cached, isError: true, refetch: vi.fn() } as never);
+    render(<TeamContent />);
+    expect(screen.getByRole('alert')).toHaveTextContent('team members');
+    expect(screen.getByRole('link', { name: /Casey Brooks/ })).toBeVisible();
+  });
+
+  it('names the invite dialog, fields and close action and restores focus on Escape', async () => {
+    render(<TeamContent />);
+    const button = screen.getByRole('button', { name: 'Add Member' });
+    button.focus();
+    fireEvent.click(button);
+    const dialog = screen.getByRole('dialog', { name: 'Add Team Member' });
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeVisible();
+    const name = within(dialog).getByLabelText(/Full Name/);
+    await waitFor(() => expect(name).toHaveFocus());
+    fireEvent.keyDown(name, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(button).toHaveFocus());
   });
 
   it('labels the department filter and matching card without changing the filter key', () => {

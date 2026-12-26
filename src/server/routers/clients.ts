@@ -72,18 +72,27 @@ export const clientsRouter = router({
       orderBy: { name: 'asc' },
     });
 
+    // Read receipts and status in one tenant-scoped statement. A settlement
+    // between two separate reads could count the open receipt and paid bill twice.
     const revenueByClient = finance
-      ? await ctx.db.invoice.groupBy({
-          by: ['clientId', 'currency'],
-          where: { status: 'PAID' },
-          _sum: { total: true },
-        })
+      ? await ctx.db.$queryRaw<
+          { clientId: string; currency: string; amount: Prisma.Decimal }[]
+        >(Prisma.sql`
+          SELECT i."clientId", i.currency::text AS currency,
+                 SUM(CASE WHEN i.status = 'PAID' THEN i.total ELSE p.paid END) AS amount
+            FROM invoices AS i
+            LEFT JOIN (
+              SELECT "invoiceId", SUM(amount) AS paid FROM payments GROUP BY "invoiceId"
+            ) AS p ON p."invoiceId" = i.id
+           WHERE i."clientId" IS NOT NULL
+             AND (i.status = 'PAID' OR (i.status IN ('SENT', 'OVERDUE') AND p.paid > 0))
+           GROUP BY i."clientId", i.currency
+        `)
       : [];
     const revenueMap = new Map<string, Array<{ currency: string; amount: number }>>();
     for (const row of revenueByClient) {
-      if (row.clientId == null) continue;
       const totals = revenueMap.get(row.clientId) ?? [];
-      totals.push({ currency: row.currency, amount: Number(row._sum.total ?? 0) });
+      totals.push({ currency: row.currency, amount: Number(row.amount) });
       revenueMap.set(row.clientId, totals);
     }
 
@@ -129,7 +138,10 @@ export const clientsRouter = router({
         invoices: {
           take: finance ? undefined : 0,
           orderBy: { createdAt: 'desc' },
-          include: { project: projects && { select: { id: true, name: true } } },
+          include: {
+            project: projects && { select: { id: true, name: true } },
+            payments: finance && { select: { amount: true } },
+          },
         },
         documents: {
           include: { uploadedBy: { select: { id: true, name: true } } },

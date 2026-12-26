@@ -80,7 +80,9 @@ function SetupGuide({ vertical }: { vertical: LoginVertical }) {
   if (vertical === 'default' || vertical === 'agency') {
     return (
       <p className="mt-10 text-sm leading-7 text-text-on-accent">
-        Choose your workspace type, or ask your workspace admin for an account invitation.
+        {vertical === 'agency'
+          ? 'Tell us about your studio. A DevFathom admin reviews your request before inviting you to set up your account.'
+          : 'Choose your workspace type, or ask your workspace admin for an account invitation.'}
       </p>
     );
   }

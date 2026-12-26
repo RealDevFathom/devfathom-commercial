@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useCallback, memo } from 'react';
+import { useState, useMemo, useId, memo } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -20,7 +20,17 @@ import {
   UserX,
   ChevronDown,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { isAdmin } from '@/lib/authz';
+import { QueryError } from '@/components/ui/query-error';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
@@ -38,9 +48,23 @@ const recurrenceLabels: Record<string, string> = {
   monthly: 'Monthly',
 };
 
+type Deletion = { id: string; title: string; recurring: boolean; invited: number };
+
+function refreshMeeting(utils: ReturnType<typeof trpc.useUtils>, id?: string) {
+  void utils.meetings.getUpcoming.invalidate();
+  void utils.meetings.getPast.invalidate();
+  if (id) {
+    void utils.meetings.getById.invalidate({ id });
+    void utils.meetings.getOccurrences.invalidate({ meetingId: id });
+    void utils.meetings.getAttendanceReport.invalidate({ meetingId: id });
+  }
+}
+
 export function MeetingsContent() {
   const utils = trpc.useUtils();
-  const { data: upcoming, isLoading: loadingUpcoming } = trpc.meetings.getUpcoming.useQuery();
+  const upcomingQuery = trpc.meetings.getUpcoming.useQuery();
+  const { data: upcoming, isLoading: loadingUpcoming } = upcomingQuery;
+  const [deletion, setDeletion] = useState<Deletion | null>(null);
   // Past is retrieved server-side, one bounded page at a time, and paginates
   // independently of Upcoming (#44). It used to be derived client-side from
   // `getAll`, which is ordered furthest-future first: on a busy calendar every
@@ -48,31 +72,33 @@ export function MeetingsContent() {
   // had paged through the whole future calendar.
   const {
     data: pastPages,
+    isError: pastError,
+    isFetchNextPageError,
+    refetch: retryPast,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
   } = trpc.meetings.getPast.useInfiniteQuery({}, { getNextPageParam: (last) => last.nextCursor });
-  const { data: team } = trpc.meetings.memberOptions.useQuery();
+  const {
+    data: team,
+    isError: teamError,
+    refetch: retryTeam,
+  } = trpc.meetings.memberOptions.useQuery();
 
   const deleteMeeting = trpc.meetings.delete.useMutation({
-    onSuccess: () => {
-      utils.meetings.getUpcoming.invalidate();
-      utils.meetings.getPast.invalidate();
+    onSuccess: (_, { id }) => {
+      setDeletion(null);
+      refreshMeeting(utils, id);
     },
   });
   const createMeeting = trpc.meetings.create.useMutation({
     onSuccess: () => {
-      utils.meetings.getUpcoming.invalidate();
-      utils.meetings.getPast.invalidate();
+      refreshMeeting(utils);
       setShowCreate(false);
     },
   });
 
   const [showCreate, setShowCreate] = useState(false);
-
-  // Stable delete handler so memoized MeetingCards don't re-render when an
-  // unrelated piece of parent state changes. mutate is referentially stable.
-  const handleDelete = useCallback((id: string) => deleteMeeting.mutate({ id }), [deleteMeeting]);
 
   const pastMeetings = useMemo(() => pastPages?.pages.flatMap((p) => p.items) ?? [], [pastPages]);
 
@@ -82,7 +108,10 @@ export function MeetingsContent() {
         eyebrow="WORKSPACE"
         heading="Meetings"
         description={
-          <>{upcoming?.length ?? 0} upcoming &middot; Schedule and manage your meetings.</>
+          <>
+            {upcoming && !upcomingQuery.isError && `${upcoming.length} upcoming · `}Schedule and
+            manage your meetings.
+          </>
         }
         actions={
           <Button size="lg" onClick={() => setShowCreate(true)}>
@@ -91,6 +120,64 @@ export function MeetingsContent() {
         }
       />
 
+      <Dialog
+        open={deletion !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteMeeting.isPending) {
+            setDeletion(null);
+            deleteMeeting.reset();
+          }
+        }}
+      >
+        <DialogContent showCloseButton={!deleteMeeting.isPending}>
+          <DialogHeader>
+            <DialogTitle>
+              {deletion?.recurring ? 'Delete meeting series?' : 'Delete meeting?'}
+            </DialogTitle>
+            <DialogDescription className="break-words">
+              This will remove {deletion?.recurring ? 'all occurrences of ' : ''}“{deletion?.title}”
+              for everyone invited ({deletion?.invited}). You can’t undo this.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteMeeting.isError && (
+            <p role="alert" className="text-sm text-destructive">
+              The meeting could not be deleted. Try again.
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              size="touch"
+              variant="outline"
+              disabled={deleteMeeting.isPending}
+              onClick={() => {
+                setDeletion(null);
+                deleteMeeting.reset();
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="touch"
+              variant="destructive"
+              disabled={deleteMeeting.isPending}
+              onClick={() => deletion && deleteMeeting.mutate({ id: deletion.id })}
+            >
+              {deleteMeeting.isPending
+                ? 'Deleting…'
+                : deletion?.recurring
+                  ? 'Delete series'
+                  : 'Delete meeting'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {teamError && <QueryError subject="meeting attendees" onRetry={() => void retryTeam()} />}
+      {showCreate && createMeeting.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          We couldn’t schedule the meeting. Check the details and try again.
+        </p>
+      )}
       {/* Create form */}
       {showCreate && (
         <CreateMeetingForm
@@ -109,7 +196,9 @@ export function MeetingsContent() {
           </div>
           Upcoming
         </h2>
-        {loadingUpcoming ? (
+        {upcomingQuery.isError ? (
+          <QueryError subject="upcoming meetings" onRetry={() => void upcomingQuery.refetch()} />
+        ) : loadingUpcoming ? (
           <div className="space-y-3">
             {Array.from({ length: 3 }).map((_, i) => (
               <Skeleton key={i} className="h-20 w-full rounded-xl" />
@@ -129,7 +218,7 @@ export function MeetingsContent() {
         ) : (
           <div className="space-y-3">
             {upcoming.map((m) => (
-              <MeetingCard key={m.id} meeting={m} onDelete={handleDelete} team={team} />
+              <MeetingCard key={m.id} meeting={m} onDelete={setDeletion} team={team} />
             ))}
           </div>
         )}
@@ -138,6 +227,12 @@ export function MeetingsContent() {
       {/* Past meetings — their own server-side query and their own cursor, so
           the first page holds past meetings however large the future calendar
           is, and paging through them leaves Upcoming untouched. */}
+      {pastError && (
+        <QueryError
+          subject="past meetings"
+          onRetry={() => void (isFetchNextPageError ? fetchNextPage() : retryPast())}
+        />
+      )}
       {(pastMeetings.length > 0 || hasNextPage) && (
         <div>
           <h2 className="font-display text-[15px] font-semibold text-muted-foreground mb-3 flex items-center gap-2">
@@ -148,10 +243,10 @@ export function MeetingsContent() {
           </h2>
           <div className="space-y-2">
             {pastMeetings.map((m) => (
-              <MeetingCard key={m.id} meeting={m} onDelete={handleDelete} isPast />
+              <MeetingCard key={m.id} meeting={m} onDelete={setDeletion} isPast />
             ))}
           </div>
-          {hasNextPage && (
+          {hasNextPage && !pastError && (
             <div className="mt-3 flex flex-col items-center gap-1.5">
               <p className="text-xs text-muted-foreground">
                 {pastMeetings.length} past meetings loaded — more remain.
@@ -195,6 +290,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
   isPending: boolean;
   team?: Array<{ id: string; name: string; avatar: string | null }>;
 }) {
+  const formId = useId();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const times = useMeetingTimes();
@@ -223,15 +319,21 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
             <Video className="h-4 w-4 text-primary" /> New Meeting
           </h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <Button variant="ghost" size="icon" aria-label="Close meeting form" onClick={onClose}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Title *</label>
+            <label
+              htmlFor={formId + '-title'}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Title *
+            </label>
             <input
+              id={formId + '-title'}
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -240,8 +342,14 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Location</label>
+            <label
+              htmlFor={formId + '-location'}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Location
+            </label>
             <input
+              id={formId + '-location'}
               value={location}
               onChange={(e) => setLocation(e.target.value)}
               placeholder="Google Meet, Zoom, Office..."
@@ -251,8 +359,14 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Description</label>
+          <label
+            htmlFor={formId + '-description'}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Description
+          </label>
           <input
+            id={formId + '-description'}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="What's this meeting about?"
@@ -265,7 +379,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
         {/* Recurrence */}
         <div>
           <label className="block text-xs font-medium text-foreground mb-1.5">Repeat</label>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             {[
               { value: '' as const, label: 'One-time' },
               { value: 'daily' as const, label: 'Daily' },
@@ -275,6 +389,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
             ].map((opt) => (
               <button
                 key={opt.value}
+                aria-pressed={recurrence === opt.value}
                 onClick={() => setRecurrence(opt.value)}
                 className={cn(
                   'rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors',
@@ -299,6 +414,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
               {team.map((m) => (
                 <button
                   key={m.id}
+                  aria-pressed={attendeeIds.includes(m.id)}
                   onClick={() =>
                     setAttendeeIds((prev) =>
                       prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
@@ -355,6 +471,7 @@ const MeetingCard = memo(function MeetingCard({
 }: {
   meeting: {
     id: string;
+    createdById: string | null;
     title: string;
     description: string | null;
     startTime: Date;
@@ -366,13 +483,16 @@ const MeetingCard = memo(function MeetingCard({
       user: { id: string; name: string; avatar: string | null };
     }>;
   };
-  onDelete: (id: string) => void;
+  onDelete: (meeting: Deletion) => void;
   isPast?: boolean;
   team?: Array<{ id: string; name: string; avatar: string | null }>;
 }) {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
+  const formId = useId();
   const currentUserId = session?.user?.id;
+  const canManage =
+    isAdmin(session?.user?.role) || (currentUserId && meeting.createdById === currentUserId);
   const [isEditing, setIsEditing] = useState(false);
   const [showAttendance, setShowAttendance] = useState(false);
   const [renderedAt] = useState(() => Date.now());
@@ -387,9 +507,8 @@ const MeetingCard = memo(function MeetingCard({
   const [eAttendees, setEAttendees] = useState<string[]>([]);
 
   const updateMeeting = trpc.meetings.update.useMutation({
-    onSuccess: () => {
-      utils.meetings.getUpcoming.invalidate();
-      utils.meetings.getPast.invalidate();
+    onSuccess: (_, { id }) => {
+      refreshMeeting(utils, id);
       setIsEditing(false);
     },
   });
@@ -413,7 +532,7 @@ const MeetingCard = memo(function MeetingCard({
           joinedAt
         );
         const punctuality = p
-          ? { label: p.label, tone: p.isOnTime ? 'text-emerald-500' : 'text-amber-500' }
+          ? { label: p.label, tone: p.isOnTime ? 'text-success' : 'text-warning' }
           : null;
         return { user: a.user, joined, joinedAt, punctuality };
       }),
@@ -447,9 +566,15 @@ const MeetingCard = memo(function MeetingCard({
     return (
       <Card className="border-primary/20">
         <CardContent className="p-4 space-y-3">
+          {updateMeeting.isError && (
+            <p role="alert" className="text-sm text-destructive">
+              We couldn’t save the changes. Check the details and try again.
+            </p>
+          )}
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-foreground">Edit Meeting</h3>
             <button
+              aria-label="Close meeting editor"
               onClick={() => setIsEditing(false)}
               className="text-muted-foreground hover:text-foreground"
             >
@@ -458,16 +583,28 @@ const MeetingCard = memo(function MeetingCard({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Title</label>
+              <label
+                htmlFor={formId + '-title'}
+                className="block text-[10px] font-medium text-foreground mb-1"
+              >
+                Title
+              </label>
               <input
+                id={formId + '-title'}
                 value={eTitle}
                 onChange={(e) => setETitle(e.target.value)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Location</label>
+              <label
+                htmlFor={formId + '-location'}
+                className="block text-[10px] font-medium text-foreground mb-1"
+              >
+                Location
+              </label>
               <input
+                id={formId + '-location'}
                 value={eLoc}
                 onChange={(e) => setELoc(e.target.value)}
                 placeholder="Google Meet..."
@@ -478,7 +615,7 @@ const MeetingCard = memo(function MeetingCard({
           <MeetingTimeFields {...times.fields} />
           <div>
             <label className="block text-[10px] font-medium text-foreground mb-1">Repeat</label>
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
               {[
                 { value: '' as const, label: 'Once' },
                 { value: 'daily' as const, label: 'Daily' },
@@ -488,6 +625,7 @@ const MeetingCard = memo(function MeetingCard({
               ].map((opt) => (
                 <button
                   key={opt.value}
+                  aria-pressed={eRecurrence === opt.value}
                   onClick={() => setERecurrence(opt.value)}
                   className={cn(
                     'rounded-md px-2 py-1 text-[10px] font-medium transition-colors',
@@ -510,6 +648,7 @@ const MeetingCard = memo(function MeetingCard({
                 {team.map((m) => (
                   <button
                     key={m.id}
+                    aria-pressed={eAttendees.includes(m.id)}
                     onClick={() =>
                       setEAttendees((prev) =>
                         prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
@@ -561,11 +700,10 @@ const MeetingCard = memo(function MeetingCard({
   return (
     <div
       className={cn(
-        'group rounded-xl border border-border/60 bg-card transition-colors hover:border-border',
-        isPast && 'opacity-60'
+        'rounded-xl border border-border-subtle bg-card transition-colors hover:border-border'
       )}
     >
-      <div className="flex items-center gap-4 p-4">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 p-4 lg:flex lg:gap-4">
         <div className="shrink-0 w-20 text-center">
           <p
             className={cn('text-xs font-medium', isPast ? 'text-muted-foreground' : 'text-primary')}
@@ -580,14 +718,14 @@ const MeetingCard = memo(function MeetingCard({
           </p>
         </div>
 
-        <div className="h-10 w-px bg-border/60" />
+        <div className="hidden h-10 w-px bg-border lg:block" />
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               href={`/meetings/${meeting.id}`}
               className={cn(
-                'text-sm font-semibold truncate hover:underline',
+                'min-w-0 wrap-anywhere text-sm font-semibold hover:underline',
                 isPast ? 'text-muted-foreground' : 'text-foreground'
               )}
               title="View meeting & attendance report"
@@ -595,22 +733,23 @@ const MeetingCard = memo(function MeetingCard({
               {meeting.title}
             </Link>
             {meeting.recurrence && (
-              <span className="rounded-md bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-500 shrink-0 flex items-center gap-0.5">
+              <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground shrink-0 flex items-center gap-0.5">
                 <RefreshCw className="h-2.5 w-2.5" />
                 {recurrenceLabels[meeting.recurrence] || meeting.recurrence}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 mt-1 text-xs text-muted-foreground">
             {meeting.location && (
-              <span className="flex items-center gap-1">
+              <span className="flex min-w-0 items-center gap-1 wrap-anywhere">
                 <MapPin className="h-3 w-3" />
                 {meeting.location}
               </span>
             )}
             <button
               onClick={() => setShowAttendance((v) => !v)}
-              className="flex items-center gap-1 hover:text-foreground transition-colors"
+              aria-expanded={showAttendance}
+              className="flex min-h-11 items-center gap-1 hover:text-foreground transition-colors"
               title="Show attendance"
             >
               <Users className="h-3 w-3" />
@@ -625,7 +764,7 @@ const MeetingCard = memo(function MeetingCard({
           )}
         </div>
 
-        <div className="hidden sm:flex -space-x-1.5 shrink-0">
+        <div className="hidden lg:flex -space-x-1.5 shrink-0">
           {meeting.attendees.slice(0, 4).map((a) => {
             const joined = !!a.joinedAt;
             return (
@@ -633,7 +772,7 @@ const MeetingCard = memo(function MeetingCard({
                 <Avatar
                   className={cn(
                     'h-7 w-7 border-2 transition-colors',
-                    joined ? 'border-emerald-500' : 'border-card'
+                    joined ? 'border-success' : 'border-card'
                   )}
                   title={
                     joined
@@ -647,8 +786,8 @@ const MeetingCard = memo(function MeetingCard({
                   </AvatarFallback>
                 </Avatar>
                 {joined && (
-                  <div className="absolute -bottom-0.5 -right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-emerald-500 ring-2 ring-card">
-                    <Check className="h-2 w-2 text-white" strokeWidth={3} />
+                  <div className="absolute -bottom-0.5 -right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-success ring-2 ring-card">
+                    <Check className="h-2 w-2 text-success-foreground" strokeWidth={3} />
                   </div>
                 )}
               </div>
@@ -661,39 +800,45 @@ const MeetingCard = memo(function MeetingCard({
           )}
         </div>
 
-        {/* Sends an attendee to the occurrence list, because the room is
-            occurrence-scoped and the series alone does not name one. */}
-        {(() => {
-          const isAttendee = meeting.attendees.some((a) => a.user.id === currentUserId);
-          const hasEnded = renderedAt >= end.getTime();
-          if (!isAttendee || hasEnded) return null;
-          return (
+        <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {!isPast && meeting.attendees.some((a) => a.user.id === currentUserId) && (
             <Link
               href={`/meetings/${meeting.id}#occurrences`}
-              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
-              title="Join in-app video call"
+              className={buttonVariants({ size: 'touch' })}
             >
-              <Video className="h-3.5 w-3.5" />
-              Join call
+              <Calendar className="size-4" /> View schedule
             </Link>
-          );
-        })()}
-
-        <div className="flex items-center gap-0.5">
-          <button
-            onClick={startEdit}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground/0 group-hover:text-muted-foreground hover:!bg-secondary hover:!text-foreground transition-all shrink-0"
-            title="Edit"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={() => onDelete(meeting.id)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
-            title="Delete"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          )}
+          {canManage && (
+            <>
+              <Button
+                variant="ghost"
+                size="touch"
+                onClick={startEdit}
+                title="Edit"
+                aria-label={`Edit ${meeting.title}`}
+              >
+                <Pencil />
+              </Button>
+              <Button
+                variant="ghost"
+                size="touch"
+                className="text-destructive"
+                onClick={() =>
+                  onDelete({
+                    id: meeting.id,
+                    title: meeting.title,
+                    recurring: !!meeting.recurrence,
+                    invited: totalCount,
+                  })
+                }
+                title="Delete"
+                aria-label={`Delete ${meeting.title}`}
+              >
+                <Trash2 />
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -710,9 +855,7 @@ const MeetingCard = memo(function MeetingCard({
                   key={user.id}
                   className={cn(
                     'flex items-center gap-2.5 rounded-lg border px-2.5 py-1.5',
-                    joined
-                      ? 'border-emerald-500/20 bg-emerald-500/5'
-                      : 'border-border/60 bg-background/50'
+                    joined ? 'border-success/20 bg-success/5' : 'border-border/60 bg-background/50'
                   )}
                 >
                   <Avatar className="h-6 w-6">
@@ -732,7 +875,7 @@ const MeetingCard = memo(function MeetingCard({
                       <span className="text-[10px] text-muted-foreground tabular-nums">
                         {format(joinedAt!, 'h:mm a')}
                       </span>
-                      <UserCheck className="h-3 w-3 text-emerald-500 shrink-0" />
+                      <UserCheck className="h-3 w-3 text-success shrink-0" />
                     </>
                   ) : (
                     <>

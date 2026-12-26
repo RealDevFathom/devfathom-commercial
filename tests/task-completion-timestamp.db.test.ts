@@ -8,10 +8,12 @@ const url = process.env.DATABASE_URL;
 // The schema owner builds the fixture and applies the migration; every checked
 // behaviour runs on the restricted runtime connection (`url`) under forced RLS.
 const ownerUrl = process.env.OWNER_DATABASE_URL;
-const migration = readFileSync(
-  'prisma/migrations/20261115120000_task_completion_timestamp/migration.sql',
-  'utf8'
-);
+const migration = [
+  '20261115120000_task_completion_timestamp',
+  '20270112000200_agency_task_completion_utc',
+]
+  .map((name) => readFileSync(`prisma/migrations/${name}/migration.sql`, 'utf8'))
+  .join('\n');
 
 (url ? describe : describe.skip)('task completion migration and model invariant', () => {
   it('tracks every writer, preserves edits, clears reopenings and never backfills from updatedAt', async () => {
@@ -106,7 +108,7 @@ const migration = readFileSync(
 });
 
 (url ? describe : describe.skip)('task completion invariant on the migrated tables', () => {
-  it('records and clears completion for the restricted runtime role', async () => {
+  it.each(['UTC', 'Asia/Karachi'])('stores UTC completion in %s', async (zone) => {
     const client = new Client({ connectionString: url });
     const id = (name: string) => `${name}_${randomUUID().replaceAll('-', '')}`;
     const [org, user, project, board, todo, done, task] = [
@@ -121,8 +123,11 @@ const migration = readFileSync(
     const completion = async () =>
       (await client.query('SELECT "completedAt" FROM tasks WHERE id = $1', [task])).rows[0]
         .completedAt;
+    // Compare against the same statement at the precision used by Prisma.
+    const utcTime =
+      "RETURNING (statement_timestamp() AT TIME ZONE 'UTC')::timestamp(3) AS expected";
     const move = (column: string) =>
-      client.query('UPDATE tasks SET "columnId" = $1 WHERE id = $2', [column, task]);
+      client.query(`UPDATE tasks SET "columnId" = $1 WHERE id = $2 ${utcTime}`, [column, task]);
     await client.connect();
     try {
       const {
@@ -133,6 +138,7 @@ const migration = readFileSync(
       expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
       await client.query('BEGIN');
       await client.query('SET LOCAL search_path TO public');
+      await client.query("SELECT set_config('TimeZone', $1, true)", [zone]);
       // Only creating the organization row needs platform scope.
       await client.query("SELECT set_config('app.is_platform_admin', 'true', true)");
       await client.query(
@@ -179,15 +185,18 @@ const migration = readFileSync(
       );
 
       expect(await completion()).toBeNull();
-      await move(done);
-      expect(await completion()).toBeInstanceOf(Date);
+      const moved = await move(done);
+      expect(await completion()).toEqual(moved.rows[0].expected);
       await move(todo);
       expect(await completion()).toBeNull();
       await move(done);
       await client.query(`UPDATE columns SET name = 'Reopened' WHERE id = $1`, [done]);
       expect(await completion()).toBeNull();
-      await client.query(`UPDATE columns SET name = 'Done' WHERE id = $1`, [done]);
-      expect(await completion()).toBeInstanceOf(Date);
+      const renamed = await client.query(
+        `UPDATE columns SET name = 'Done' WHERE id = $1 ${utcTime}`,
+        [done]
+      );
+      expect(await completion()).toEqual(renamed.rows[0].expected);
     } finally {
       await client.query('ROLLBACK');
       await client.end();

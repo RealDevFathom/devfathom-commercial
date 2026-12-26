@@ -36,7 +36,9 @@ import type { inferRouterOutputs } from '@trpc/server';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import type { AppRouter } from '@/server/routers/_app';
-import { format } from 'date-fns';
+import { formatDateRange } from '@/lib/team/leave-dates';
+import { StatusPill } from '@/components/ui/status-pill';
+import { QueryError } from '@/components/ui/query-error';
 
 type RouterOutputs = inferRouterOutputs<AppRouter>;
 type Cycle = RouterOutputs['reviews']['listCycles'][number];
@@ -124,7 +126,16 @@ function CyclesList({
 
   const setStatus = (cycle: Cycle) => {
     const mut = cycle.status === 'OPEN' ? toggle : reopen;
-    mut.mutate({ id: cycle.id }, { onSuccess: () => utils.reviews.listCycles.invalidate() });
+    mut.mutate(
+      { id: cycle.id },
+      {
+        onSuccess: () => {
+          void utils.reviews.listCycles.invalidate();
+          void utils.reviews.myReviews.invalidate();
+          void utils.reviews.listReviews.invalidate({ cycleId: cycle.id });
+        },
+      }
+    );
   };
 
   return (
@@ -157,7 +168,7 @@ function CyclesList({
           ) : (
             <div className="divide-y divide-border/60">
               {cycles.map((cycle) => (
-                <div key={cycle.id} className="flex items-center gap-4 px-6 py-4">
+                <div key={cycle.id} className="flex flex-wrap items-center gap-3 px-4 py-4 sm:px-6">
                   <button
                     onClick={() => onOpen(cycle.id)}
                     className="flex-1 min-w-0 text-left group"
@@ -166,9 +177,8 @@ function CyclesList({
                       {cycle.name}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {format(new Date(cycle.startDate), 'MMM d')} –{' '}
-                      {format(new Date(cycle.endDate), 'MMM d, yyyy')} · {cycle._count.reviews}{' '}
-                      review{cycle._count.reviews !== 1 ? 's' : ''}
+                      {formatDateRange(cycle)} · {cycle._count.reviews} review
+                      {cycle._count.reviews !== 1 ? 's' : ''}
                     </p>
                   </button>
                   <StatusBadge status={cycle.status} />
@@ -239,28 +249,43 @@ function CreateCycleDialog({ open, onClose }: { open: boolean; onClose: () => vo
 
         <div className="space-y-4">
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">Name</label>
+            <label htmlFor="review-name" className="mb-1 block text-xs font-medium text-foreground">
+              Name
+            </label>
             <Input
+              id="review-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. H1 2026 Performance Review"
               disabled={create.isPending}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">Start date</label>
+              <label
+                htmlFor="review-startDate"
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                Start date
+              </label>
               <Input
                 type="date"
+                id="review-startDate"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 disabled={create.isPending}
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-foreground">End date</label>
+              <label
+                htmlFor="review-endDate"
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                End date
+              </label>
               <Input
                 type="date"
+                id="review-endDate"
                 value={endDate}
                 min={startDate || undefined}
                 onChange={(e) => setEndDate(e.target.value)}
@@ -312,7 +337,7 @@ function CycleDetail({ cycle, onBack }: { cycle: Cycle; onBack: () => void }) {
         <ChevronLeft className="h-4 w-4" /> All cycles
       </button>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <h2 className="font-display text-lg font-semibold text-foreground">{cycle.name}</h2>
         <StatusBadge status={cycle.status} />
       </div>
@@ -340,11 +365,14 @@ function CycleDetail({ cycle, onBack }: { cycle: Cycle; onBack: () => void }) {
           ) : (
             <div className="divide-y divide-border/60">
               {reviews.map((r) => (
-                <div key={r.id} className="flex items-center gap-4 px-6 py-3.5">
+                <div
+                  key={r.id}
+                  className="grid min-w-0 grid-cols-1 items-center gap-3 px-4 py-3.5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
+                >
                   <PersonChip name={r.subject.name} avatar={r.subject.avatar} sub="subject" />
-                  <span className="text-xs text-muted-foreground">reviewed by</span>
+                  <span className="hidden text-xs text-text-muted lg:inline">reviewed by</span>
                   <PersonChip name={r.reviewer.name} avatar={r.reviewer.avatar} sub="reviewer" />
-                  <div className="ml-auto flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     {r.status === 'SUBMITTED' && r.rating != null && <Stars value={r.rating} />}
                     <StatusBadge status={r.status} />
                   </div>
@@ -449,11 +477,24 @@ function AssignReviewerForm({ cycleId }: { cycleId: string }) {
    My reviews (everyone) — reviews to fill + feedback about me
    ============================================================ */
 function MyReviewsPanel() {
-  const { data, isLoading } = trpc.reviews.myReviews.useQuery();
-  const [fillTarget, setFillTarget] = useState<ReviewRow | null>(null);
+  // Another manager can close the cycle while this tab is in the background.
+  const { data, isLoading, isError, isFetching, refetch } = trpc.reviews.myReviews.useQuery(
+    undefined,
+    {
+      staleTime: 0,
+      refetchOnWindowFocus: true,
+    }
+  );
+  const [fillId, setFillId] = useState<string | null>(null);
 
   const toComplete = useMemo(
-    () => data?.assigned.filter((r) => r.status === 'DRAFT') ?? [],
+    () => data?.assigned.filter((r) => r.status === 'DRAFT' && r.cycle.status === 'OPEN') ?? [],
+    [data]
+  );
+  // Retain a mounted form if its cycle closes so the author can copy their draft.
+  const fillTarget = data?.assigned.find((r) => r.id === fillId && r.status === 'DRAFT') ?? null;
+  const closedDrafts = useMemo(
+    () => data?.assigned.filter((r) => r.status === 'DRAFT' && r.cycle.status === 'CLOSED') ?? [],
     [data]
   );
   const submittedByMe = useMemo(
@@ -461,6 +502,7 @@ function MyReviewsPanel() {
     [data]
   );
 
+  if (isError && !data) return <QueryError subject="your reviews" onRetry={() => void refetch()} />;
   if (isLoading) {
     return (
       <div className="space-y-3">
@@ -473,12 +515,13 @@ function MyReviewsPanel() {
 
   return (
     <div className="space-y-6">
+      {isError && <QueryError subject="your reviews" onRetry={() => void refetch()} />}
       {/* To complete */}
       <Card className="border-border/60">
         <CardHeader className="pb-2">
           <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-500/10">
-              <ClipboardList className="h-3.5 w-3.5 text-amber-500" />
+            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/10">
+              <ClipboardList className="h-3.5 w-3.5 text-warning" />
             </div>
             Reviews to complete
           </CardTitle>
@@ -489,9 +532,14 @@ function MyReviewsPanel() {
           ) : (
             <div className="divide-y divide-border/60">
               {toComplete.map((r) => (
-                <div key={r.id} className="flex items-center gap-4 px-6 py-3.5">
+                <div key={r.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:px-6">
                   <PersonChip name={r.subject.name} avatar={r.subject.avatar} sub={r.cycle.name} />
-                  <Button size="sm" className="ml-auto" onClick={() => setFillTarget(r)}>
+                  <Button
+                    size="sm"
+                    className="ml-auto"
+                    disabled={isFetching || isError}
+                    onClick={() => setFillId(r.id)}
+                  >
                     Fill review
                   </Button>
                 </div>
@@ -501,13 +549,32 @@ function MyReviewsPanel() {
         </CardContent>
       </Card>
 
+      {closedDrafts.length > 0 && (
+        <Card className="border-border/60">
+          <CardHeader className="pb-2">
+            <CardTitle>Unsubmitted reviews</CardTitle>
+            <p className="text-sm text-text-muted">
+              These cycles are closed. You can only submit a review if the cycle reopens.
+            </p>
+          </CardHeader>
+          <CardContent className="divide-y divide-border/60">
+            {closedDrafts.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <PersonChip name={r.subject.name} avatar={r.subject.avatar} sub={r.cycle.name} />
+                <StatusBadge status={r.cycle.status} />
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Submitted by me */}
       {submittedByMe.length > 0 && (
         <Card className="border-border/60">
           <CardHeader className="pb-2">
             <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-success/10">
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
               </div>
               Submitted by you
             </CardTitle>
@@ -526,8 +593,8 @@ function MyReviewsPanel() {
       <Card className="border-border/60">
         <CardHeader className="pb-2">
           <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-              <Star className="h-3.5 w-3.5 text-blue-500" />
+            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted">
+              <Star className="h-3.5 w-3.5 text-foreground" />
             </div>
             Feedback about you
           </CardTitle>
@@ -548,7 +615,7 @@ function MyReviewsPanel() {
       <FillReviewDialog
         key={fillTarget?.id ?? 'closed'}
         target={fillTarget}
-        onClose={() => setFillTarget(null)}
+        onClose={() => setFillId(null)}
       />
     </div>
   );
@@ -565,7 +632,7 @@ function ReviewFeedbackRow({
 }) {
   return (
     <div className="px-6 py-4 space-y-2">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <PersonChip
           name={who.name}
           avatar={who.avatar}
@@ -605,6 +672,10 @@ function FillReviewDialog({ target, onClose }: { target: ReviewRow | null; onClo
   const [comments, setComments] = useState(() => target?.comments ?? '');
 
   const submit = trpc.reviews.submitReview.useMutation({
+    onError: () => {
+      // Reconcile a cycle closed between the last refresh and submission.
+      void utils.reviews.myReviews.invalidate();
+    },
     onSuccess: () => {
       utils.reviews.myReviews.invalidate();
       utils.reviews.listReviews.invalidate();
@@ -612,7 +683,9 @@ function FillReviewDialog({ target, onClose }: { target: ReviewRow | null; onClo
     },
   });
 
-  const canSubmit = rating >= 1 && rating <= 5 && !submit.isPending;
+  const closed = target?.cycle.status === 'CLOSED';
+  const canSubmit =
+    target?.cycle.status === 'OPEN' && rating >= 1 && rating <= 5 && !submit.isPending;
 
   return (
     <Dialog
@@ -622,54 +695,80 @@ function FillReviewDialog({ target, onClose }: { target: ReviewRow | null; onClo
         if (!v) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Review {target?.subject.name}</DialogTitle>
           <DialogDescription>{target?.cycle.name}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-foreground">
+          {closed && (
+            <p role="alert" className="text-sm text-warning">
+              This review cycle is closed. Copy your draft before closing this window.
+            </p>
+          )}
+          <fieldset disabled={closed || submit.isPending}>
+            <legend className="mb-1.5 block text-xs font-medium text-foreground">
               Overall rating <span className="text-destructive">*</span>
-            </label>
+            </legend>
             <StarPicker value={rating} onChange={setRating} />
-          </div>
+          </fieldset>
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">Strengths</label>
+            <label
+              htmlFor="review-strengths"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
+              Strengths
+            </label>
             <Textarea
               rows={3}
+              id="review-strengths"
               value={strengths}
               onChange={(e) => setStrengths(e.target.value)}
               placeholder="What did this person do well?"
+              readOnly={closed}
               disabled={submit.isPending}
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">
+            <label
+              htmlFor="review-improvements"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
               Areas to improve
             </label>
             <Textarea
               rows={3}
+              id="review-improvements"
               value={improvements}
               onChange={(e) => setImprovements(e.target.value)}
               placeholder="Where could they grow?"
+              readOnly={closed}
               disabled={submit.isPending}
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-foreground">
+            <label
+              htmlFor="review-comments"
+              className="mb-1 block text-xs font-medium text-foreground"
+            >
               Additional comments
             </label>
             <Textarea
               rows={2}
+              id="review-comments"
               value={comments}
               onChange={(e) => setComments(e.target.value)}
               placeholder="Anything else…"
+              readOnly={closed}
               disabled={submit.isPending}
             />
           </div>
-          {submit.error && <p className="text-xs text-destructive">{submit.error.message}</p>}
+          {!closed && submit.error && (
+            <p role="alert" className="text-sm text-destructive">
+              {submit.error.message}
+            </p>
+          )}
         </div>
 
         <DialogFooter showCloseButton>
@@ -699,35 +798,16 @@ function FillReviewDialog({ target, onClose }: { target: ReviewRow | null; onClo
    Small presentational helpers
    ============================================================ */
 function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = {
-    OPEN: 'bg-emerald-500/10 text-emerald-500',
-    CLOSED: 'bg-muted text-muted-foreground',
-    DRAFT: 'bg-amber-500/10 text-amber-500',
-    SUBMITTED: 'bg-blue-500/10 text-blue-500',
-  };
-  const label = status.charAt(0) + status.slice(1).toLowerCase();
-  return (
-    <span
-      className={cn(
-        'rounded-full px-2.5 py-1 text-[11px] font-medium shrink-0',
-        map[status] ?? 'bg-secondary text-muted-foreground'
-      )}
-    >
-      {label}
-    </span>
-  );
+  return <StatusPill status={status} label={status.charAt(0) + status.slice(1).toLowerCase()} />;
 }
 
 function Stars({ value }: { value: number }) {
   return (
-    <div className="flex items-center gap-0.5" title={`${value} / 5`}>
+    <div className="flex items-center gap-0.5" role="img" aria-label={`${value} out of 5 stars`}>
       {Array.from({ length: 5 }).map((_, i) => (
         <Star
           key={i}
-          className={cn(
-            'h-3.5 w-3.5',
-            i < value ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/30'
-          )}
+          className={cn('h-3.5 w-3.5', i < value ? 'fill-warning text-warning' : 'text-text-muted')}
         />
       ))}
     </div>
@@ -746,11 +826,12 @@ function StarPicker({ value, onChange }: { value: number; onChange: (v: number) 
             onClick={() => onChange(n)}
             className="transition-transform hover:scale-110"
             aria-label={`Rate ${n} of 5`}
+            aria-pressed={n === value}
           >
             <Star
               className={cn(
                 'h-7 w-7',
-                n <= value ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground/30'
+                n <= value ? 'fill-warning text-warning' : 'text-text-muted'
               )}
             />
           </button>
@@ -762,7 +843,7 @@ function StarPicker({ value, onChange }: { value: number; onChange: (v: number) 
 
 function PersonChip({ name, avatar, sub }: { name: string; avatar: string | null; sub?: string }) {
   return (
-    <div className="flex items-center gap-2.5 min-w-0">
+    <div className="flex min-w-0 max-w-full items-center gap-2.5">
       <Avatar className="h-8 w-8 shrink-0">
         <AvatarImage src={avatar ?? undefined} />
         <AvatarFallback className="bg-secondary text-foreground font-medium text-xs">
@@ -770,8 +851,8 @@ function PersonChip({ name, avatar, sub }: { name: string; avatar: string | null
         </AvatarFallback>
       </Avatar>
       <div className="min-w-0">
-        <p className="text-sm font-medium text-foreground truncate">{name}</p>
-        {sub && <p className="text-xs text-muted-foreground truncate">{sub}</p>}
+        <p className="text-sm font-medium text-foreground wrap-anywhere">{name}</p>
+        {sub && <p className="text-xs text-text-muted wrap-anywhere">{sub}</p>}
       </div>
     </div>
   );

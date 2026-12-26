@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { daysUntilProjectDate, projectCalendarDate } from '@/lib/project-dates';
 import { format } from 'date-fns';
 import { StatusPill, type StatusTone } from '@/components/ui/status-pill';
 
@@ -96,12 +97,12 @@ export function getDeadline(p: {
 
 // Short, urgency-coloured deadline label (tokenised tones).
 export function deadlineMeta(date: Date): { label: string; tone: string } {
-  const days = Math.ceil((date.getTime() - Date.now()) / 86_400_000);
+  const days = daysUntilProjectDate(date);
   if (days < 0) return { label: `${Math.abs(days)}d overdue`, tone: 'text-destructive' };
   if (days === 0) return { label: 'Due today', tone: 'text-destructive' };
   if (days <= 3) return { label: `Due in ${days}d`, tone: 'text-destructive' };
   if (days <= 14) return { label: `${days}d left`, tone: 'text-warning' };
-  return { label: format(date, 'MMM d'), tone: 'text-text-muted' };
+  return { label: format(projectCalendarDate(date), 'MMM d'), tone: 'text-text-muted' };
 }
 
 /** Health chip — mono uppercase StatusPill mapped from the project status. */

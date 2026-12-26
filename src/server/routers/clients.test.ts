@@ -3,7 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
-  groupBy: vi.fn(),
+  revenue: vi.fn(),
 }));
 
 vi.mock('server-only', () => ({}));
@@ -29,7 +29,7 @@ function caller(db: Record<string, unknown> = {}) {
   return clientsRouter.createCaller({
     db: {
       client: { findMany: mocks.findMany },
-      invoice: { groupBy: mocks.groupBy },
+      $queryRaw: mocks.revenue,
       ...db,
     },
     entitlements: { enabledModules: [] },
@@ -73,21 +73,21 @@ describe('clients.getAll revenue totals', () => {
         _count: { projects: 0, invoices: 0, documents: 0 },
       },
     ]);
-    mocks.groupBy.mockResolvedValue([
-      { clientId: 'client-1', currency: 'PKR', _sum: { total: 100 } },
-      { clientId: 'client-1', currency: 'USD', _sum: { total: 100 } },
-      { clientId: 'client-2', currency: 'PKR', _sum: { total: 250 } },
+    mocks.revenue.mockResolvedValue([
+      { clientId: 'client-1', currency: 'PKR', amount: 100 },
+      { clientId: 'client-1', currency: 'USD', amount: 100 },
+      { clientId: 'client-2', currency: 'PKR', amount: 250 },
     ]);
   });
 
-  it('groups and returns paid revenue separately in deterministic currency order', async () => {
+  it('groups paid bills and open receipts in one read and sorts by currency', async () => {
     const result = await caller().getAll();
 
-    expect(mocks.groupBy).toHaveBeenCalledWith({
-      by: ['clientId', 'currency'],
-      where: { status: 'PAID' },
-      _sum: { total: true },
-    });
+    expect(mocks.revenue).toHaveBeenCalledOnce();
+    const sql = mocks.revenue.mock.calls[0][0].sql;
+    expect(sql).toContain("CASE WHEN i.status = 'PAID' THEN i.total ELSE p.paid END");
+    expect(sql).toContain("i.status IN ('SENT', 'OVERDUE')");
+    expect(sql).toContain('GROUP BY i."clientId", i.currency');
     expect(result[0].totalRevenue).toEqual([
       { currency: 'USD', amount: 100 },
       { currency: 'PKR', amount: 100 },

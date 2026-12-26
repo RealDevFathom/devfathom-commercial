@@ -51,6 +51,11 @@ const mocks = vi.hoisted(() => ({
   hasNextPage: false,
   fetchNextPage: vi.fn(),
   create: vi.fn(),
+  failed: false,
+  retry: vi.fn(),
+  remove: vi.fn(),
+  refreshDetail: vi.fn(),
+  refreshSchedule: vi.fn(),
   update: vi.fn(),
 }));
 
@@ -76,11 +81,21 @@ vi.mock('@/lib/trpc', () => {
         meetings: {
           getUpcoming: { invalidate: vi.fn() },
           getPast: { invalidate: vi.fn() },
+          getById: { invalidate: mocks.refreshDetail },
+          getOccurrences: { invalidate: mocks.refreshSchedule },
+          getAttendanceReport: { invalidate: vi.fn() },
         },
       }),
       meetings: {
         memberOptions: { useQuery: () => ({ data: [] }) },
-        getUpcoming: { useQuery: () => ({ data: mocks.upcoming, isLoading: false }) },
+        getUpcoming: {
+          useQuery: () => ({
+            data: mocks.upcoming,
+            isLoading: false,
+            isError: mocks.failed,
+            refetch: mocks.retry,
+          }),
+        },
         // Past has its own infinite query, entirely separate from Upcoming's.
         getPast: {
           useInfiniteQuery: () => ({
@@ -100,7 +115,20 @@ vi.mock('@/lib/trpc', () => {
           }),
         },
         update: { useMutation: () => ({ mutate: mocks.update, isPending: false }) },
-        delete: mutation(),
+        delete: {
+          useMutation: ({
+            onSuccess,
+          }: {
+            onSuccess: (result: unknown, input: unknown) => void;
+          }) => ({
+            mutate: (input: unknown) => {
+              mocks.remove(input);
+              onSuccess({}, input);
+            },
+            reset: vi.fn(),
+            isPending: false,
+          }),
+        },
       },
       dashboard: {
         getStats: empty,
@@ -227,7 +255,7 @@ describe('meeting form time order', () => {
   });
 
   function chooseTime(label: string, option: string) {
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + label + ',') }));
     fireEvent.click(screen.getByRole('option', { name: option }));
   }
 
@@ -314,9 +342,9 @@ describe('meeting form time order', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(
         'The end time must be after the start time.'
       );
-      expect(screen.getByRole('button', { name: 'End time' })).toHaveAccessibleDescription(
-        'The end time must be after the start time.'
-      );
+      expect(
+        screen.getByRole('button', { name: 'End time, 12:30 AM' })
+      ).toHaveAccessibleDescription('The end time must be after the start time.');
       fireEvent.change(end, { target: { value: '2028-02-27' } });
       expect(submit).toBeDisabled();
       expect(end).toHaveAttribute('aria-invalid', 'true');
@@ -368,4 +396,51 @@ describe('meeting form time order', () => {
       })
     );
   });
+});
+
+it('shows a retry action instead of an empty schedule when fetching fails', () => {
+  mocks.failed = true;
+  try {
+    render(<MeetingsContent />);
+    expect(screen.queryByText('No upcoming meetings')).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 upcoming/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mocks.retry).toHaveBeenCalledOnce();
+  } finally {
+    mocks.failed = false;
+  }
+});
+
+it('names the affected meeting, lets the organizer cancel, and waits for confirmation', async () => {
+  mocks.upcoming = [{ ...future(1)[0], title: 'Client review', createdById: 'user_1' }];
+  render(<MeetingsContent />);
+  const trigger = screen.getByRole('button', { name: 'Delete Client review' });
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole('dialog', { name: 'Delete meeting?' });
+  expect(dialog).toHaveTextContent('Client review');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(mocks.remove).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete meeting' }));
+  expect(mocks.remove).toHaveBeenCalledExactlyOnceWith({ id: 'Future meeting 0' });
+  expect(mocks.refreshDetail).toHaveBeenCalledWith({ id: 'Future meeting 0' });
+  expect(mocks.refreshSchedule).toHaveBeenCalledWith({ meetingId: 'Future meeting 0' });
+});
+
+it('offers attendees a schedule without organizer controls or a premature join action', () => {
+  mocks.upcoming = [
+    {
+      ...future(1)[0],
+      createdById: 'other',
+      attendees: [{ user: { id: 'user_1', name: 'Member' } }],
+    },
+  ];
+  render(<MeetingsContent />);
+  expect(screen.getByRole('link', { name: 'View schedule' })).toHaveAttribute(
+    'href',
+    '/meetings/Future meeting 0#occurrences'
+  );
+  expect(screen.queryByTitle('Delete')).not.toBeInTheDocument();
+  expect(screen.queryByTitle('Edit')).not.toBeInTheDocument();
+  expect(screen.queryByText('Join call')).not.toBeInTheDocument();
 });

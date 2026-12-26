@@ -24,7 +24,7 @@ vi.mock('@/lib/trpc', () => ({
               tax: 5,
               discount: 10,
               dueDate: '2026-12-01',
-              notes: null,
+              notes: 'Due on receipt',
               items: [{ description: 'Work', quantity: 1, rate: 100, amount: 100 }],
               client: mocks.savedClient ? { name: 'Acme' } : undefined,
               standalone: mocks.standalone,
@@ -51,7 +51,7 @@ beforeEach(() => {
 describe('invoice edit adjustments', () => {
   function open() {
     render(<InvoiceManagePanel />);
-    fireEvent.click(screen.getByRole('button', { name: /INV-1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /INV-1/, expanded: false }));
   }
   it('keeps a linked invoice editable without access to the CRM contact', () => {
     mocks.savedClient = false;
@@ -80,6 +80,18 @@ describe('invoice edit adjustments', () => {
     open();
     expect(screen.getByLabelText('Due date *')).toHaveAttribute('type', 'date');
     expect(screen.getByLabelText('Notes')).toBeInTheDocument();
+  });
+
+  it.each(['', 'New terms'])('saves edited notes %j without shifting the due date', (notes) => {
+    open();
+    const input = screen.getByLabelText('Notes');
+    expect(input).toHaveValue('Due on receipt');
+    expect(screen.getByLabelText('Due date *')).toHaveValue('2026-12-01');
+    fireEvent.change(input, { target: { value: notes } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(mocks.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ notes, dueDate: new Date('2026-12-01T00:00:00Z') })
+    );
   });
 
   it('loads persisted adjustments and saves an edited discount with a matching preview', () => {
