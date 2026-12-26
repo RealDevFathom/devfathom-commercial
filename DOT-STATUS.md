@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 26 December 2026 · 05:35 PKT — Guided demos expanded, still draft
+
+[PR #3000](https://github.com/RealDevFathom/devfathom-commercial/pull/3000) advanced to `3936cc144ac1a65a0c74ff678d173c874eff5857`: 39 tutorials, 262 steps and 39 captioned videos, including 12 scripted Ask Fathom examples. PR reports 554 focused tests, 20 Playwright cases and 160 layout combinations, plus a scoped production build. This is static demo evidence, not live assistant or tenant functionality. PR explicitly remains unmerged for local review. Main turn `01a2afba-0ae3-7762-b7a0-13c64ccecbf4` remains running. No new merge or issue closure; 36 issues and 31 PRs open.
+
 ## 26 December 2026 · 05:15 PKT — Cash checkout merged; production remains held
 
 [PR #3001](https://github.com/RealDevFathom/devfathom-commercial/pull/3001) merged into `develop` at `e96599f803c0fc7bbeef1af58b65fcbaf1301019` (PR head `13e6ea68b2126475047c089a6bdfbe5c3387200e`). [Main integration](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a?hostId=durable), turn `01a2af94-529e-727c-98a6-e750f2354071`, completed. Main reports 270 focused tests, 96 browser layout checks, full TypeScript across 9,563 files, a passing production build, and 458 fresh PostgreSQL migrations. Two existing Warehouse permission checks also fail on the baseline. Independent sign-off and real-provider or retained-database acceptance are not inferred from the merge. Private prescription storage and WhatsApp authentication were simulated. No deployment, live messaging or real shop activation. #2429 stays open for configurable fees, delivery zones, online payment, and live rollout requirements. #3000 remains a draft.
