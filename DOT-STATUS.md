@@ -1,5 +1,10 @@
 # Dot · DevFathom work tracker
 
+## Dec 27, 2026 · 8:15 a.m. PKT · Agency migration ledger repair merged
+
+- [PR #3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) merged into `develop` at **8:09 a.m. PKT**, merge commit `a639ba76274afe2da99a22c439f1cedec1719627`. It records the already published Agency UTC migration and preserves the published migration order. No schema, migration SQL, or migration directory was changed by this repair. The PR records 135 passing tests across 17 files and reconciliation of all 461 published migration directories.
+- This does not resolve the separate [University LMS #3002](https://github.com/RealDevFathom/devfathom-commercial/pull/3002) retained-history check or unblock QA-12. No issue closed. GitHub: 36 open issues, 34 open PRs, 71 PRs merged into `develop` since Dec 19.
+
 ## 26 December 2026 · 18:49 PKT — Recorder acceptance handoff for #2403
 
 [#2981](https://github.com/RealDevFathom/devfathom-commercial/pull/2981) merged as `44caae6e`; 113 focused tests support selecting the refund till, not real-recorder timing. [#2403](https://github.com/RealDevFathom/devfathom-commercial/issues/2403) stays open with its existing owner. In an authorized, isolated hardware test, stage a sale at till A and payout at till B with labelled cards and a trusted UTC reference visible at payout. Record the selected camera, recorder offset, audit timestamp and visible payout time separately. Confirm the sale opens A, the refund opens B, allowed playback is audited, and an unpermitted cashier cannot view it. Distinguish camera routing, clock offset and event-time mismatch before assigning a new fix. Keep customer footage out of the test and evidence. No device touched, test dispatched or issue closed.
