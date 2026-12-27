@@ -15,6 +15,7 @@ import {
   isRoutedProvider,
   type TieredAIProviderName,
 } from './model-defaults';
+import { observeProvider } from './posthog';
 import { createRoutedLanguageModel } from './routed-model';
 import { getTierForFeature, type AITier } from './tiers';
 import type { TurnBudget } from './turn-budget';
@@ -333,7 +334,12 @@ export function createAIModel(
     }
     case 'groq':
       return {
-        model: yieldToForce(createGroq({ apiKey: config.apiKey })(config.model), env, options),
+        model: yieldToForce(
+          config.provider,
+          createGroq({ apiKey: config.apiKey })(config.model),
+          env,
+          options
+        ),
         provider: config.provider,
         modelId: config.model,
         providerOptions: { groq: { parallelToolCalls: false } },
@@ -341,6 +347,7 @@ export function createAIModel(
     case 'google':
       return {
         model: yieldToForce(
+          config.provider,
           createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
           env,
           options
@@ -355,7 +362,7 @@ export function createAIModel(
           : { project: config.project, location: config.location }
       );
       return {
-        model: yieldToForce(vertex(config.model), env, options),
+        model: yieldToForce(config.provider, vertex(config.model), env, options),
         provider: config.provider,
         modelId: config.model,
       };
@@ -369,10 +376,12 @@ export function createAIModel(
  * (forced provider only). With no Force set the legacy model is called exactly as before.
  */
 function yieldToForce(
+  provider: LegacyAIProviderName,
   legacy: LanguageModelV3,
   env: Env,
   options: CreateAIModelOptions
 ): LanguageModelV3 {
+  const observed = observeProvider(legacy, provider);
   const forcedModel = async () => {
     const { readForcedProvider } = await import('./router');
     if (!(await readForcedProvider(env))) return null;
@@ -392,8 +401,8 @@ function yieldToForce(
     provider: legacy.provider,
     modelId: legacy.modelId,
     supportedUrls: legacy.supportedUrls,
-    doGenerate: async (callOptions) => ((await forcedModel()) ?? legacy).doGenerate(callOptions),
-    doStream: async (callOptions) => ((await forcedModel()) ?? legacy).doStream(callOptions),
+    doGenerate: async (callOptions) => ((await forcedModel()) ?? observed).doGenerate(callOptions),
+    doStream: async (callOptions) => ((await forcedModel()) ?? observed).doStream(callOptions),
   };
 }
 
