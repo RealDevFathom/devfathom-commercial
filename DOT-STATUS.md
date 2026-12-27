@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## Dec 27, 2026 · 12:55 p.m. PKT · PostHog verification boundary
+
+- [#3013](https://github.com/RealDevFathom/devfathom-commercial/pull/3013) remains open at `8c4b343d7e89dcd156dc3f26fd46c7192550b812`. The two-attempt fallback test mocks `posthog-node`; the existing real ingestion check was a single synthetic zero-token event. Do not count that receipt as proof of grouped fallback ingestion or cost accuracy. Suggested next check for the existing QA owner, in an explicitly authorized non-production destination only: use the real SDK and stub providers, verify a failed attempt with absent usage and a successful attempt with known nonzero usage under one trace, and confirm no content or tenant identifiers. No new test dispatched or event sent. No paid model calls, no deployment. Keep [#3012](https://github.com/RealDevFathom/devfathom-commercial/pull/3012) separate.
+
 ## Dec 27, 2026 · 9:35 a.m. PKT · PostHog review evidence
 
 - [#3013 automated review](https://github.com/RealDevFathom/devfathom-commercial/pull/3013#issuecomment-8111722926) confirms code review completed with no findings and security review completed at unchanged head `8c4b343d7e89dcd156dc3f26fd46c7192550b812`. This is not formal CTO/QA approval or a merge gate. Qodo is paused; no purchase or duplicate automated review requested. Main retains integration ownership; #3012 remains separately held.
