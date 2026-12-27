@@ -39,6 +39,8 @@ import { createTenantDb } from '@/lib/tenancy/scoped-db';
 import { resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { createAssistantUsageRecorder } from '@/lib/ai/assistant-usage';
 import { createActionLedgerContext, recordProposalsTransform } from '@/lib/ai/action-ledger';
+import { aiActor } from '@/lib/ai/trace-actor';
+import { aiId, createAITrace, traceToolSpans } from '@/lib/ai/tracing';
 
 // The turn itself stops at 90 s (ASK_FATHOM_TURN_TIMEOUT_MS); this leaves room to
 // finish the stream and log after the deadline.
@@ -127,8 +129,11 @@ async function respond(req: Request) {
   }
 
   let messages: UIMessage[];
+  // useChat's chat id: one conversation.
+  let conversationId: string | undefined;
   try {
-    const body = JSON.parse(rawBody) as { messages?: unknown };
+    const body = JSON.parse(rawBody) as { id?: unknown; messages?: unknown };
+    conversationId = aiId(body?.id);
     messages = await validateUIMessages({ messages: body?.messages });
     if (
       !messages.length ||
@@ -247,14 +252,29 @@ async function respond(req: Request) {
   // earlier results in the conversation or the user's own text.
   const evidence = new GroundingEvidence();
   evidence.addConversation(messages);
+  // One turn is one user message, so an approval continuation joins the same trace.
+  // A support session is the platform operator, not the impersonated member.
+  const trace = aiActor.run(
+    {
+      distinctId: ctx.supportSession
+        ? (ctx.supportOperator?.platformUserId ?? undefined)
+        : ctx.userId,
+      sessionId: conversationId,
+      traceId: aiId(messages.findLast((message) => message.role === 'user')?.id),
+      browserSessionId: req.headers.get('x-posthog-session-id') ?? undefined,
+    },
+    createAITrace
+  );
   let ai: ReturnType<typeof createAIModel>;
   try {
-    ai = createAIModel(process.env, {
-      feature: 'ask-fathom',
-      organizationId: organization.id,
-      tier,
-      turn,
-    });
+    ai = aiActor.run(trace, () =>
+      createAIModel(process.env, {
+        feature: 'ask-fathom',
+        organizationId: organization.id,
+        tier,
+        turn,
+      })
+    );
   } catch {
     console.error('ASSISTANT_PROVIDER_UNAVAILABLE', {
       reason: 'MODEL_CREATE_FAILED',
@@ -281,7 +301,7 @@ async function respond(req: Request) {
     // Cost control: send only the tools relevant to what the user is asking
     // about (a core read set + the matched domain), not all ~96 every request.
     // The hint is the recent user text. See buildAssistantTools / tools.ts.
-    tools,
+    tools: traceToolSpans(tools, trace),
     toolChoice,
     // Each step is one model call; the routed model also spends the shared turn
     // budget on every attempt, so a retry or failover cannot exceed it either.

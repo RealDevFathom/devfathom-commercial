@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 
 import { Prisma } from '@/generated/prisma/client';
 import { recordHotelAudit } from '@/lib/hotel/audit';
@@ -337,9 +338,9 @@ export const hotelReservationsRouter = router({
     );
   }),
 
-  create: reservations.input(reservationCreateInput).mutation(({ ctx, input }) => {
+  create: reservations.input(reservationCreateInput).mutation(async ({ ctx, input }) => {
     const actor = actorId(ctx);
-    return withLockedProperty(
+    const reservation = await withLockedProperty(
       ctx,
       input.branchId,
       async (tx, property) => {
@@ -378,5 +379,13 @@ export const hotelReservationsRouter = router({
       },
       'hotel:reservations'
     );
+    await captureServerEvent('hotel_reservation_created', {
+      reservation_id: reservation?.id,
+      organization_id: ctx.entitlements.organizationId,
+      branch_id: input.branchId,
+      source: input.source,
+      status: reservation?.status,
+    });
+    return reservation;
   }),
 });

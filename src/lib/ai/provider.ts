@@ -17,6 +17,7 @@ import {
 } from './model-defaults';
 import { createRoutedLanguageModel } from './routed-model';
 import { getTierForFeature, type AITier } from './tiers';
+import { createAITrace, traceModel, type AITrace } from './tracing';
 import type { TurnBudget } from './turn-budget';
 
 type Env = Record<string, string | undefined>;
@@ -313,6 +314,14 @@ export function createAIModel(
   options: CreateAIModelOptions = {}
 ): AIModelSelection {
   const config = readAIConfig(env);
+  // One selection serves one turn: its retries and repairs share a PostHog trace.
+  const trace = createAITrace();
+  const traced = (legacy: LanguageModelV3, provider: LegacyAIProviderName) =>
+    traceModel(legacy, trace, {
+      provider,
+      feature: options.feature ?? 'unattributed',
+      organizationId: options.organizationId,
+    });
 
   switch (config.provider) {
     case 'auto': {
@@ -325,6 +334,7 @@ export function createAIModel(
           organizationId: options.organizationId ?? null,
           ...(options.branchId ? { branchId: options.branchId } : {}),
           ...(options.turn ? { turn: options.turn } : {}),
+          trace,
           env: env === process.env ? undefined : env,
         }),
         provider: 'auto',
@@ -333,7 +343,12 @@ export function createAIModel(
     }
     case 'groq':
       return {
-        model: yieldToForce(createGroq({ apiKey: config.apiKey })(config.model), env, options),
+        model: yieldToForce(
+          traced(createGroq({ apiKey: config.apiKey })(config.model), 'groq'),
+          env,
+          options,
+          trace
+        ),
         provider: config.provider,
         modelId: config.model,
         providerOptions: { groq: { parallelToolCalls: false } },
@@ -341,9 +356,10 @@ export function createAIModel(
     case 'google':
       return {
         model: yieldToForce(
-          createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
+          traced(createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model), 'google'),
           env,
-          options
+          options,
+          trace
         ),
         provider: config.provider,
         modelId: config.model,
@@ -355,7 +371,7 @@ export function createAIModel(
           : { project: config.project, location: config.location }
       );
       return {
-        model: yieldToForce(vertex(config.model), env, options),
+        model: yieldToForce(traced(vertex(config.model), 'vertex'), env, options, trace),
         provider: config.provider,
         modelId: config.model,
       };
@@ -371,7 +387,8 @@ export function createAIModel(
 function yieldToForce(
   legacy: LanguageModelV3,
   env: Env,
-  options: CreateAIModelOptions
+  options: CreateAIModelOptions,
+  trace: AITrace
 ): LanguageModelV3 {
   const forcedModel = async () => {
     const { readForcedProvider } = await import('./router');
@@ -384,6 +401,7 @@ function yieldToForce(
       organizationId: options.organizationId ?? null,
       ...(options.branchId ? { branchId: options.branchId } : {}),
       ...(options.turn ? { turn: options.turn } : {}),
+      trace,
       env: env === process.env ? undefined : env,
     });
   };

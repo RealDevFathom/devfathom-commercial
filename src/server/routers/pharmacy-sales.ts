@@ -115,6 +115,7 @@ import {
 } from '@/lib/pharmacy/controlled-register';
 import { ACTIVE_STATUSES, APPROVAL_AUTHENTICATOR_SETUP_MESSAGE } from '@/lib/auth/session-state';
 import { annotateAudit, recordAudit } from '@/server/audit';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { annotateAuditBranch } from '@/server/audit-branch';
 import {
   authenticateVoucherCashierPin,
@@ -3031,13 +3032,24 @@ export const pharmacySalesRouter = router({
         }
         // applyPharmacyTender enforces the persisted regulatory gate in this transaction.
         // DEV-630: a new counter payment books on today; a recorded retry still replays.
-        return await ctx.db.$transaction((tx) =>
+        const tendered = await ctx.db.$transaction((tx) =>
           applyPharmacyTender(txDb(tx), scope, ledgerTender(input), undefined, {
             requireCurrentBusinessDate: true,
             drawerOperator: { kind: 'COUNTER', actorIsManager },
             prepaidPin: input.prepaidPin,
           })
         );
+        if (!tendered?.replayed) {
+          await captureServerEvent('pharmacy_payment_recorded', {
+            sale_id: input.saleId,
+            branch_id: scope.branchId,
+            organization_id: scope.organizationId,
+            tender_type: input.type,
+            amount_minor: input.amountMinor,
+            sale_settled: Boolean(tendered && 'settled' in tendered && tendered.settled),
+          });
+        }
+        return tendered;
       }
       const scope = await khataScope(ctx, input.branchId, 'write');
       if (!input.familyAccountId) throw new FamilyKhataError('ACCOUNT_NOT_FOUND');
@@ -3082,7 +3094,7 @@ export const pharmacySalesRouter = router({
             },
           },
         });
-      return await ctx.db.$transaction(async (tx) => {
+      const charged = await ctx.db.$transaction(async (tx) => {
         const db = txDb(tx);
         if (pinApproval) await confirmCounterApproval(db, scope, 'KHATA_OVER_LIMIT', pinApproval);
         // Fail before any Khata limit work; applyPharmacyTender re-checks under the same locks.
@@ -3126,6 +3138,17 @@ export const pharmacySalesRouter = router({
         });
         return result;
       });
+      if (!(charged && 'replayed' in charged && charged.replayed)) {
+        await captureServerEvent('pharmacy_payment_recorded', {
+          sale_id: input.saleId,
+          branch_id: scope.branchId,
+          organization_id: scope.organizationId,
+          tender_type: input.type,
+          amount_minor: input.amountMinor,
+          sale_settled: Boolean(charged && 'settled' in charged && charged.settled),
+        });
+      }
+      return charged;
     } catch (error) {
       fail(error);
     }
@@ -3415,9 +3438,17 @@ export const pharmacySalesRouter = router({
           }),
         });
         if ('blocked' in pin) return pin;
-        return await ctx.db.$transaction((tx) =>
+        const refunded = await ctx.db.$transaction((tx) =>
           refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess, true)
         );
+        if (!(refunded && 'replayed' in refunded && refunded.replayed)) {
+          await captureServerEvent('pharmacy_payment_refunded', {
+            branch_id: scope.branchId,
+            organization_id: scope.organizationId,
+            amount_minor: input.amountMinor,
+          });
+        }
+        return refunded;
       } catch (error) {
         fail(error);
       }

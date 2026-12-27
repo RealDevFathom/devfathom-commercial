@@ -7,6 +7,7 @@ import { requestHost, resolveExplicitOrganizationByHost } from '@/lib/tenancy/ho
 import { matchesTenantRequestOrigin } from '@/lib/tenancy/tenant-request-origin';
 import { publicBooking, publicBookingAction } from '@/server/hotel-direct-booking';
 import { privateDigest } from '@/server/hotel-guest-links';
+import { captureServerEvent } from '@/lib/posthog-server';
 
 const headers = {
   'Cache-Control': 'private, no-store',
@@ -71,6 +72,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     const organization = await resolveExplicitOrganizationByHost(host);
     if (!organization) return missing();
     const result = await publicBooking(organization, slug.data, action);
+    if (action.action === 'hold') {
+      await captureServerEvent('hotel_booking_hold_created', { organization_id: organization.id });
+    }
     return Response.json(result, { headers });
   } catch (error) {
     if (error instanceof ZodError) return invalid();

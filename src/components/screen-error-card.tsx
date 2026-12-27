@@ -1,3 +1,5 @@
+import posthog from 'posthog-js';
+import { useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
 
@@ -10,6 +12,11 @@ export type ErrorBoundaryProps = {
 export function ScreenErrorCard({ error, retry, reset }: ErrorBoundaryProps) {
   const digest =
     typeof error === 'object' && error !== null && 'digest' in error ? error.digest : undefined;
+
+  // An error boundary catches the error before PostHog's autocapture can see it.
+  useEffect(() => {
+    posthog.captureException(error);
+  }, [error]);
 
   return (
     <SectionCard className="w-full max-w-lg space-y-4 font-sans">

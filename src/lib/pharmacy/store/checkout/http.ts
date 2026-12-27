@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { trustedRequestOrigin } from '@/lib/http-origin';
 import { readBoundedJson } from '@/lib/http/read-bounded-body';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { matchesTenantRequestOrigin } from '@/lib/tenancy/tenant-request-origin';
 import type { uploadPost } from '@/lib/uploads/multipart-request';
@@ -232,6 +233,14 @@ export const storeCheckout: Parameters<typeof uploadPost>[0] = async (request, r
         ? { contentType: file.type, bytes: Buffer.from(await file.arrayBuffer()) }
         : undefined,
     });
+    // Personless, with nothing from the basket: it can reveal a customer's health.
+    if (saved) {
+      await captureServerEvent('online_order_submitted', {
+        organization_id: org.id,
+        branch_id: branchId,
+        has_prescription_upload: file !== null,
+      });
+    }
     return saved ? reply({ order: saved }) : signIn();
   } catch (error) {
     return failure(error);
