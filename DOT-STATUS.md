@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## Dec 27, 2026 · 9:55 p.m. PKT · Stock label OCR PR
+
+- Main turn `01a2b85c-8672-74ff-a8ef-b4c1c4ffa8e8` completed and pushed [#3015](https://github.com/RealDevFathom/devfathom-commercial/pull/3015), branch `codex/pharmacy-stock-label-ocr`, head `87fcef2f2ed3374fba4ee9b79be02d0bbdca0fec`, against `develop`. Local English Tesseract proposes batch, expiry, MRP and GTIN. Only confirmed missing batch/expiry may be saved through the existing action. No automatic stock, price or identity changes, no migration or paid OCR calls.
+- The PR reports 142 passing screen tests, 277 restricted PostgreSQL inventory checks with 12 pre-existing expected failures, 16 Chromium configurations with mocked tRPC, and successful real OCR on one synthetic image. TypeScript and changed-file lint passed. Three broader guard failures reproduced on the stated develop base. [Automated review](https://github.com/RealDevFathom/devfathom-commercial/pull/3015#issuecomment-8125426069) completed at the same head.
+- Remaining: full container build and image smoke with English OCR data (Cloud disk filled), authorized phone and physical pack check, and applicable independent CTO/QA and repository checks. Main retains integration; preserve Warehouse ownership and do not repeat completed OCR evidence. No duplicate dispatch, merge or deployment. GitHub: 36 open issues, 38 open PRs, 71 develop merges and 9 closures since Dec 19.
+
 ## Dec 27, 2026 · 9:15 p.m. PKT · Pharmacy order acceptance PR
 
 - Main turn `01a2b83a-abea-74e8-b66e-e7d6c75f8728` completed and pushed [#3014](https://github.com/RealDevFathom/devfathom-commercial/pull/3014), branch `codex/pharmacy-orders-prescription-reason`, head `5a9a88daa7b8a05d142e7fc603bbaee3ccd4cfeb`, against `develop`. Staff must give a short private reason before accepting without a prescription, including OTC orders. A reason never substitutes for required pharmacist image review. Decline and cancellation stay unchanged. No migration.
