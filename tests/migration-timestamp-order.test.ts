@@ -9,6 +9,7 @@ import {
   isAppendOnly,
   LEDGER_FILE,
   LEGACY_FILE,
+  publishedMigrationOrder,
   readBaseLedger,
   readList,
 } from '../scripts/qa/migration-rules';
@@ -94,9 +95,35 @@ describe('migration timestamp order and wrapping rules', () => {
     expect(ledger.slice().sort(), `ledger and directory disagree. ${HOW_TO_FIX}`).toEqual(added);
   });
 
-  it('only appends to the ledger on origin/develop (no insert, reorder or removal)', () => {
+  it('only appends to the migration order already published on origin/develop', () => {
     expect(isAppendOnly(readBaseLedger(), ledger), `ledger is not append-only. ${HOW_TO_FIX}`).toBe(
       true
+    );
+  });
+
+  it('requires a missing ledger entry at its published position and rejects new middle entries', () => {
+    const first = '20270112000100_first';
+    const omitted = '20270112000200_omitted';
+    const last = '20270112000300_last';
+    const next = '20270112000400_next';
+    const recorded = [first, last];
+    const base = publishedMigrationOrder(recorded, [first, omitted, last]);
+
+    expect(isAppendOnly(base, [first, omitted, last])).toBe(true);
+    expect(isAppendOnly(base, [first, omitted, last, next])).toBe(true);
+    expect(isAppendOnly(base, recorded)).toBe(false);
+    expect(isAppendOnly(base, [first, last, omitted])).toBe(false);
+    expect(isAppendOnly(base, [first, '20270112000130_new', omitted, last])).toBe(false);
+    expect(isAppendOnly(base, [first, '20270112000200_renamed', last])).toBe(false);
+    expect(isAppendOnly(publishedMigrationOrder(recorded, recorded), [first, omitted, last])).toBe(
+      false
+    );
+  });
+
+  it('fails if the published tree cannot account for every recorded entry in order', () => {
+    expect(() => publishedMigrationOrder(['a', 'b'], ['a'])).toThrow(/missing or out-of-order/);
+    expect(() => publishedMigrationOrder(['b', 'a'], ['a', 'b'])).toThrow(
+      /missing or out-of-order/
     );
   });
 

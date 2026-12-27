@@ -21,18 +21,34 @@ export function readList(file: string): string[] {
   return parseList(readFileSync(file, 'utf8'));
 }
 
-/** The ledger on origin/develop, or [] when absent or git is unavailable. */
-export function readBaseLedger(): string[] {
-  try {
-    return parseList(
-      execFileSync('git', ['show', `origin/develop:${LEDGER_FILE}`], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
+/** Every published directory is fixed, even if its original PR omitted the ledger entry. */
+export function publishedMigrationOrder(recorded: string[], directories: string[]): string[] {
+  const listed = new Set(recorded);
+  const existing = directories.filter((name) => listed.has(name));
+  if (!isAppendOnly(recorded, existing)) {
+    throw new Error(
+      'The migration ledger on origin/develop names missing or out-of-order directories.'
     );
+  }
+  return directories;
+}
+
+/** Read both the ledger and the timestamp-ordered migration tree from the same base commit. */
+export function readBaseLedger(): string[] {
+  const options = { encoding: 'utf8', stdio: 'pipe' } as const;
+  let base: string;
+  try {
+    base = execFileSync('git', ['rev-parse', '--verify', 'origin/develop'], options).trim();
   } catch {
+    // A source archive or a shallow checkout may have no origin/develop.
     return [];
   }
+  const recorded = parseList(execFileSync('git', ['show', `${base}:${LEDGER_FILE}`], options));
+  const legacy = new Set(readList(LEGACY_FILE));
+  const directories = parseList(
+    execFileSync('git', ['ls-tree', '-d', '--name-only', `${base}:prisma/migrations`], options)
+  ).filter((name) => !legacy.has(name));
+  return publishedMigrationOrder(recorded, directories);
 }
 
 /** True when `base` is an unchanged leading prefix of `current` (append-only). */
