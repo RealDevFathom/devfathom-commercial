@@ -12,6 +12,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { validPrescriptionReason } from '@/lib/pharmacy/order-prescription';
+import { MissingPrescriptionReason } from './missing-prescription-reason';
 import { useOwnApprovalInput } from './own-approval-copy';
 import {
   ShopDispenseForm,
@@ -36,6 +38,7 @@ type CollectionClosure = {
   controlledWitness?: { staffProfileId: string; pin: string };
 };
 type CartLine = CatalogItem & { quantity: number };
+type ActionDetails = CollectionClosure | { missingPrescriptionReason: string };
 type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string; quoteIssue?: boolean };
 
 const orderPlacedNotice: Notice = {
@@ -67,6 +70,8 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     RUNNER_REQUIRED: 'This person cannot deliver for this branch',
     INVALID_FULFILLMENT: 'This action does not apply to this collection or delivery order.',
     COLLECTION_REASON_REQUIRED: 'Enter a short reason for closing this collection.',
+    PRESCRIPTION_REASON_REQUIRED: 'Enter a reason for accepting without a prescription.',
+    PRESCRIPTION_REQUIRED: 'This order needs a prescription. Ask a pharmacist to review it.',
     REFUND_DRAWER_REQUIRED: 'Enter the open till device ID for the cash refund.',
     COLLECTION_LOTS_REQUIRED:
       'Check the lot IDs on every uncollected pack. Resolve any unidentified returns at the counter first.',
@@ -90,6 +95,15 @@ export function customerOrderingErrorMessage(error: { message: string }) {
   return /^[A-Z][A-Z0-9_]{2,}$/.test(error.message)
     ? 'That could not be done. Nothing was changed. Try again.'
     : error.message;
+}
+
+function PrescriptionHistory({ detail }: { detail: unknown }) {
+  if (!detail || typeof detail !== 'object') return null;
+  if ('prescriptionReviewed' in detail && detail.prescriptionReviewed === true)
+    return <p>Prescription reviewed by pharmacist.</p>;
+  if ('missingPrescriptionReason' in detail && typeof detail.missingPrescriptionReason === 'string')
+    return <p>Accepted without a prescription · {detail.missingPrescriptionReason}</p>;
+  return null;
 }
 
 function UncollectedForm({
@@ -187,12 +201,13 @@ export function OrderCard({
   staff: boolean;
   runnerUserId: string;
   onRunnerChange: (value: string) => void;
-  onAction: (action: string, order: CustomerOrder, closure?: CollectionClosure) => void;
+  onAction: (action: string, order: CustomerOrder, details?: ActionDetails) => void;
   pending: string | null;
   runners: Array<{ id: string; name: string }>;
   currency: string;
 }) {
   const timeZone = useWorkspaceTimeZone();
+  const [missingReason, setMissingReason] = useState('');
   const total = order.lines.reduce((sum, line) => sum + line.lineTotalMinor, 0);
   const next =
     order.status === 'PROPOSED'
@@ -260,6 +275,9 @@ export function OrderCard({
               ? 'Not collected'
               : event.kind.replaceAll('_', ' ')}{' '}
             · {formatOrderDateTime(event.occurredAt, timeZone)}
+            {staff && event.kind === 'ACCEPTED' && 'detail' in event && (
+              <PrescriptionHistory detail={event.detail} />
+            )}
           </li>
         ))}
         {order.deliveryEvidence.map((event) => (
@@ -296,6 +314,15 @@ export function OrderCard({
           {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
         </p>
       ) : null}
+      {staff && next === 'accept' && (
+        <div className="mt-4">
+          <MissingPrescriptionReason
+            value={missingReason}
+            onChange={setMissingReason}
+            disabled={pending !== null}
+          />
+        </div>
+      )}
       {staff && next ? (
         <div className="mt-4 flex flex-wrap items-end gap-2">
           {next === 'dispatch' ? (
@@ -326,9 +353,17 @@ export function OrderCard({
             />
           ) : (
             <Button
-              size="lg"
-              disabled={pending !== null || (next === 'dispatch' && !runnerUserId)}
-              onClick={() => onAction(next, order)}
+              size={next === 'accept' ? 'touch' : 'lg'}
+              disabled={
+                pending !== null ||
+                (next === 'dispatch' && !runnerUserId) ||
+                (next === 'accept' && !validPrescriptionReason(missingReason))
+              }
+              onClick={() =>
+                next === 'accept'
+                  ? onAction(next, order, { missingPrescriptionReason: missingReason.trim() })
+                  : onAction(next, order)
+              }
             >
               {next === 'accept'
                 ? 'Accept proposal'
@@ -618,7 +653,7 @@ export function PharmacyCustomerOrderingConsole() {
     }
   }
 
-  async function staffAction(action: string, order: CustomerOrder, closure?: CollectionClosure) {
+  async function staffAction(action: string, order: CustomerOrder, details?: ActionDetails) {
     setPending(`${action}:${order.id}`);
     setNotice(null);
     try {
@@ -636,7 +671,7 @@ export function PharmacyCustomerOrderingConsole() {
           orderId: order.id,
           action: action as
             'accept' | 'pack' | 'ready' | 'dispatch' | 'cancel' | 'expire' | 'notCollected',
-          ...closure,
+          ...details,
           ...(action === 'dispatch' ? { runnerUserId: runnerByOrder[order.id] } : {}),
         });
       }

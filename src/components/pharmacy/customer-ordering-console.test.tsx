@@ -12,7 +12,7 @@ vi.mock('@/components/entitlements-provider', () => ({
 }));
 vi.mock('./delivery-evidence-form', () => ({ DeliveryEvidenceForm: () => null }));
 
-function renderCard(overrides: Record<string, unknown>) {
+function renderCard(overrides: Record<string, unknown>, staff = true) {
   const order = {
     id: 'order-12345678',
     branchId: 'branch-1',
@@ -28,10 +28,10 @@ function renderCard(overrides: Record<string, unknown>) {
     reservationExpiresAt: new Date('2026-12-01T10:00:00.000Z'),
     ...overrides,
   };
-  render(
+  return render(
     <OrderCard
       order={order as never}
-      staff
+      staff={staff}
       runnerUserId=""
       onRunnerChange={() => {}}
       onAction={() => {}}
@@ -650,6 +650,74 @@ describe('order placement', () => {
     const [first, second] = mocks.place.mock.calls.map(([input]) => input);
     expect(second.lines[0].quantity).toBe(2);
     expect(second.clientRequestKey).not.toBe(first.clientRequestKey);
+  });
+});
+
+describe('prescription at order acceptance', () => {
+  afterEach(() => {
+    mocks.queue.mockReset();
+    mocks.transition.mockReset();
+  });
+
+  it('requires a separate reason on each proposal and sends it only for the chosen order', async () => {
+    mocks.queue.mockReturnValue({
+      isSuccess: true,
+      data: ['one', 'two'].map((id) => ({
+        id,
+        branchId: 'main',
+        branch: { name: 'Main' },
+        customer: { displayName: 'Synthetic customer' },
+        fulfillment: 'COLLECT',
+        status: 'PROPOSED',
+        lines: [],
+        events: [],
+        deliveryEvidence: [],
+        counterSaleId: null,
+      })),
+    });
+    render(<PharmacyCustomerOrderingConsole />);
+    const reasons = screen.getAllByRole('textbox', {
+      name: /Reason for accepting without a prescription/,
+    });
+    const accept = screen.getAllByRole('button', { name: 'Accept proposal' });
+    expect(reasons).toHaveLength(2);
+    expect(accept[0]).toBeDisabled();
+    fireEvent.change(reasons[0]!, { target: { value: ' ... ' } });
+    fireEvent.blur(reasons[0]!);
+    expect(reasons[0]).toHaveAttribute('aria-invalid', 'true');
+    expect(accept[0]).toBeDisabled();
+    fireEvent.change(reasons[0]!, { target: { value: '  OTC items only  ' } });
+    expect(accept[0]).toBeEnabled();
+    expect(accept[1]).toBeDisabled();
+    expect(reasons[1]).toHaveValue('');
+    fireEvent.click(accept[0]!);
+    await waitFor(() =>
+      expect(mocks.transition).toHaveBeenCalledExactlyOnceWith({
+        branchId: 'main',
+        orderId: 'one',
+        action: 'accept',
+        missingPrescriptionReason: 'OTC items only',
+      })
+    );
+  });
+
+  it('shows the saved reason only in staff tracking', () => {
+    const order = {
+      status: 'ACCEPTED',
+      events: [
+        {
+          id: 'accepted',
+          kind: 'ACCEPTED',
+          occurredAt: new Date(),
+          detail: { missingPrescriptionReason: 'OTC items only' },
+        },
+      ],
+    };
+    const staff = renderCard(order);
+    expect(screen.getByText(/OTC items only/)).toBeVisible();
+    staff.unmount();
+    renderCard(order, false);
+    expect(screen.queryByText(/OTC items only/)).toBeNull();
   });
 });
 

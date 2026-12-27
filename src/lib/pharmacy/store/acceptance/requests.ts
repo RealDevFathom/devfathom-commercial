@@ -10,6 +10,7 @@ import {
   transitionCustomerOrder,
 } from '../../customer-ordering';
 import { loadPrescriptionFile } from '../../prescription-files';
+import { validPrescriptionReason } from '../../order-prescription';
 import { rxReviewSignerDenial } from '../../rx-review-self-sign';
 import type { LedgerScope } from '../../stock-ledger';
 import { recheckShopOrder, shopLinesSchema } from '../checkout/quote';
@@ -119,6 +120,7 @@ export async function decideShopRequest(
     requestId: string;
     decision: 'ACCEPT' | 'REJECT';
     reviewedImage?: string;
+    missingPrescriptionReason?: string;
   }
 ) {
   const { organizationId, branchId, actorId } = scope;
@@ -145,6 +147,8 @@ export async function decideShopRequest(
       const file = await loadImage(organizationId, order);
       if (input.reviewedImage !== file.sha256)
         throw new PharmacyCustomerOrderError('PRESCRIPTION_REQUIRED');
+    } else if (!validPrescriptionReason(input.missingPrescriptionReason)) {
+      throw new PharmacyCustomerOrderError('PRESCRIPTION_REASON_REQUIRED');
     }
     // Lock the entire basket before quoting again, including when a competing order just won.
     await lockOrderStock(db, scope, shopLinesSchema.parse(order.lines));
@@ -189,11 +193,18 @@ export async function decideShopRequest(
     );
     if (!placed) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
     orderId = placed.id;
-    await transitionCustomerOrder(db, scope, { orderId, action: 'accept' });
   }
+  // Link the verified review before the native transition reads it. Both
+  // updates, the acceptance event and stock holds share this transaction.
   await db.pharmacyShopOrder.update({
     where: { id: order.id, organizationId, branchId, status: 'PENDING' },
     data: { status, decidedAt: new Date(), decidedByUserId: actorId, orderId },
   });
+  if (orderId)
+    await transitionCustomerOrder(db, scope, {
+      orderId,
+      action: 'accept',
+      missingPrescriptionReason: input.missingPrescriptionReason,
+    });
   return { status, orderId, replayed: false };
 }

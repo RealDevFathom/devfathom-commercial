@@ -51,7 +51,12 @@ const transition = (
   orgId = ORG
 ) =>
   inOrg(
-    (db) => deps.ordering.transitionCustomerOrder(db, scope, { orderId, action }),
+    (db) =>
+      deps.ordering.transitionCustomerOrder(db, scope, {
+        orderId,
+        action,
+        missingPrescriptionReason: action === 'accept' ? 'Non-prescription items only' : undefined,
+      }),
     scope.actorId,
     orgId
   );

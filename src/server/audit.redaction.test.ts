@@ -26,6 +26,11 @@ const PNG = Buffer.alloc(9_000, 7).toString('base64');
 describe('toAuditJson redaction table', () => {
   const cases: Array<{ name: string; input: unknown; expected: unknown }> = [
     {
+      name: 'missing prescription reasons stay private even in uppercase',
+      input: { missingPrescriptionReason: 'OTC' },
+      expected: { missingPrescriptionReason: '[REDACTED]' },
+    },
+    {
       name: 'secrets keep the existing [REDACTED] marker',
       input: { password: 'synthetic-pass', approvalPin: '2468', resolutionReason: 'card 4242' },
       expected: {

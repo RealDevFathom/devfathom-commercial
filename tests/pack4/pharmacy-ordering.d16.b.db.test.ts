@@ -54,6 +54,7 @@ type Case = {
   gate: 'member' | 'orders' | 'dispense+orders' | 'counter' | 'queue' | 'decision';
   run: Run;
 };
+const missingPrescriptionReason = 'Non-prescription items only';
 const procedures = {
   approveSubscriptionCycle: {
     kind: 'mutation',
@@ -213,7 +214,8 @@ const procedures = {
   transition: {
     kind: 'mutation',
     gate: 'orders',
-    run: (api, branchId) => api.transition({ ...order, branchId, action: 'accept' }),
+    run: (api, branchId) =>
+      api.transition({ ...order, branchId, action: 'accept', missingPrescriptionReason }),
   },
 } satisfies Record<keyof Caller, Case>;
 
@@ -589,7 +591,14 @@ describe.skipIf(!databaseUrl)('D16 mutation replays', () => {
             if (!placed) throw new Error('The synthetic order was not created.');
             const orderInput = { ...branch, orderId: placed.id };
             for (const action of ['accept', 'pack', 'ready'] as const) {
-              await call(db, actors.north, (api) => api.transition({ ...orderInput, action }));
+              await call(db, actors.north, (api) =>
+                api.transition({
+                  ...orderInput,
+                  action,
+                  missingPrescriptionReason:
+                    action === 'accept' ? missingPrescriptionReason : undefined,
+                })
+              );
             }
             run = (api) => api.startCheckout(orderInput);
           }

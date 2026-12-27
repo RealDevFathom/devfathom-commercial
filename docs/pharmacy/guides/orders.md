@@ -31,9 +31,11 @@ A pharmacist decides refill and prescription photo requests. Counter staff who c
 ### 2. Accept, pack and hand off an order
 
 1. In **Branch fulfilment queue**, find the right card. Check the customer, branch, items and pickup or delivery details.
-2. Choose **Accept proposal**, then **Start packing** when you begin packing.
+2. If no prescription is attached, enter a short reason before choosing **Accept proposal** or **Accept and reserve**. For example, “All items are over the counter.” Keep patient details out of the reason. Staff can see the reason in the order history. Choose **Start packing** when you begin packing.
 3. For a pickup, choose **Mark ready** once the package is ready.
 4. For a delivery, choose the person under **Assigned runner**. Choose **Send with runner** when you hand the package to them. Check that the card shows the runner's name.
+
+For a shop order that requires a prescription, a branch pharmacist must open and check the uploaded image before choosing **Approve and reserve**. A reason cannot replace this review. You can still decline or cancel an order without entering a prescription reason.
 
 ![A new order waiting for staff to accept, cancel or let the hold expire](img/orders-queue.png)
 

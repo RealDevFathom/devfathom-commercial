@@ -56,6 +56,7 @@ const OTHER_BUSINESS_DESK = `user_p37_other_business_desk_${suffix}`;
 const DST_OWNER = `user_p37_dst_${suffix}`;
 const PIN = '480731';
 const DEVICE = `counter_p37_${suffix}`;
+const OTC_REASON = 'Non-prescription items only';
 const HOLD_PASSED_MS = 31 * 60_000;
 
 type Deps = {
@@ -127,7 +128,12 @@ const transition = (
   extra: { runnerUserId?: string } = {}
 ) =>
   inOrg(STAFF, (db) =>
-    deps.ordering.transitionCustomerOrder(db, scopeOf(STAFF), { orderId, action, ...extra })
+    deps.ordering.transitionCustomerOrder(db, scopeOf(STAFF), {
+      orderId,
+      action,
+      missingPrescriptionReason: action === 'accept' ? OTC_REASON : undefined,
+      ...extra,
+    })
   );
 
 function caller(
@@ -432,7 +438,12 @@ beforeAll(async () => {
       data: { organizationId: ORG, displayName: 'Synthetic customer' },
     });
     const customer = await db.pharmacyCustomer.create({
-      data: { organizationId: ORG, patientId: patient.id, displayName: 'Synthetic customer' },
+      data: {
+        organizationId: ORG,
+        patientId: patient.id,
+        displayName: 'Synthetic customer',
+        userId: NO_ORDERS,
+      },
     });
     customerId = customer.id;
     const location = await db.pharmacyStockLocation.create({
@@ -647,6 +658,61 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
       reason: 'REQUEST_KEY_CONFLICT',
     });
     expect(await ordersWithKey(key)).toEqual({ orders: [first!.id], holds: 1 });
+  });
+
+  it('requires a reason to accept a desk order and keeps the reason out of customer reads and retries', async () => {
+    const key = `accept-${suffix}`;
+    const orderId = (await place(orderInput(key)))!.id;
+    const accept = (missingPrescriptionReason?: string) =>
+      inOrg(STAFF, (db) =>
+        caller(db, STAFF).transition({
+          branchId: BRANCH,
+          orderId,
+          action: 'accept',
+          missingPrescriptionReason,
+        })
+      );
+    await expect(accept()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'PRESCRIPTION_REASON_REQUIRED',
+    });
+    for (const reason of ['   ', 'x'.repeat(161)]) {
+      await expect(accept(reason)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    const staffOrder = async () => {
+      const queue = await inOrg(STAFF, (db) => caller(db, STAFF).staffQueue({ branchId: BRANCH }));
+      return queue.find((row) => row.id === orderId);
+    };
+    expect(await staffOrder()).toMatchObject({
+      status: 'PROPOSED',
+      acceptedAt: null,
+      events: [{ kind: 'PLACED' }],
+    });
+    expect(await ordersWithKey(key)).toEqual({ orders: [orderId], holds: 1 });
+
+    await accept(`  ${OTC_REASON}  `);
+    await expect(accept('Replacement reason')).rejects.toThrow('INVALID_STATE');
+    const accepted = await staffOrder();
+    expect(accepted?.events.filter((event) => event.kind === 'ACCEPTED')).toMatchObject([
+      { actorUserId: STAFF, detail: { missingPrescriptionReason: OTC_REASON } },
+    ]);
+    const mine = await inOrg(NO_ORDERS, (db) => caller(db, NO_ORDERS).mine());
+    const retry = await inOrg(NO_ORDERS, (db) =>
+      caller(db, NO_ORDERS).place({
+        branchId: BRANCH,
+        clientRequestKey: key,
+        fulfillment: 'COLLECT',
+        intendedPaymentMethod: 'CASH',
+        lines: orderInput(key).lines,
+      })
+    );
+    for (const response of [mine.find((row) => row.id === orderId), retry]) {
+      expect(response).toMatchObject({ id: orderId, status: 'ACCEPTED' });
+      expect(JSON.stringify(response)).not.toContain('missingPrescriptionReason');
+      expect(JSON.stringify(response)).not.toContain(OTC_REASON);
+    }
+    expect(await ordersWithKey(key)).toEqual({ orders: [orderId], holds: 1 });
+    await transition(orderId, 'cancel');
   });
 
   it('checks out a ready-for-collection order after its placement hold window has passed', async () => {
@@ -1457,9 +1523,14 @@ describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
       });
     });
 
-  const decide = (requestId: string, reviewedImage?: string) =>
+  const decide = (
+    requestId: string,
+    evidence: { reviewedImage?: string; missingPrescriptionReason?: string } = {
+      missingPrescriptionReason: OTC_REASON,
+    }
+  ) =>
     inOrg(STAFF, (db) =>
-      caller(db, STAFF).shopDecide({ branchId, requestId, decision: 'ACCEPT', reviewedImage })
+      caller(db, STAFF).shopDecide({ branchId, requestId, decision: 'ACCEPT', ...evidence })
     );
   const holds = (orderId: string) =>
     inOrg(STAFF, async (db) => {
@@ -1468,6 +1539,31 @@ describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
         where: { status: 'RESERVED', interest: { orderLine: { orderId } } },
       });
     });
+
+  it('keeps a shop request pending without placing an order or reserving stock when the reason is missing', async () => {
+    const request = await setup({ last: true });
+    const snapshot = () =>
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        return {
+          request: await db.pharmacyShopOrder.findFirstOrThrow({ where: { id: request.id } }),
+          orders: await db.pharmacyCustomerOrder.count({ where: { branchId } }),
+          holds: await db.pharmacyRestockReservation.count({ where: { branchId } }),
+        };
+      });
+    const before = await snapshot();
+    expect(before.request).toMatchObject({ status: 'PENDING', orderId: null });
+    for (const evidence of [{}, { reviewedImage: hash }]) {
+      await expect(decide(request.id, evidence)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'PRESCRIPTION_REASON_REQUIRED',
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+    const orderId = (await decide(request.id)).orderId!;
+    expect(await holds(orderId)).toBe(1);
+    await transition(orderId, 'cancel');
+  });
 
   it('shows the shopper the pickup status without exposing the staff order', async () => {
     const { recentOrders } = await import('./store/checkout/orders');
@@ -1499,10 +1595,18 @@ describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
   it('reserves once on acceptance, honors the branch price at Counter and refuses other tenders', async () => {
     const request = await setup({ override: true });
     expect(request.orderId).toBeNull();
-    const results = await Promise.all([decide(request.id), decide(request.id)]);
+    const evidence = { missingPrescriptionReason: `  ${OTC_REASON}  ` };
+    const results = await Promise.all([decide(request.id, evidence), decide(request.id, evidence)]);
     const orderId = results[0]!.orderId!;
     expect(results[1]!.orderId).toBe(orderId);
     expect(results.map((r) => r.replayed).sort()).toEqual([false, true]);
+    await decide(request.id, { missingPrescriptionReason: 'Replacement reason' });
+    await inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      expect(
+        await db.pharmacyCustomerOrderEvent.findMany({ where: { orderId, kind: 'ACCEPTED' } })
+      ).toMatchObject([{ actorUserId: STAFF, detail: { missingPrescriptionReason: OTC_REASON } }]);
+    });
     expect(await holds(orderId)).toBe(1);
     await transition(orderId, 'pack');
     await transition(orderId, 'ready');
@@ -1701,12 +1805,20 @@ describeIfDatabase('#2429 shop acceptance and fulfilment', () => {
           )
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
         expect(image).not.toHaveBeenCalled();
-        await expect(decide(request.id)).rejects.toThrow('PRESCRIPTION_REQUIRED');
-        await expect(decide(request.id, 'f'.repeat(64))).rejects.toThrow('PRESCRIPTION_REQUIRED');
+        await expect(decide(request.id, {})).rejects.toThrow('PRESCRIPTION_REQUIRED');
+        await expect(decide(request.id, { missingPrescriptionReason: OTC_REASON })).rejects.toThrow(
+          'PRESCRIPTION_REQUIRED'
+        );
+        await expect(
+          decide(request.id, {
+            reviewedImage: 'f'.repeat(64),
+            missingPrescriptionReason: OTC_REASON,
+          })
+        ).rejects.toThrow('PRESCRIPTION_REQUIRED');
         const review = await inOrg(STAFF, (db) =>
           caller(db, STAFF).shopPrescription({ branchId, requestId: request.id })
         );
-        const orderId = (await decide(request.id, review.sha256)).orderId!;
+        const orderId = (await decide(request.id, { reviewedImage: review.sha256 })).orderId!;
         await transition(orderId, 'pack');
         await expect(transition(orderId, 'dispatch', { runnerUserId: RUNNER })).rejects.toThrow(
           'PRESCRIPTION_REQUIRED'
