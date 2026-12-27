@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## Dec 27, 2026 · 9:25 a.m. PKT · PostHog PRs reconciled
+
+- Main integration turn `01a2b5ab-8a31-7579-b2e9-fa1ec738ba46` completed. [#3013](https://github.com/RealDevFathom/devfathom-commercial/pull/3013), head `8c4b343d7e89dcd156dc3f26fd46c7192550b812`, adds server-only AI metrics and excludes prompts, replies, tool arguments, documents and tenant/user identifiers. The PR records 1,194 passing tests, 20 DB tests skipped, full TypeScript and source lint passing, and one verified synthetic zero-token trace with no paid model request. Await independent CTO/QA review and applicable checks; no deployment.
+- [#3012](https://github.com/RealDevFathom/devfathom-commercial/pull/3012), head `1a6082f22a590370cfb1f9ba627d5a8caa8019eb`, is a separate broader analytics proposal. Main recommends holding it for lockfile, privacy, payment transaction and duplicate event concerns. Its AI hooks overlap #3013: do not integrate both implementations. Preserve both branches and existing ownership; no duplicate work dispatched.
+- GitHub: 36 open issues, 36 open PRs; 71 merges into develop and 9 issues closed since Dec 19. Neither new PR is merged.
+
 ## Dec 27, 2026 · 8:15 a.m. PKT · Agency migration ledger repair merged
 
 - [PR #3011](https://github.com/RealDevFathom/devfathom-commercial/pull/3011) merged into `develop` at **8:09 a.m. PKT**, merge commit `a639ba76274afe2da99a22c439f1cedec1719627`. It records the already published Agency UTC migration and preserves the published migration order. No schema, migration SQL, or migration directory was changed by this repair. The PR records 135 passing tests across 17 files and reconciliation of all 461 published migration directories.
