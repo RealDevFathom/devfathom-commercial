@@ -124,6 +124,28 @@ describe('the page query', () => {
     expect(query.sql).not.toContain('50%');
   });
 
+  it.each(['alpha', '9638507', '96385075', '00000000'])(
+    'does not access barcodes when searching for %s',
+    (search) => {
+      for (const query of [ids({ search }), count({ search })]) {
+        expect(query.sql).not.toContain('pharmacy_medicine_barcodes');
+        expect(query.values).toContain(`%${search}%`);
+      }
+    }
+  );
+
+  it('keeps numeric batch search alongside exact, scoped GTIN lookup on both queries', () => {
+    const search = '04006381333931';
+    for (const query of [ids({ search }), count({ search })]) {
+      expect(query.sql).toContain('b."batchNumber" ILIKE');
+      expect(query.sql).toContain('bc."organizationId" = ?');
+      expect(query.sql).toContain('bc."normalizedCode" IN (?,?)');
+      expect(query.values).toEqual(
+        expect.arrayContaining([`%${search}%`, '4006381333931', search])
+      );
+    }
+  });
+
   it.each([
     ['expiry', 'b."expiresAt" ASC, l."createdAt" ASC, l."id" ASC'],
     ['medicine', 'm."productName" ASC, b."expiresAt" ASC, l."createdAt" ASC, l."id" ASC'],

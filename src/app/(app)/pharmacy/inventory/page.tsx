@@ -417,7 +417,7 @@ export default async function PharmacyInventoryPage({
   }));
   const caller = pharmacyInventoryRouter.createCaller(ctx);
   // The search box and location filter live in the URL and narrow all three stock lists. The
-  // reader searches medicine name, brand, batch number and supplier, and only this branch's lots.
+  // reader searches medicine name, brand, batch number, GTIN and supplier, and only this branch's lots.
   const searchTerm = (query.q ?? '').trim().slice(0, 100);
   const locationFilter = (query.loc ?? '').trim().slice(0, 128);
   const lotFilter = {
@@ -1080,6 +1080,8 @@ export default async function PharmacyInventoryPage({
       <SectionCard title="Batches by earliest expiry" eyebrow="Stock on hand">
         <div className="mb-4">
           <LotSearch
+            key={branch.id}
+            branchId={canControlInventory ? branch.id : undefined}
             inputClassName={inputClass}
             locationId={locationFilter}
             locations={locations.map((item) => ({ id: item.id, name: item.name }))}
