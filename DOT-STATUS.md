@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## Dec 27, 2026 · 9:15 p.m. PKT · Pharmacy order acceptance PR
+
+- Main turn `01a2b83a-abea-74e8-b66e-e7d6c75f8728` completed and pushed [#3014](https://github.com/RealDevFathom/devfathom-commercial/pull/3014), branch `codex/pharmacy-orders-prescription-reason`, head `5a9a88daa7b8a05d142e7fc603bbaee3ccd4cfeb`, against `develop`. Staff must give a short private reason before accepting without a prescription, including OTC orders. A reason never substitutes for required pharmacist image review. Decline and cancellation stay unchanged. No migration.
+- PR evidence: 468 passing focused tests, including restricted PostgreSQL 16; four existing expected failures; 16 synthetic Chromium scenarios; TypeScript and changed-file lint/format checks passed. [Automated review](https://github.com/RealDevFathom/devfathom-commercial/pull/3014#issuecomment-8124654040) completed for this head. Independent CTO/QA and applicable repository checks remain; Main retains sole integration and QA coordination. No duplicate work dispatched, merge, or deployment.
+- GitHub: 36 open issues, 37 open PRs; 71 develop merges and 9 issue closures since Dec 19.
+
 ## Dec 27, 2026 · 12:55 p.m. PKT · PostHog verification boundary
 
 - [#3013](https://github.com/RealDevFathom/devfathom-commercial/pull/3013) remains open at `8c4b343d7e89dcd156dc3f26fd46c7192550b812`. The two-attempt fallback test mocks `posthog-node`; the existing real ingestion check was a single synthetic zero-token event. Do not count that receipt as proof of grouped fallback ingestion or cost accuracy. Suggested next check for the existing QA owner, in an explicitly authorized non-production destination only: use the real SDK and stub providers, verify a failed attempt with absent usage and a successful attempt with known nonzero usage under one trace, and confirm no content or tenant identifiers. No new test dispatched or event sent. No paid model calls, no deployment. Keep [#3012](https://github.com/RealDevFathom/devfathom-commercial/pull/3012) separate.
