@@ -177,6 +177,26 @@ default to **190, 190 and 300 USD**. A SuperAdmin cap wins over the environment.
 - **Soft limit.** Calls already in flight when a provider reaches its cap still finish, so a
   cap can be exceeded by those calls.
 
+## Optional PostHog AI observability
+
+Set both variables on the server and restart it to enable AI traces. For development use
+an ignored `.env.local`. For deployments use the environment's secret configuration.
+
+- `POSTHOG_PROJECT_TOKEN` is the PostHog project token. Never use a personal API key.
+- `POSTHOG_HOST` is the regional ingestion host. Use `https://us.i.posthog.com` for
+  US Cloud or `https://eu.i.posthog.com` for EU Cloud.
+
+The SDK queues one `$ai_generation` per provider attempt. Retries, failover and tier
+escalation within one routed call share a random trace ID. Open **AI Observability →
+Traces** after a test call and check the provider, model, duration, token totals when
+available, streaming flag and outcome. PostHog can estimate cost for recognized models.
+DevFathom's spend ledger remains authoritative for budget enforcement.
+
+Only known public model IDs are sent. Other deployments appear as `custom`. The server
+excludes prompts, completions, files, tool data, error messages and user, organization
+and branch identifiers. It creates no person profiles. Tests and unconfigured servers
+skip capture. Remove either variable and restart to turn capture off.
+
 ## Precedence
 
 1. `AI_PROVIDER=disabled` turns AI off. A legacy selector (`groq`, `google`, `vertex`) uses

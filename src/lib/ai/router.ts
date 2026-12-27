@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { randomUUID, type UUID } from 'node:crypto';
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -21,6 +22,7 @@ import {
   listPriceFor,
   type TieredAIProviderName,
 } from './model-defaults';
+import { observeProvider } from './posthog';
 import {
   AIUnavailableError,
   createAIModel,
@@ -594,6 +596,7 @@ type Attempt = {
 };
 
 type Planned = {
+  traceId: UUID;
   context: RoutedCallContext;
   env: Env;
   now: Date;
@@ -653,7 +656,11 @@ async function prepareAttempt(
     return {
       provider,
       modelId,
-      model: dependencies.model({ provider, modelId, apiKey, env }),
+      model: observeProvider(
+        dependencies.model({ provider, modelId, apiKey, env }),
+        provider,
+        planned.traceId
+      ),
       reservationId: reservation.id,
       callOptions: callOptionsFor(provider, options),
     };
@@ -805,7 +812,7 @@ function logFailure(provider: Provider, failure: ProviderFailure, next: 'retry' 
   });
 }
 
-async function plan(context: RoutedCallContext): Promise<Planned> {
+async function plan(context: RoutedCallContext, traceId: UUID): Promise<Planned> {
   const env = context.env ?? process.env;
   const now = dependencies.now();
   const settings = await readRoutingSettings(env, now);
@@ -828,6 +835,7 @@ async function plan(context: RoutedCallContext): Promise<Planned> {
     now,
     settings,
     workload,
+    traceId,
     chain: workloadChain(settings, workload, env),
   };
 }
@@ -1086,9 +1094,10 @@ function keepCheapAnswer(
  */
 export async function routedGenerate(
   context: RoutedCallContext,
-  options: LanguageModelV3CallOptions
+  options: LanguageModelV3CallOptions,
+  traceId = randomUUID()
 ): Promise<LanguageModelV3GenerateResult> {
-  const planned = await plan(context);
+  const planned = await plan(context, traceId);
   // No first-output timer: the caller's signal (and the turn) bound the whole call.
   const { attempt, value: result } = await runChain(
     planned,
@@ -1109,7 +1118,7 @@ export async function routedGenerate(
   };
   if (!shouldEscalate(planned, attempt, shape)) return answer;
   try {
-    return await routedGenerate(escalationContext(context), options);
+    return await routedGenerate(escalationContext(context), options, traceId);
   } catch (error) {
     keepCheapAnswer(error, context, options);
     return answer;
@@ -1320,9 +1329,10 @@ async function untilFirstOutput(
  */
 export async function routedStream(
   context: RoutedCallContext,
-  options: LanguageModelV3CallOptions
+  options: LanguageModelV3CallOptions,
+  traceId = randomUUID()
 ): Promise<LanguageModelV3StreamResult> {
-  const planned = await plan(context);
+  const planned = await plan(context, traceId);
   const keepRaw = options.includeRawChunks === true;
   const { attempt, value: result } = await runChain(
     planned,
@@ -1358,7 +1368,7 @@ export async function routedStream(
   }
   await recordAttempt(attempt, finish.usage, planned.now);
   try {
-    return await routedStream(escalationContext(context), options);
+    return await routedStream(escalationContext(context), options, traceId);
   } catch (error) {
     keepCheapAnswer(error, context, options);
     return { ...result, stream: meter(replay(parts), attempt, planned, true) };
