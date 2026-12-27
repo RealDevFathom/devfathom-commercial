@@ -1,0 +1,65 @@
+Suite,Passed tests,Type
+src/app/(app)/dashboard/hotel-dashboard-content.test.tsx,12,Unit or component
+src/app/(app)/hotel/settings/hotel-settings-pages.test.tsx,30,Unit or component
+src/components/hotel/extras-catalog.test.tsx,11,Unit or component
+src/components/hotel/function-spaces-panel.test.tsx,13,Unit or component
+src/components/hotel/inventory-panel.test.tsx,19,Unit or component
+src/components/hotel/journey-templates-editor.test.tsx,39,Unit or component
+src/components/hotel/meal-plans-panel.test.tsx,13,Unit or component
+src/components/hotel/property-settings-form.test.tsx,10,Unit or component
+src/components/hotel/stay-panel.test.tsx,14,Unit or component
+src/components/layout/hotel-navigation.test.tsx,25,Unit or component
+src/lib/ai/tools-support-session.test.ts,3,Unit or component
+src/lib/hotel/audit.test.ts,13,Unit or component
+src/lib/hotel/day-use.test.ts,101,Unit or component
+src/lib/hotel/extras.test.ts,54,Unit or component
+src/lib/hotel/features.test.ts,37,Unit or component
+src/lib/hotel/folio-ledger-store.test.ts,3,Unit or component
+src/lib/hotel/folio-ledger.test.ts,7,Unit or component
+src/lib/hotel/folios.test.ts,3,Unit or component
+src/lib/hotel/foundation.test.ts,39,Unit or component
+src/lib/hotel/function-spaces.db.test.ts,20,PostgreSQL
+src/lib/hotel/function-spaces.test.ts,36,Unit or component
+src/lib/hotel/guest-journeys.test.ts,3,Unit or component
+src/lib/hotel/hotel-mvp-migration.test.ts,19,Unit or component
+src/lib/hotel/hotel-mvp-security.test.ts,11,Unit or component
+src/lib/hotel/housekeeping.test.ts,8,Unit or component
+src/lib/hotel/inventory.db.test.ts,21,PostgreSQL
+src/lib/hotel/inventory.test.ts,25,Unit or component
+src/lib/hotel/journey-templates.db.test.ts,15,PostgreSQL
+src/lib/hotel/journey-templates.test.ts,39,Unit or component
+src/lib/hotel/landing.test.ts,10,Unit or component
+src/lib/hotel/meal-plans.db.test.ts,11,PostgreSQL
+src/lib/hotel/meal-plans.test.ts,24,Unit or component
+src/lib/hotel/modes.test.ts,11,Unit or component
+src/lib/hotel/rates.test.ts,5,Unit or component
+src/lib/hotel/reservations.test.ts,8,Unit or component
+src/lib/hotel/scheduled-charges.test.ts,2,Unit or component
+src/lib/hotel/tax.test.ts,74,Unit or component
+src/lib/platform/hotel-foundation.test.tsx,18,Unit or component
+src/lib/platform/hotel-property-maintenance.test.ts,28,Unit or component
+src/server/hotel-accounting.test.ts,6,Unit or component
+src/server/hotel-journeys.test.ts,2,Unit or component
+src/server/hotel-mvp.db.test.ts,13,PostgreSQL
+src/server/hotel-property-scope.test.ts,14,Unit or component
+src/server/hotel-reservation-service.test.ts,11,Unit or component
+src/server/hotel-security-contract.test.ts,3,Unit or component
+src/server/routers/hotel-events.test.ts,6,Unit or component
+src/server/routers/hotel-folios.test.ts,5,Unit or component
+src/server/routers/hotel-function-spaces.test.ts,45,Unit or component
+src/server/routers/hotel-housekeeping.test.ts,4,Unit or component
+src/server/routers/hotel-inventory.test.ts,60,Unit or component
+src/server/routers/hotel-journey-templates.reading.test.ts,5,Unit or component
+src/server/routers/hotel-journey-templates.test.ts,76,Unit or component
+src/server/routers/hotel-journeys.test.ts,3,Unit or component
+src/server/routers/hotel-property.test.ts,45,Unit or component
+src/server/routers/hotel-rate-plans.test.ts,5,Unit or component
+src/server/routers/hotel-rates.test.ts,23,Unit or component
+src/server/routers/hotel-reservations.test.ts,5,Unit or component
+tests/dev-1001/hotel-property-choices.test.tsx,6,Unit or component
+tests/support-session-api.test.ts,5,Unit or component
+tests/support-session-hardening.db.test.ts,15,PostgreSQL
+tests/support-session-hardening.test.ts,20,Unit or component
+tests/support-session-lasting-access.db.test.ts,18,PostgreSQL
+tests/support-session-mutation-policy.test.ts,11,Unit or component
+tests/support-session-rest-routes.test.ts,6,Unit or component
