@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import sharp from 'sharp';
 import { z } from 'zod';
 import {
   configuredPackLabelOcrAdapterName,
@@ -11,14 +10,9 @@ import {
   type PackLabelOcrAdapter,
   type PackLabelProposal,
 } from '@/lib/pharmacy/pack-label-ocr';
-import {
-  assertSingleFrameImage,
-  decodeBoundedImageBase64,
-  MAX_PRESCRIPTION_FILE_BYTES,
-} from '@/lib/pharmacy/prescription-files';
+import { NOT_READ, packPhotoInput, preparePackPhoto } from '../pharmacy-pack-photo';
 import { currentPackPrice } from '@/lib/pharmacy/pricing';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
-import { rateLimit } from '@/lib/rate-limit';
 import { annotateAudit } from '../audit';
 import { requireAdmittedBranch } from '../pharmacy-access';
 import { auditedProtectedProcedure, publicProcedure, router } from '../trpc';
@@ -37,27 +31,17 @@ import { auditedProtectedProcedure, publicProcedure, router } from '../trpc';
  * written to the audit log (only its hash and size are).
  */
 
-const MAX_PHOTO_BASE64 = 4 * Math.ceil(MAX_PRESCRIPTION_FILE_BYTES / 3);
-/** Longest edge sent to the reader. Enough for a batch print; bounds provider cost. */
-const READER_MAX_EDGE = 2000;
-/** Per-user reads per minute. A bench photographs packs one at a time. */
-export const PACK_LABEL_READS_PER_MINUTE = 20;
-/** Tenant-wide ceiling, so many receivers cannot multiply provider spend. */
-export const PACK_LABEL_TENANT_READS_PER_MINUTE = 60;
-
-const NOT_READ = 'The pack photo could not be read. Enter the batch and expiry by hand.';
+export {
+  PACK_LABEL_READS_PER_MINUTE,
+  PACK_LABEL_TENANT_READS_PER_MINUTE,
+} from '../pharmacy-pack-photo';
 
 export const packLabelReadInput = z
   .object({
     branchId: z.string().trim().min(1).max(200),
     purchaseOrderId: z.string().trim().min(1).max(200),
     purchaseOrderLineId: z.string().trim().min(1).max(200),
-    photo: z
-      .object({
-        contentType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-        dataBase64: z.string().min(1).max(MAX_PHOTO_BASE64),
-      })
-      .strict(),
+    photo: packPhotoInput,
   })
   .strict();
 
@@ -79,26 +63,6 @@ const packPhotoProcedure = publicProcedure
     return next();
   })
   .concat(auditedProtectedProcedure);
-
-/** Re-encode: drops EXIF/GPS and any trailing payload, bounds the pixels sent out. */
-async function readerImage(bytes: Buffer): Promise<Buffer> {
-  try {
-    return await sharp(bytes, { limitInputPixels: 25_000_000, failOn: 'warning' })
-      .rotate()
-      // JPEG has no alpha: a transparent label would otherwise turn black.
-      .flatten({ background: '#ffffff' })
-      .resize({
-        width: READER_MAX_EDGE,
-        height: READER_MAX_EDGE,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .jpeg({ quality: 85 })
-      .toBuffer();
-  } catch {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: NOT_READ });
-  }
-}
 
 export const pharmacyPackLabelRouter = router({
   read: packPhotoProcedure
@@ -159,29 +123,8 @@ export const pharmacyPackLabelRouter = router({
         });
       }
 
-      const limited = await rateLimit(
-        `pharmacy-pack-label:${organizationId}:${actorId}`,
-        PACK_LABEL_READS_PER_MINUTE,
-        60_000
-      );
-      const tenantLimited = limited.ok
-        ? await rateLimit(
-            `pharmacy-pack-label:org:${organizationId}`,
-            PACK_LABEL_TENANT_READS_PER_MINUTE,
-            60_000
-          )
-        : limited;
-      if (!tenantLimited.ok) {
-        throw new TRPCError({
-          code: 'TOO_MANY_REQUESTS',
-          message: 'Too many pack photos in a minute. Wait a moment, or enter the values by hand.',
-        });
-      }
-
-      const bytes = decodeBoundedImageBase64(input.photo.dataBase64);
-      await assertSingleFrameImage(bytes, input.photo.contentType);
+      const { bytes, content } = await preparePackPhoto({ organizationId, actorId }, input.photo);
       const photoSha256 = createHash('sha256').update(bytes).digest('hex');
-      const content = await readerImage(bytes);
 
       let extraction: Awaited<ReturnType<PackLabelOcrAdapter['extract']>>;
       try {

@@ -24,6 +24,10 @@ import {
   warehouseDispatchSource,
 } from '@/lib/pharmacy/warehouse-outbound';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import { parsePrintedExpiry, parsePrintedPrice } from '@/lib/pharmacy/pack-label-ocr';
+import { readStockLabel } from '@/lib/pharmacy/stock-label-reader';
+import { isValidStockGtin } from '@/lib/pharmacy/stock-gtin';
+import { packPhotoInput, preparePackPhoto } from '../pharmacy-pack-photo';
 import {
   INVENTORY_LOT_MAX_PAGE,
   INVENTORY_LOT_PAGE_MAX,
@@ -179,6 +183,7 @@ import {
   anyCapabilityProcedure,
   auditedProtectedProcedure,
   capabilityProcedure,
+  publicProcedure,
   router,
 } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
@@ -1048,6 +1053,44 @@ async function transferBoard(db: ScopedDb, scope: LedgerScope) {
 }
 
 export const pharmacyInventoryRouter = router({
+  // Use POST for the image. Even refused or malformed requests must never log the photo.
+  readStockLabel: publicProcedure
+    .use(({ ctx, next }) => {
+      ctx.audit.detail.skipInput = true;
+      return next();
+    })
+    .concat(inventoryControl)
+    .input(z.object({ branchId, photo: packPhotoInput }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const scope = await admittedScopeFor(ctx, input.branchId);
+      annotateAudit(ctx, {
+        category: 'pharmacy.inventory',
+        action: 'stock_label.read',
+        metadata: { branchId: scope.branchId },
+      });
+      const { content } = await preparePackPhoto(scope, input.photo);
+      const fields = await readStockLabel(content).catch(() => {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'The label reader is unavailable. Try again or enter the details by hand.',
+        });
+      });
+      const expiry = parsePrintedExpiry(fields.expiry);
+      const price = parsePrintedPrice(fields.price);
+      const invalidGtin = fields.gtin !== null && !isValidStockGtin(fields.gtin);
+      return {
+        batch: fields.batch,
+        expiry:
+          expiry.kind === 'read'
+            ? expiry.candidate.date.slice(0, expiry.candidate.precision === 'MONTH' ? 7 : 10)
+            : null,
+        priceMinor: price.kind === 'read' ? price.amountMinor : null,
+        gtin: invalidGtin ? null : fields.gtin,
+        invalidGtin,
+        serialPrinted: fields.serialPrinted,
+      };
+    }),
+
   ingestDrapManual: regulatory
     .input(z.object({ notices: z.array(drapNotice).min(1).max(100) }).strict())
     .mutation(async ({ ctx, input }) =>

@@ -15,7 +15,7 @@ import { minorToRupees } from '@/lib/pharmacy/pack-photo-receiving';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { CONTROL } from './form-controls';
-import { base64Of, preparedPhoto } from './pack-photo-reader';
+import { base64Of, preparedPhoto } from '@/lib/pharmacy/prepare-pack-photo';
 import { REVEAL_LINES_EVENT } from './progressive-lines';
 
 /** Matches the server's bounded-file limit. */

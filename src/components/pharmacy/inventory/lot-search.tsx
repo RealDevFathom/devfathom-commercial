@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { SelectField } from '@/components/ui/select-field';
 
+import { StockLabelScanner } from './stock-label-scanner';
+
 /** Wait this long after the last keystroke before the lists reload. */
 export const LOT_SEARCH_DEBOUNCE_MS = 300;
 
@@ -16,11 +18,13 @@ const PAGE_KEYS = ['page', 'expiredPage', 'heldPage'];
  * the server reads the matching page of every list; changing either returns each list to page 1.
  */
 export function LotSearch({
+  branchId,
   search,
   locationId,
   locations,
   inputClassName,
 }: {
+  branchId?: string;
   search: string;
   locationId: string;
   locations: { id: string; name: string }[];
@@ -64,43 +68,62 @@ export function LotSearch({
   }, [term]);
 
   return (
-    <form
-      className="grid gap-3 sm:grid-cols-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        applied.current = term.trim();
-        go({ q: term.trim() });
-      }}
-      role="search"
-    >
-      <label className="text-sm sm:col-span-2">
-        Search lots
-        <Input
-          autoComplete="off"
-          className="mt-1"
-          name="q"
-          onChange={(event) => setTerm(event.target.value)}
-          placeholder="Medicine name or batch number"
-          type="search"
-          value={term}
-        />
-      </label>
-      <label className="text-sm">
-        Location
-        <SelectField
-          className={inputClassName}
-          name="loc"
-          onChange={(event) => go({ loc: event.target.value })}
-          value={locationId}
-        >
-          <option value="">All locations</option>
-          {locations.map((location) => (
-            <option key={location.id} value={location.id}>
-              {location.name}
-            </option>
-          ))}
-        </SelectField>
-      </label>
-    </form>
+    <>
+      <form
+        className="grid gap-3 sm:grid-cols-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          applied.current = term.trim();
+          go({ q: term.trim() });
+        }}
+        role="search"
+      >
+        <label className="text-sm sm:col-span-2">
+          Search lots
+          <Input
+            autoComplete="off"
+            className="mt-1"
+            name="q"
+            onChange={(event) => setTerm(event.target.value)}
+            placeholder="Medicine, batch number or GTIN"
+            type="search"
+            value={term}
+          />
+        </label>
+        <label className="text-sm">
+          Location
+          <SelectField
+            className={inputClassName}
+            name="loc"
+            onChange={(event) => go({ loc: event.target.value })}
+            value={locationId}
+          >
+            <option value="">All locations</option>
+            {locations.map((location) => (
+              <option key={location.id} value={location.id}>
+                {location.name}
+              </option>
+            ))}
+          </SelectField>
+        </label>
+      </form>
+      {branchId && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <StockLabelScanner
+            key={branchId}
+            branchId={branchId}
+            mode="search"
+            onSearch={(value) => {
+              applied.current = value;
+              setTerm(value);
+              go({ q: value });
+            }}
+          />
+          <span className="text-sm text-text-muted">
+            Read batch, expiry, MRP and GTIN from a photo.
+          </span>
+        </div>
+      )}
+    </>
   );
 }

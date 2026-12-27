@@ -376,8 +376,46 @@ describe.skipIf(!url)('D9 inventory retries', () => {
     // The safety-release retry already has a real caller/ledger regression in
     // pharmacy-inventory.quarantine-release.db.test.ts. Price confirmation always refuses.
     expect(
-      [...ordinary, ...Object.keys(unguarded), 'releaseSafetyQuarantine', 'confirmDrapPrice'].sort()
+      [
+        ...ordinary,
+        ...Object.keys(unguarded),
+        'releaseSafetyQuarantine',
+        'confirmDrapPrice',
+        'readStockLabel',
+      ].sort()
     ).toEqual(mutations.sort());
+  });
+  it('reading a pack twice leaves business records unchanged', async () => {
+    const sharp = (await import('sharp')).default;
+    const reader = await import('@/lib/pharmacy/stock-label-reader');
+    const scan = vi.spyOn(reader, 'readStockLabel').mockResolvedValue({
+      batch: 'LOT123',
+      expiry: 'EXP 10/2029',
+      price: 'MRP Rs. 125',
+      gtin: '01234567890128',
+      serialPrinted: false,
+    });
+    try {
+      const sample = await sharp({
+        create: { width: 40, height: 20, channels: 3, background: 'white' },
+      })
+        .png()
+        .toBuffer();
+      await scenario(async ({ db, api, branch, org }) => {
+        const before = await snapshot(db, org);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await expect(
+            api('inventory').readStockLabel({
+              branchId: branch,
+              photo: { contentType: 'image/png', dataBase64: sample.toString('base64') },
+            })
+          ).resolves.toMatchObject({ batch: 'LOT123', priceMinor: 12500 });
+        }
+        expect(await snapshot(db, org)).toEqual(before);
+      });
+    } finally {
+      scan.mockRestore();
+    }
   });
   it('leaves informational price notices unchanged on both attempts', async () => {
     const { DRAP_PRICE_INFORMATION_ONLY } = await import('@/lib/pharmacy/pricing');

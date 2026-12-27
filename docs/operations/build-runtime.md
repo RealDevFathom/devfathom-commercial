@@ -18,6 +18,10 @@ runner, once the production dependency install and operational commands have a t
 path. Until then, treat Bun serving as an explicitly accepted standing risk; do not mark it closed
 from startup, health-check, or light-load evidence alone.
 
+## Pharmacy stock label reader
+
+The application runner includes Tesseract and English data (`tesseract-ocr` and `tesseract-ocr-eng` on Debian). When running outside Docker, install both on the server and check that `tesseract --list-langs` includes `eng`. The Stock reader uses local CPU, with up to two scans per process and a ten-second timeout. It needs no AI provider key. The separately configured Goods in reader is unchanged.
+
 ## Build memory and worker count are one constraint
 
 `Dockerfile` sets `NODE_OPTIONS=--max-old-space-size=8192` in the builder and `next.config.ts` sets

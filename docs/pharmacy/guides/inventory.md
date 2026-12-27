@@ -14,6 +14,17 @@ Use your own sign-in. The owner and staff who look after stock can use Inventory
 
 Seeing a button does not mean you can use it. Let your manager handle any change you have not been asked to make. Some work needs a second staff member. Ask the person in charge of medicine safety to handle recalls and safety holds.
 
+## Scan a pack label
+
+1. Choose your branch in **Stock → Inventory**. Under **Batches by earliest expiry**, select **Scan pack label**. Staff with Manage stock access can scan.
+2. Choose **Take photo** on a phone or **Choose photo** for a JPEG, PNG or WebP image. Use one pack, keep it flat and avoid glare. Include the printed digits under the barcode. Keep patient information out of the picture.
+3. Check the batch or lot, expiry, printed retail price per pack in PKR and GTIN against the photo. Correct any misread text. A month-only expiry stays a month. Leave unclear details blank. A GTIN must pass its check digit before you can search by it.
+4. Choose **Search by batch** or **Search by GTIN** to filter the current branch and location. Check the medicine and pack on the result. **Copy details** copies the reviewed text. Scanning leaves prices and quantities unchanged.
+
+For a lot under **Stock → Expiry board → Batch or expiry not recorded**, scan on that lot's row. Check the medicine and pack, confirm the match, then choose **Fill missing fields**. Review the row and press **Record** separately. The scan never replaces an existing batch or expiry.
+
+This reader handles printed English labels. Continue using **Goods in** for supplier deliveries and the 2D code on each serialized pack. If scanning is unavailable, enter the values by hand.
+
 ## Five things you do here
 
 ### 1. Find a batch and record an opened pack

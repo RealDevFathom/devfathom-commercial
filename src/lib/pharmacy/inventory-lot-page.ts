@@ -10,6 +10,7 @@ import {
   type InventoryLotSort,
   type InventoryLotStatus,
 } from './inventory-lot-page-input';
+import { stockGtinCodes } from './stock-gtin';
 
 export * from './inventory-lot-page-input';
 
@@ -140,9 +141,25 @@ export function inventoryLotConditions(
   if (input.medicineId) where.push(Prisma.sql`b."medicineId" = ${input.medicineId}`);
   if (input.search) {
     const like = `%${escapeLike(input.search)}%`;
+    const codes = stockGtinCodes(input.search);
+    // Match the received pack, never all lots of its medicine. Membership keeps each lot
+    // unique even when a catalogue records both the printed code and its GS1-padded form.
+    const barcode = codes.length
+      ? Prisma.sql`OR (l."packLevelId", b."medicineId") IN (
+          SELECT p."id", pr."medicineId" FROM "pharmacy_medicine_barcodes" bc
+          JOIN "pharmacy_pack_levels" p ON p."organizationId" = bc."organizationId"
+            AND p."id" = bc."packLevelId" AND p."presentationId" = bc."presentationId"
+          JOIN "pharmacy_presentations" pr ON pr."organizationId" = bc."organizationId"
+            AND pr."id" = bc."presentationId"
+          WHERE bc."organizationId" = ${scope.organizationId}
+            AND bc."type" IN ('GTIN', 'MANUFACTURER')
+            AND bc."normalizedCode" IN (${Prisma.join(codes)})
+            AND p."effectiveFrom" <= ${now} AND (p."effectiveTo" IS NULL OR p."effectiveTo" > ${now})
+        )`
+      : Prisma.empty;
     where.push(
       Prisma.sql`(m."productName" ILIKE ${like} OR m."brandName" ILIKE ${like}
-        OR b."batchNumber" ILIKE ${like} OR l."supplierName" ILIKE ${like})`
+        OR b."batchNumber" ILIKE ${like} OR l."supplierName" ILIKE ${like} ${barcode})`
     );
   }
   return where;

@@ -343,6 +343,82 @@ describeIfDatabase('P2c paged inventory lots', () => {
   });
 });
 
+describeIfDatabase('GTIN-filtered inventory page', () => {
+  it('matches only active linked packs and pages each lot once across equivalent codes', async () => {
+    const organizationId = await tenant('gtin');
+    await deps.withTenantDb(organizationId, async (db) => {
+      const site = await branch(db, organizationId, 'gtin', ['Alpha']);
+      const { id, packLevelId } = site.medicines.Alpha!;
+      const { presentationId } = await db.packLevel.findUniqueOrThrow({
+        where: { id: packLevelId },
+      });
+      const sibling = await db.packLevel.create({
+        data: {
+          organizationId,
+          presentationId,
+          versionGroupId: tag('box'),
+          version: 1,
+          level: 'BOX',
+          unitsPerParent: 10,
+          effectiveFrom: NOW,
+        },
+      });
+      site.medicines.Box = { id, packLevelId: sibling.id };
+      const expired = await lot(db, site, 'Alpha', 10, 20);
+      const fresh = await lot(db, site, 'Alpha', 100, 30);
+      const box = await lot(db, site, 'Box', 110, 30);
+      const barcode = { organizationId, presentationId, packLevelId };
+      await db.medicineBarcode.createMany({
+        data: [
+          {
+            ...barcode,
+            type: 'MANUFACTURER',
+            code: '036000291452',
+            normalizedCode: '036000291452',
+          },
+          { ...barcode, type: 'GTIN', code: '96385074', normalizedCode: '96385074' },
+          { ...barcode, type: 'GTIN', code: '00000096385074', normalizedCode: '00000096385074' },
+          { ...barcode, type: 'INTERNAL', code: '12345670', normalizedCode: '12345670' },
+          {
+            ...barcode,
+            type: 'GTIN',
+            packLevelId: null,
+            code: '4006381333931',
+            normalizedCode: '4006381333931',
+          },
+          {
+            ...barcode,
+            type: 'GTIN',
+            packLevelId: sibling.id,
+            code: '10012345000017',
+            normalizedCode: '10012345000017',
+          },
+        ],
+      });
+      const scope = { organizationId, branchId: site.branchId };
+      const read = (
+        search: string,
+        input: Parameters<Deps['page']['readInventoryLotPage']>[2] = {}
+      ) => deps.page.readInventoryLotPage(db, scope, { search, ...input }, READ_AT);
+      const page = await read('000096385074', { page: 99, pageSize: 1 });
+      expect(page).toMatchObject({ total: 2, page: 2, pageCount: 2, rows: [{ id: fresh }] });
+      expect((await read('00036000291452')).rows.map((row) => row.id)).toEqual([expired, fresh]);
+      expect(
+        await read('96385074', { status: 'expired', locationId: site.locationId })
+      ).toMatchObject({
+        total: 1,
+        rows: [{ id: expired }],
+      });
+      expect((await read('96385074', { locationId: 'elsewhere' })).total).toBe(0);
+      expect((await read('12345670')).total).toBe(0);
+      expect((await read('4006381333931')).total).toBe(0);
+      expect(await read('10012345000017')).toMatchObject({ total: 1, rows: [{ id: box }] });
+      await db.packLevel.update({ where: { id: sibling.id }, data: { effectiveTo: READ_AT } });
+      expect((await read('10012345000017')).total).toBe(0);
+    });
+  });
+});
+
 describeIfDatabase('text-filtered inventory page', () => {
   it('keeps one ordered row per matching lot through filtering and page clamping', async () => {
     const org = await tenant('search');

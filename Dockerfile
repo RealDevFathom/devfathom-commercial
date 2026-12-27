@@ -64,6 +64,10 @@ COPY package.json bun.lock prisma.config.ts ./
 COPY prisma ./prisma
 # The builder's Prisma engines are resolved for Debian trixie (node:22-trixie-slim).
 RUN . /etc/os-release && test "$VERSION_CODENAME" = trixie
+# Stock label photos are read locally, with English language data.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+ && rm -rf /var/lib/apt/lists/*
 RUN chown bun:bun /app
 USER bun
 RUN bun install --production --frozen-lockfile --ignore-scripts

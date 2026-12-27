@@ -136,6 +136,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyInventory.onHand': ['signed-in'],
   'pharmacyInventory.quarantineExpiring': ['pharmacy:inventory OR pharmacy:safety'],
   'pharmacyInventory.quarantinePart': ['pharmacy:safety'],
+  'pharmacyInventory.readStockLabel': ['pharmacy:inventory'],
   'pharmacyInventory.recallTrace': ['pharmacy:safety'],
   'pharmacyInventory.receiveLot': ['pharmacy:inventory'],
   'pharmacyInventory.receiveTransferLine': ['pharmacy:inventory'],

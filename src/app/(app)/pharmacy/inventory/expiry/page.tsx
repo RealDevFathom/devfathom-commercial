@@ -112,13 +112,17 @@ export default async function PharmacyExpiryBoardPage({
   // permission, the same capabilities the inventory router's expiry reads enforce.
   const viewer = subjectFromSession(ctx.session!.user);
   let permitted = false;
+  let canScan = false;
   for (const action of EXPIRY_QUARANTINE_ACTIONS) {
     permitted = await can(viewer, action, undefined, {
       db: ctx.db,
       source: 'TRPC',
       ip: ctx.requestMeta.ip,
     }).catch(() => false);
-    if (permitted) break;
+    if (permitted) {
+      canScan = action === 'pharmacy:inventory';
+      break;
+    }
   }
   if (!permitted) {
     return (
@@ -349,6 +353,7 @@ export default async function PharmacyExpiryBoardPage({
         withinDays={withinDays}
       />
       <UnrecordedExpiryGroup
+        canScan={canScan}
         action={perform}
         branchId={branch.id}
         rows={board.unrecordedExpiryRows}

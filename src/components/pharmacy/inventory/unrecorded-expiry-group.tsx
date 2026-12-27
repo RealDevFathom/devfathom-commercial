@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { MissingLotFields } from './missing-lot-fields';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import {
@@ -38,11 +38,13 @@ export function UnrecordedExpiryGroup({
   rows,
   branchId,
   withinDays,
+  canScan = false,
   action,
 }: {
   rows: readonly UnrecordedExpiryRow[];
   branchId: string;
   withinDays: number;
+  canScan?: boolean;
   action: (data: FormData) => void | Promise<void>;
 }) {
   return (
@@ -111,25 +113,13 @@ export function UnrecordedExpiryGroup({
                     <input name="branchId" type="hidden" value={branchId} />
                     <input name="within" type="hidden" value={withinDays} />
                     <input name="inventoryLotId" type="hidden" value={row.inventoryLotId} />
-                    {row.batchNumber === null ? (
-                      <label className="text-xs text-text-body">
-                        Batch number
-                        <Input className="mt-1 min-h-10" maxLength={160} name="batchNumber" />
-                      </label>
-                    ) : null}
-                    {row.printedExpiry === null ? (
-                      <label className="text-xs text-text-body">
-                        Expiry as printed
-                        <Input
-                          className="mt-1 min-h-10"
-                          inputMode="numeric"
-                          maxLength={10}
-                          name="expiry"
-                          pattern="\d{4}-\d{2}(-\d{2})?"
-                          placeholder="YYYY-MM or YYYY-MM-DD"
-                        />
-                      </label>
-                    ) : null}
+                    <MissingLotFields
+                      key={branchId + ':' + row.key}
+                      branchId={canScan ? branchId : undefined}
+                      medicineName={row.medicineName}
+                      batchNumber={row.batchNumber}
+                      printedExpiry={row.printedExpiry}
+                    />
                     <Button size="sm" type="submit" variant="secondary">
                       Record
                     </Button>

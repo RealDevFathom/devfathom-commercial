@@ -649,6 +649,13 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'regulatory -> pharmacy:safety, and branch reach (assigned, owner or all-branches holder; reachedScopeFor)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
+  'pharmacyInventory.readStockLabel': {
+    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception), reads a pack photo without writing stock',
+    lines: [
+      'manage-stock/run-stock-branches-locations',
+      'manage-stock/workspace-administrator-reach-stock',
+    ],
+  },
   'pharmacyInventory.recallTrace': {
     gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone does not cross branches)',
     lines: ['controlled-medicines/trace-recall-their-branches'],
