@@ -27,6 +27,7 @@ async function openDemo(page: Page, vertical: string) {
   await page.goto('/demo');
   await page.locator(`a[href="/demo/${vertical}"]`).click();
   await page.waitForURL(`/demo/${vertical}`);
+  await page.getByRole('link', { name: 'Practice', exact: true }).click();
   await expect(page.getByRole('navigation', { name: 'Demo steps' })).toBeVisible();
 
   return async () => {
@@ -39,7 +40,6 @@ async function openDemo(page: Page, vertical: string) {
 
 test('agency tour keeps the selected designer and bills only the chosen work', async ({ page }) => {
   const finish = await openDemo(page, 'agency');
-  await button(page, 'Take the tour').click();
   const tip = page.getByRole('main').getByRole('status');
   await expect(tip).toContainText(/designers/i);
   await page.getByRole('button', { name: /Casey Shah/ }).click();
@@ -207,4 +207,110 @@ test('hospitality preserves work on Escape and updates availability on reinspect
   await button(page, 'Mark clean').click();
   await button(page, 'Record inspection').click();
   await finish();
+});
+
+test('library filters, explains every step and advances into the next tutorial', async ({
+  page,
+}) => {
+  const api: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/')) api.push(request.url());
+  });
+  await page.goto('/demo');
+  await page.getByRole('link', { name: 'Pharmacy', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Agency' })).toHaveCount(0);
+  await page.getByRole('link', { name: /Start Pharmacy tour/ }).click();
+  await expect(page.getByText(/Confirm the branch/)).toBeVisible();
+  await expect(page.getByRole('main').getByRole('img')).toHaveJSProperty('naturalWidth', 1440);
+  await page.getByRole('button', { name: /Continue — Check the opening float/ }).click();
+  await expect(page.getByRole('heading', { name: 'Start the shift' })).toBeVisible();
+  await page.keyboard.press('ArrowLeft');
+  await expect(button(page, 'Back')).toBeDisabled();
+  await button(page, 'All steps').click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /Start the shift/ })
+    .click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await button(page, 'Next').click();
+  await expect(page.getByRole('heading', { name: 'The counter is ready' })).toBeVisible();
+  await page.getByRole('link', { name: 'Next tutorial' }).click();
+  await expect(page.getByRole('heading', { name: 'Search by brand' })).toBeVisible();
+  expect(api).toEqual([]);
+});
+
+test('captioned video supports seeking, download and switching to the guided screen', async ({
+  page,
+}) => {
+  await page.goto('/demo?workspace=agency');
+  await page.getByRole('link', { name: /Watch Track a marketing campaign/ }).click();
+  const movie = page.locator('video');
+  await expect(movie).toHaveJSProperty('videoWidth', 1440);
+  await expect(movie.locator('track')).toHaveAttribute('src', /campaign\/tutorial.vtt$/);
+  await movie.evaluate((el: HTMLVideoElement) => el.pause());
+  await button(page, 'Next').click();
+  await expect
+    .poll(() => movie.evaluate((el: HTMLVideoElement) => el.currentTime))
+    .toBeGreaterThan(0);
+  await expect(page.getByRole('link', { name: 'Download video' })).toHaveAttribute(
+    'download',
+    'agency-campaign.mp4'
+  );
+  await page.getByRole('link', { name: 'Tour', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Find the client' })).toBeVisible();
+  await button(page, 'Full screen').click();
+  await expect(page.getByRole('banner')).toBeHidden();
+  await button(page, 'Exit full screen').click();
+  await expect(page.getByRole('banner')).toBeVisible();
+});
+
+test('Ask Fathom examples play, pause and demonstrate approvals without a request', async ({
+  page,
+}) => {
+  const api: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/')) api.push(request.url());
+  });
+  await page.goto('/demo');
+  await page.getByRole('link', { name: 'Ask Fathom', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'University', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: /^Turn a delay into an assigned task/ }).click();
+  await expect(page.getByRole('heading', { name: 'Find the late milestone' })).toBeVisible();
+  await button(page, 'Play walkthrough').click();
+  await expect(page.getByRole('heading', { name: 'Check who can help' })).toBeVisible({
+    timeout: 12000,
+  });
+  await button(page, 'Pause walkthrough').click();
+  await button(page, 'Next').click();
+  await button(page, 'Next').click();
+  await expect(page.getByRole('heading', { name: 'Review the proposed task' })).toBeVisible();
+  await page.getByRole('button', { name: /Continue — Review the proposed task/ }).click();
+  await expect(page.getByRole('heading', { name: 'The review has an owner' })).toBeVisible();
+  expect(api).toEqual([]);
+});
+
+test('cash check catches offsetting counts, handles invalid entries and recomputes the report', async ({
+  page,
+}) => {
+  await page.goto('/demo?workspace=reports');
+  await expect(page.getByRole('link', { name: /^Preview bank receipts/ })).toBeVisible();
+  await page.getByRole('link', { name: 'Try a cash check' }).click();
+  await button(page, 'Check both drawers').click();
+  await expect(page.getByText('PKR 0.00', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Drawer Counter 1 was short/)).toBeVisible();
+  await expect(page.getByText(/Drawer Counter 2 was over/)).toBeVisible();
+  const count = page.getByLabel(/Counter 1 · Counted cash/);
+  await count.fill('-1');
+  await expect(count).toHaveAttribute('aria-invalid', 'true');
+  await expect(button(page, 'Check both drawers')).toBeDisabled();
+  await expect(page.getByText('PKR 0.00', { exact: true })).toHaveCount(0);
+  await count.fill('38000');
+  await button(page, 'Check both drawers').click();
+  await expect(page.getByText('PKR 1,100.00', { exact: true })).toBeVisible();
+  await button(page, 'Review signed recount').click();
+  await button(page, 'Check verified amounts').click();
+  await expect(page.getByText('Reconciled', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Both drawers match/)).toBeVisible();
+  await button(page, 'Reset example').click();
+  await expect(count).toHaveValue('36900');
 });

@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+Open student finance
+Choose Student finance to view the bursar’s records and billing tools.
+
+00:00:04.000 --> 00:00:08.000
+Find billing tools
+Select Choose an action to see which operations the bursar can perform.
+
+00:00:08.000 --> 00:00:12.000
+Start a fee challan
+Choose Issue a fee challan to bill an individual student.
+
+00:00:12.000 --> 00:00:16.000
+Find the student
+Select the search field to look up Sample student 1 by name.
+
+00:00:16.000 --> 00:00:21.000
+Check the matching record
+Select Sample student 1 from the matches to associate the new challan with this account.
+
+00:00:21.000 --> 00:00:26.000
+Assign a reference
+Select Challan reference to enter SPRING-001 for matching a future receipt to this charge.
+
+00:00:26.000 --> 00:00:30.000
+Choose a fee category
+Open Fee head to classify the new charge.
+
+00:00:30.000 --> 00:00:34.000
+Select tuition
+Choose Tuition to identify the charge on the student’s bill.
+
+00:00:34.000 --> 00:00:41.000
+Set the amount and dates
+Select Amount in PKR to enter 60,000 rupees, the start of classes and a payment deadline of 15 January.
+
+00:00:41.000 --> 00:00:46.000
+Issue the charge
+Check the reference, amount and due date, then choose Issue a fee challan.
+
+00:00:46.000 --> 00:00:52.000
+Open the student’s copy
+The student can now choose View printable challan to see the full balance and payment details.
+
+00:00:52.000 --> 00:00:57.000
+The challan is ready to print
+The student can verify the PKR 60,000 balance, reference SPRING-001 and due date before printing.

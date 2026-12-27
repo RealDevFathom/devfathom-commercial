@@ -27,7 +27,7 @@ export default function PublicDemoLayout({ children }: { children: ReactNode }) 
   const { theme, setTheme } = useTheme();
 
   return (
-    <div className="studio-viewport h-dvh overflow-hidden text-text-strong">
+    <div className="studio-viewport has-[[data-expanded=true]]:p-0 has-[[data-expanded=true]]:[&>div]:rounded-none has-[[data-expanded=true]]:[&>div>header]:hidden h-dvh overflow-hidden text-text-strong">
       <a
         href="#demo-main"
         className="sr-only top-3 left-3 z-50 rounded-control bg-primary px-4 py-2 text-sm text-primary-foreground focus:not-sr-only focus:fixed"
@@ -35,7 +35,7 @@ export default function PublicDemoLayout({ children }: { children: ReactNode }) 
         Skip to demo
       </a>
       <div className="studio-shell flex h-full min-w-0 flex-col overflow-hidden">
-        <header className="studio-topbar flex min-h-[76px] flex-wrap items-center gap-1 border-b border-border-subtle px-4 sm:gap-3 sm:px-6 xl:px-8">
+        <header className="studio-topbar flex min-h-16 flex-wrap items-center gap-1 border-b border-border-subtle px-4 sm:gap-3 sm:px-6 xl:px-8">
           <Logo textClassName={vertical ? 'hidden sm:inline' : ''} />
           {vertical && (
             <Link href="/demo" className={buttonVariants({ variant: 'ghost', size: 'touch' })}>
@@ -96,7 +96,13 @@ export default function PublicDemoLayout({ children }: { children: ReactNode }) 
           tabIndex={-1}
           className="studio-canvas min-h-0 flex-1 overflow-y-auto"
         >
-          <PageTransition className="studio-stage mx-auto w-full max-w-[1240px] px-4 py-6 sm:px-8 sm:py-8 xl:py-10">
+          <PageTransition
+            className={
+              vertical
+                ? 'studio-stage h-full'
+                : 'studio-stage mx-auto w-full max-w-[1240px] px-4 py-6 sm:px-8 sm:py-8 xl:py-10'
+            }
+          >
             {children}
           </PageTransition>
         </main>
