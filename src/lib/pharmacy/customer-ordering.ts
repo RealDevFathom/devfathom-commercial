@@ -14,6 +14,7 @@ import {
   type AllocationScope,
 } from './inventory';
 import { priceFromLot } from './medicine';
+import { validPrescriptionReason } from './order-prescription';
 import { saleLineServableUnits } from './counter-pricing';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { currentPharmacyBusinessDate } from './business-day-clock';
@@ -80,6 +81,7 @@ export class PharmacyCustomerOrderError extends Error {
       | 'INVALID_DELIVERY_DISTANCE'
       | 'REQUEST_KEY_CONFLICT'
       | 'PRESCRIPTION_REQUIRED'
+      | 'PRESCRIPTION_REASON_REQUIRED'
       | 'PRESCRIPTION_REFUSED'
       | 'CONTROLLED_DETAILS_REQUIRED'
       | 'WITNESS_REQUIRED'
@@ -766,7 +768,7 @@ export async function placeCustomerOrder(
       if (existing.requestFingerprint !== requestFingerprint) {
         throw new PharmacyCustomerOrderError('REQUEST_KEY_CONFLICT');
       }
-      return readOrder(db, scope.organizationId, existing.id);
+      return readCustomerOrder(db, scope.organizationId, existing.id);
     }
   }
 
@@ -902,7 +904,7 @@ export async function placeCustomerOrder(
         }
       : undefined
   );
-  return readOrder(db, scope.organizationId, order.id);
+  return readCustomerOrder(db, scope.organizationId, order.id);
 }
 
 const orderInclude = {
@@ -920,6 +922,23 @@ const orderInclude = {
   },
 } satisfies Prisma.PharmacyCustomerOrderInclude;
 
+// Staff event details can contain private reasons. Keep them out of customer
+// tracking and idempotent placement responses, even when the order has moved on.
+const customerOrderInclude = {
+  ...orderInclude,
+  events: {
+    ...orderInclude.events,
+    select: { id: true, kind: true, fromStatus: true, toStatus: true, occurredAt: true },
+  },
+} satisfies Prisma.PharmacyCustomerOrderInclude;
+
+function readCustomerOrder(db: ScopedDb, organizationId: string, orderId: string) {
+  return db.pharmacyCustomerOrder.findFirst({
+    where: { id: orderId, organizationId },
+    include: customerOrderInclude,
+  });
+}
+
 async function readOrder(db: ScopedDb, organizationId: string, orderId: string) {
   return db.pharmacyCustomerOrder.findFirst({
     where: { id: orderId, organizationId },
@@ -935,7 +954,7 @@ export async function listMyCustomerOrders(db: ScopedDb, organizationId: string,
   if (!customer) return [];
   return db.pharmacyCustomerOrder.findMany({
     where: { organizationId, customerId: customer.id },
-    include: orderInclude,
+    include: customerOrderInclude,
     orderBy: { createdAt: 'desc' },
   });
 }
@@ -1044,7 +1063,7 @@ export async function cancelMyCustomerOrder(db: ScopedDb, scope: LedgerScope, or
     data: { status: 'CANCELLED', cancelledAt },
   });
   await appendOrderEvent(db, scope, order.id, 'CANCELLED', 'PROPOSED', 'CANCELLED');
-  return readOrder(db, scope.organizationId, order.id);
+  return readCustomerOrder(db, scope.organizationId, order.id);
 }
 
 const STAFF_TRANSITIONS = {
@@ -1396,6 +1415,7 @@ export async function transitionCustomerOrder(
   input: {
     orderId: string;
     action: keyof typeof STAFF_TRANSITIONS | 'cancel' | 'expire' | 'notCollected';
+    missingPrescriptionReason?: string;
     reason?: string;
     deviceId?: string;
     verifiedLotIds?: string[];
@@ -1497,6 +1517,36 @@ export async function transitionCustomerOrder(
     throw new PharmacyCustomerOrderError('INVALID_DELIVERY_DISTANCE');
   }
   if (order.status !== transition.from) throw new PharmacyCustomerOrderError('INVALID_STATE');
+  let acceptanceDetail: Prisma.InputJsonObject | undefined;
+  if (input.action === 'accept') {
+    const shop = order.shopOrder;
+    if (shop?.prescriptionNeeded) {
+      // Only the shop review transaction can link the verified image and reviewer.
+      if (
+        shop.status !== 'ACCEPTED' ||
+        !shop.prescriptionFileRef ||
+        shop.decidedByUserId !== scope.actorId
+      )
+        throw new PharmacyCustomerOrderError('PRESCRIPTION_REQUIRED');
+      acceptanceDetail = { prescriptionReviewed: true };
+    } else {
+      const reason = input.missingPrescriptionReason?.trim();
+      if (!validPrescriptionReason(reason))
+        throw new PharmacyCustomerOrderError('PRESCRIPTION_REASON_REQUIRED');
+      // An OTC product may have been reclassified since the proposal was placed.
+      const regulated = await db.pharmacyCustomerOrderLine.findFirst({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          orderId: order.id,
+          medicine: { OR: [{ rx: true }, { restricted: true }, { controlled: true }] },
+        },
+        select: { id: true },
+      });
+      if (regulated) throw new PharmacyCustomerOrderError('PRESCRIPTION_REQUIRED');
+      acceptanceDetail = { missingPrescriptionReason: reason };
+    }
+  }
   if (input.action === 'ready' && order.fulfillment !== 'COLLECT') {
     throw new PharmacyCustomerOrderError('INVALID_FULFILLMENT');
   }
@@ -1535,7 +1585,15 @@ export async function transitionCustomerOrder(
       deliveryDistanceMeters: input.deliveryDistanceMeters,
     },
   });
-  await appendOrderEvent(db, scope, order.id, transition.kind, transition.from, transition.to);
+  await appendOrderEvent(
+    db,
+    scope,
+    order.id,
+    transition.kind,
+    transition.from,
+    transition.to,
+    acceptanceDetail
+  );
   return readOrder(db, scope.organizationId, order.id);
 }
 

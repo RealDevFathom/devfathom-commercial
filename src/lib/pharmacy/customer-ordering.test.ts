@@ -108,6 +108,31 @@ describe('MKT-03/MKT-05 reservation lifecycle', () => {
   });
 });
 
+it('rejects a missing prescription reason as a substitute for review after reclassification', async () => {
+  const update = vi.fn();
+  const db = {
+    $queryRaw: async () => [],
+    pharmacyCustomerOrder: {
+      findFirst: async () => ({
+        id: 'order-1',
+        status: 'PROPOSED',
+        shopOrder: null,
+        reservationExpiresAt: new Date(Date.now() + 60_000),
+      }),
+      update,
+    },
+    pharmacyCustomerOrderLine: { findFirst: async () => ({ id: 'now-rx' }) },
+  };
+  await expect(
+    transitionCustomerOrder(
+      db as never,
+      { organizationId: 'org-1', branchId: 'branch-1', actorId: 'staff-1' },
+      { orderId: 'order-1', action: 'accept', missingPrescriptionReason: 'Originally OTC' }
+    )
+  ).rejects.toMatchObject({ reason: 'PRESCRIPTION_REQUIRED' });
+  expect(update).not.toHaveBeenCalled();
+});
+
 describe('DEV-63 dispatch distance', () => {
   function orderDb() {
     const updates: unknown[] = [];

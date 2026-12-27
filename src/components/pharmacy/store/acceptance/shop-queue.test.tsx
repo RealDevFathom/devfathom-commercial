@@ -60,6 +60,48 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('#2429 staff shop requests', () => {
+  function renderOtc() {
+    const otc = {
+      ...request,
+      prescriptionNeeded: false,
+      lines: request.lines.map((line) => ({ ...line, prescriptionNeeded: false })),
+    };
+    mocks.queue.mockReturnValue({ data: { requests: [otc], canReview: false } });
+    renderQueue();
+  }
+  it('requires a short reason to accept a shop order without a prescription', async () => {
+    renderOtc();
+    const accept = screen.getByRole('button', { name: 'Accept and reserve' });
+    const field = screen.getByRole('textbox', {
+      name: /Reason for accepting without a prescription/,
+    });
+    expect(field).toBeRequired();
+    expect(field).toHaveAttribute('maxlength', '160');
+    fireEvent.change(field, { target: { value: '   ' } });
+    expect(accept).toBeDisabled();
+    fireEvent.change(field, { target: { value: '  صرف عام ادویات  ' } });
+    fireEvent.click(accept);
+    await waitFor(() =>
+      expect(mocks.decide).toHaveBeenCalledExactlyOnceWith({
+        branchId: 'main',
+        requestId: 'request',
+        decision: 'ACCEPT',
+        missingPrescriptionReason: 'صرف عام ادویات',
+      })
+    );
+    expect(mocks.image).not.toHaveBeenCalled();
+  });
+  it('declines without sending the draft reason', () => {
+    renderOtc();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm decline' }));
+    expect(mocks.decide).toHaveBeenCalledExactlyOnceWith({
+      branchId: 'main',
+      requestId: 'request',
+      decision: 'REJECT',
+    });
+  });
   it('hides the prescription and decision controls from branch staff without dispensing access', () => {
     mocks.queue.mockReturnValue({ data: { requests: [request], canReview: false } });
     renderQueue();
@@ -71,6 +113,7 @@ describe('#2429 staff shop requests', () => {
   });
   it('provides no approval until the pharmacist loads and checks the exact image', async () => {
     renderQueue();
+    expect(screen.queryByRole('textbox')).toBeNull();
     const accept = screen.getByRole('button', { name: 'Approve and reserve' });
     expect(accept).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'View private prescription' }));

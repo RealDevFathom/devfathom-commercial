@@ -11,6 +11,8 @@ import { Label } from '@/components/ui/label';
 import { SelectField } from '@/components/ui/select-field';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { MissingPrescriptionReason } from '../../missing-prescription-reason';
+import { validPrescriptionReason } from '@/lib/pharmacy/order-prescription';
 import { formatOrderDateTime, formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
 import { trpc } from '@/lib/trpc';
 import type { AppRouter } from '@/server/routers/_app';
@@ -22,6 +24,7 @@ type ShopRequest = ShopQueue['requests'][number];
 function requestError(error: { message: string }) {
   const message: Record<string, string> = {
     STAFF_ACCESS_REQUIRED: 'A pharmacist assigned to this branch must review the prescription.',
+    PRESCRIPTION_REASON_REQUIRED: 'Enter a reason for accepting without a prescription.',
     PRESCRIPTION_REQUIRED:
       'Check the prescription image and match each medicine to a current prescription.',
     PRESCRIPTION_REFUSED:
@@ -137,6 +140,7 @@ function Request({
 }) {
   const timeZone = useWorkspaceTimeZone();
   const [reviewedImage, setReviewedImage] = useState('');
+  const [missingReason, setMissingReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const decide = trpc.pharmacyOrdering.shopDecide.useMutation();
   async function save(decision: 'ACCEPT' | 'REJECT') {
@@ -146,6 +150,9 @@ function Request({
         requestId: request.id,
         decision,
         ...(reviewedImage && decision === 'ACCEPT' ? { reviewedImage } : {}),
+        ...(!request.prescriptionNeeded && decision === 'ACCEPT'
+          ? { missingPrescriptionReason: missingReason.trim() }
+          : {}),
       });
       await refresh(
         decision === 'ACCEPT'
@@ -208,6 +215,13 @@ function Request({
               onReview={setReviewedImage}
             />
           )}
+          {!request.prescriptionNeeded && !rejecting && (
+            <MissingPrescriptionReason
+              value={missingReason}
+              onChange={setMissingReason}
+              disabled={decide.isPending}
+            />
+          )}
           {rejecting && (
             <p>
               Decline this request? The customer will see the decision and must place a new order.
@@ -226,7 +240,12 @@ function Request({
             ) : (
               <Button
                 size="touch"
-                disabled={decide.isPending || (request.prescriptionNeeded && !reviewedImage)}
+                disabled={
+                  decide.isPending ||
+                  (request.prescriptionNeeded
+                    ? !reviewedImage
+                    : !validPrescriptionReason(missingReason))
+                }
                 onClick={() => void save('ACCEPT')}
               >
                 {decide.isPending

@@ -36,6 +36,7 @@ import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
 import { MAX_DELIVERY_DISTANCE_METERS } from '@/lib/pharmacy/delivery-radius-profitability';
+import { MAX_PRESCRIPTION_REASON_LENGTH } from '@/lib/pharmacy/order-prescription';
 import {
   decideShopRequest,
   listShopRequests,
@@ -81,6 +82,7 @@ import { capabilityProcedure, protectedProcedure, router, type TRPCContext } fro
 import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const branchId = z.string().trim().min(1).max(128);
+const missingPrescriptionReason = z.string().trim().max(MAX_PRESCRIPTION_REASON_LENGTH).optional();
 const staffProcedure = capabilityProcedure('pharmacy:orders');
 const txDb = (tx: unknown) => tx as ScopedDb;
 
@@ -476,6 +478,7 @@ export const pharmacyOrderingRouter = router({
           branchId,
           requestId: z.string().trim().min(1).max(128),
           decision: z.enum(['ACCEPT', 'REJECT']),
+          missingPrescriptionReason,
           reviewedImage: z
             .string()
             .regex(/^[0-9a-f]{64}$/)
@@ -660,6 +663,7 @@ export const pharmacyOrderingRouter = router({
             'notCollected',
           ]),
           reason: z.string().trim().min(1).max(160).optional(),
+          missingPrescriptionReason,
           controlledWitness: orderWitnessInput.optional(),
           verifiedLotIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
           deviceId: z.string().trim().min(1).max(128).optional(),
