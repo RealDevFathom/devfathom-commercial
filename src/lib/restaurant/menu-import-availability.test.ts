@@ -69,6 +69,7 @@ describe('explicit extraction selection', () => {
   it('runs the configured fixture through the HTTP and worker runtime in a test sandbox', async () => {
     const adapter = defaultMenuImportRuntime.resolveAdapter('FIXTURE');
     const extracted = await adapter.extract({
+      organizationId: 'org_1',
       content: PNG,
       mimeType: 'image/png',
       pageCount: 1,
@@ -91,7 +92,13 @@ describe('explicit extraction selection', () => {
     for (const adapter of [undefined, '', ' ', 'typo', 'disabled', 'VISION', 'FIXTURE']) {
       for (const ai of ['disabled', 'google']) {
         it(`${String(node)} / ${String(adapter)} / ${ai}`, () => {
-          const env = { NODE_ENV: node, MENU_IMPORT_ADAPTER: adapter, AI_PROVIDER: ai };
+          const env = {
+            NODE_ENV: node,
+            MENU_IMPORT_ADAPTER: adapter,
+            AI_PROVIDER: ai,
+            AI_MODEL: 'gemini',
+            GOOGLE_GENERATIVE_AI_API_KEY: 'test',
+          };
           const allowed =
             (adapter === 'FIXTURE' && ['test', 'development'].includes(node ?? '')) ||
             (adapter === 'VISION' && ai === 'google');
@@ -224,6 +231,53 @@ describe('queued availability', () => {
       });
     }
   );
+  it.each([
+    ['gemini', undefined],
+    [undefined, 'test'],
+    ['bad model', 'test'],
+  ])(
+    'disables a misconfigured VISION provider before upload or source access, model %s',
+    async (model, key) => {
+      vi.stubEnv('AI_PROVIDER', 'google');
+      vi.stubEnv('MENU_IMPORT_ADAPTER', 'VISION');
+      vi.stubEnv('AI_MODEL', model);
+      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', key);
+      const { db, record, table, runtime } = fake();
+      record.adapter = 'VISION';
+      expect(getMenuImportAvailability().available).toBe(false);
+      await expect(createMenuImport(db, 'org_1', input, { runtime })).rejects.toMatchObject({
+        reason: 'ADAPTER_UNAVAILABLE',
+      });
+      expect(table.create).not.toHaveBeenCalled();
+      await expect(runMenuImportExtraction(db, record.id, { runtime })).resolves.toMatchObject({
+        status: 'EXTRACTION_FAILED',
+      });
+      expect(runtime.readSource).not.toHaveBeenCalled();
+      expect(record.storageObjectName).toBe('menu.png');
+    }
+  );
+  it('keeps the source and refuses partial VISION results even from an injected worker adapter', async () => {
+    vi.stubEnv('AI_PROVIDER', 'google');
+    vi.stubEnv('AI_MODEL', 'gemini');
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test');
+    vi.stubEnv('MENU_IMPORT_ADAPTER', 'VISION');
+    const { db, record, runtime } = fake();
+    record.adapter = 'VISION';
+    record.pageCount = 2;
+    const extract = vi.fn(async () => ({ pages: [{ pageNumber: 1, lines: [{}] }] }));
+    runtime.resolveAdapter.mockReturnValue({ extract });
+    runtime.readSource.mockResolvedValue(PNG);
+    await expect(runMenuImportExtraction(db, record.id, { runtime })).resolves.toMatchObject({
+      status: 'EXTRACTION_FAILED',
+      lineCount: 0,
+    });
+    expect(extract).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: record.organizationId, pageCount: 2 })
+    );
+    expect(record.storageObjectName).toBe('menu.png');
+    expect(runtime.deleteSource).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
   it('fails stored VISION when AI is disabled', async () => {
     vi.stubEnv('MENU_IMPORT_ADAPTER', 'VISION');
     const { db, record, runtime } = fake();

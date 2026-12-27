@@ -55,7 +55,7 @@ export async function runEvalTurn(input: {
   const reply = resolveReplyLocale(latestUserText, ctx.locale);
   const base = buildAssistantTools(ctx, {
     locale: reply.locale,
-    ...(continuation ? {} : { hint }),
+    ...(continuation ? {} : { hint, latestUserText }),
   });
   if (hasUnavailableApprovedTool(messages, new Set(Object.keys(base))))
     throw new Error('Unavailable approved tool');

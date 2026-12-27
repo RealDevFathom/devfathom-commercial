@@ -102,6 +102,7 @@ async function loadReportBackbone(db: ScopedDb, range: RestaurantReportRange) {
         branchId: true,
         businessDate: true,
         supersedesCloseId: true,
+        manualCardSummary: true,
         grossSales: true,
         netSales: true,
         deliveryFeeSales: true,
@@ -813,6 +814,37 @@ export async function readDishProfitabilityReport(
       foodCost.categories.length > limit ||
       foodCost.branches.length > limit ||
       foodCost.uncostedProducts.length > limit,
+  };
+}
+
+/** The assistant needs only upcoming statuses. Filter before taking the extra row
+ * that signals partial coverage and leave customer details and costs out of this read. */
+export async function readUpcomingCateringOrders(
+  db: ScopedDb,
+  range: RestaurantReportRange,
+  limit: number
+) {
+  const { from, to } = validateRestaurantReportRange(range);
+  const terminal = ['CANCELLED', 'CLOSED', 'DELIVERED'] as const;
+  const rows = await db.restaurantCateringOrder.findMany({
+    where: {
+      branchId: { in: range.branchIds },
+      eventDate: { gte: from, lte: to },
+      status: { notIn: [...terminal] },
+    },
+    select: { id: true, eventDate: true, status: true, branch: { select: { id: true } } },
+    orderBy: [{ eventDate: 'asc' }, { id: 'asc' }],
+    take: limit + 1,
+  });
+  const upcoming = rows.filter((row) => !terminal.some((status) => row.status === status));
+  return {
+    truncated: upcoming.length > limit,
+    orders: upcoming.slice(0, limit).map((row) => ({
+      id: row.id,
+      branchId: row.branch.id,
+      eventDate: dateKey(row.eventDate),
+      status: row.status,
+    })),
   };
 }
 

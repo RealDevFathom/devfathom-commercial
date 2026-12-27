@@ -45,6 +45,7 @@ function extract(
   defaultCurrency: string | null = 'PKR'
 ): Promise<MenuExtractionResult> {
   return adapter.extract({
+    organizationId: 'org_1',
     content: withFixtureMarker(PNG, key),
     mimeType: 'image/png',
     pageCount: 1,
@@ -198,6 +199,43 @@ describe('blur and missing values are reported, never invented', () => {
 });
 
 describe('locale and currency', () => {
+  it.each([
+    { raw: 'PKR 1,250.00', amount: '125', currency: 'PKR' },
+    { raw: 'USD 125', amount: '125', currency: 'PKR' },
+  ])('withholds conflicting figures and keeps the printed evidence %j', (price) => {
+    const line = normalizeLine(
+      { productName: 'Dish', price, confidence: { productName: 1, price: 1 } },
+      1
+    );
+    expect(line.price.amount).toBeNull();
+    expect(line.price.raw).toBe(price.raw);
+    expect(line.confidence.price).toBe(0);
+    expect(line.flags).toEqual(
+      expect.arrayContaining(['AMBIGUOUS_AMOUNT', 'MISSING_PRICE', 'LOW_CONFIDENCE'])
+    );
+  });
+  it('accepts equivalent printed and canonical values without a conflict', () => {
+    const line = normalizeLine(
+      {
+        productName: 'Dish',
+        price: { raw: 'PKR 1,250.00', amount: '1250', currency: 'PKR' },
+        confidence: { productName: 1, price: 1 },
+      },
+      1
+    );
+    expect(line.price.amount).toBe('1250.00');
+    expect(line.flags).toEqual([]);
+  });
+  it('keeps distinct Urdu categories and detects exact duplicates across pages', () => {
+    expect(normalizeProductKey('کھانے')).toBe('کھانے');
+    expect(normalizeProductKey('مشروبات')).toBe('مشروبات');
+    const pages = normalizeExtraction(
+      'VISION',
+      '1',
+      [1, 2].map((pageNumber) => ({ pageNumber, lines: [{ productName: 'چکن کڑاہی' }] }))
+    ).pages;
+    for (const page of pages) expect(page.lines[0].flags).toContain('DUPLICATE_IN_IMPORT');
+  });
   it('reads the same magnitude out of four printed formats', async () => {
     const result = await extract('locale');
     expect(byName(result, 'Seekh Kebab').price).toMatchObject({

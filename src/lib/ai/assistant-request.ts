@@ -10,6 +10,7 @@ import {
   ToolCallNotFoundForApprovalError,
   type UIMessage,
 } from 'ai';
+import { ASSISTANT_LIMITS, type MessageLike } from './assistant-limits';
 
 /** Most tokens one Ask Fathom model call may produce; a real answer is a few hundred. */
 export const ASK_FATHOM_MAX_OUTPUT_TOKENS = 1_500;
@@ -33,41 +34,12 @@ export function assistantRateKeys(userId: string, organizationId: string) {
   return [`assistant:user:${userId}`, `assistant:org:${organizationId}`] as const;
 }
 
-export const ASSISTANT_LIMITS = {
-  bodyBytes: 64 * 1024,
-  messages: 40,
-  messageChars: 8_000,
-  totalChars: 32_000,
-  userPerMinute: 20,
-  orgPerMinute: 120,
-} as const;
+export { ASSISTANT_LIMITS, messagesTooLarge, utf8Bytes } from './assistant-limits';
 
 export function contentLengthTooLarge(value: string | null): boolean {
   if (value == null || value.trim() === '') return false;
   if (!/^\d+$/.test(value.trim())) return true;
   return Number(value) > ASSISTANT_LIMITS.bodyBytes;
-}
-
-export function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
-type MessageLike = {
-  parts?: Array<{ type?: unknown; state?: unknown; toolName?: unknown; text?: unknown }>;
-};
-
-export function messagesTooLarge(messages: MessageLike[]): boolean {
-  if (messages.length > ASSISTANT_LIMITS.messages) return true;
-  let total = 0;
-  for (const message of messages) {
-    let chars = 0;
-    for (const part of message.parts ?? []) {
-      if (typeof part.text === 'string') chars += part.text.length;
-    }
-    if (chars > ASSISTANT_LIMITS.messageChars) return true;
-    total += chars;
-  }
-  return total > ASSISTANT_LIMITS.totalChars;
 }
 
 function toolName(part: { type?: unknown; toolName?: unknown }): string | null {

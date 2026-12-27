@@ -19,6 +19,8 @@ import {
   LOW_CONFIDENCE_THRESHOLD,
   MenuExtractionError,
   normalizeProductKey,
+  inspectMenuPrice,
+  hasCompleteMenuCoverage,
   type MenuExtractionAdapter,
   type MenuExtractionAdapterName,
   type MenuExtractionResult,
@@ -40,7 +42,7 @@ import {
   getUpload,
   putUpload,
 } from '@/lib/storage';
-import { readAIAvailability } from '@/lib/ai/provider';
+import { readAIProviderReadiness } from '@/lib/ai/provider';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { isDemoTenant } from '@/lib/tenancy/demo-isolation';
 
@@ -143,7 +145,7 @@ export function configuredAdapterName(
   env: Record<string, string | undefined> = process.env
 ): MenuExtractionAdapterName {
   const name = env.MENU_IMPORT_ADAPTER?.trim().toUpperCase();
-  if (name === 'VISION' && readAIAvailability(env).available) return 'VISION';
+  if (name === 'VISION' && readAIProviderReadiness(env).ready) return 'VISION';
   if (name === 'FIXTURE' && (env.NODE_ENV === 'test' || env.NODE_ENV === 'development')) {
     return 'FIXTURE';
   }
@@ -506,6 +508,7 @@ export async function runMenuImportExtraction(
     const adapter = runtime.resolveAdapter(record.adapter);
     const content = await runtime.readSource(record.organizationId, record.storageObjectName);
     result = await adapter.extract({
+      organizationId: record.organizationId,
       content,
       mimeType: record.mimeType as MenuUploadMimeType,
       pageCount: record.pageCount,
@@ -513,6 +516,15 @@ export async function runMenuImportExtraction(
       importId: record.id,
       signal: options.signal,
     });
+    if (
+      record.adapter === 'VISION' &&
+      !hasCompleteMenuCoverage(record.pageCount, result.pages, (page) => page.lines.length)
+    ) {
+      throw new MenuExtractionError(
+        'Menu pages are missing or empty. Check the source and re-upload the menu.',
+        'MALFORMED_OUTPUT'
+      );
+    }
   } catch (error) {
     // A transient provider failure must go back on the queue; a misconfigured
     // provider or an unparseable response must not burn retries on something
@@ -592,7 +604,7 @@ const MAX_REVIEWED_VARIANTS = 20;
 /** Validate reviewer-confirmed sizes into the stored `extractedVariants` shape. */
 function normalizeReviewedVariants(
   variants: Array<{ name: string; priceAmount: string | null }>,
-  extracted: Array<{ name: string; amount: string | null; currency: string | null }>
+  extracted: ReturnType<typeof resolveVariants>
 ): Array<{ name: string; price: { amount: string | null; currency: string | null; raw: null } }> {
   if (variants.length > MAX_REVIEWED_VARIANTS) {
     throw new MenuImportError(
@@ -616,6 +628,12 @@ function normalizeReviewedVariants(
       throw new MenuImportError('A size price must be a positive decimal amount.', 'INVALID');
     }
     const amount = raw === '' ? null : new Prisma.Decimal(raw);
+    if (hasUnresolvedSizePrice(extracted, name, amount?.toString() ?? null)) {
+      throw new MenuImportError(
+        'Check the printed size price and correct it or remove the size.',
+        'PRICE_REQUIRED'
+      );
+    }
     // Re-confirming a printed figure keeps its printed currency, so confirming
     // a foreign size price is never a silent relabel into the line's currency.
     // The match is on the figure, not only the editable name: correcting a
@@ -623,7 +641,9 @@ function normalizeReviewedVariants(
     // in the line's confirmed currency (null = inherit); commit re-checks both
     // against the organization currency.
     const samePrinted = (size: (typeof extracted)[number]) =>
-      amount !== null && size.amount !== null && amount.equals(new Prisma.Decimal(size.amount));
+      amount !== null &&
+      size.printedAmount !== null &&
+      amount.equals(new Prisma.Decimal(size.printedAmount));
     const byName = extracted.find(
       (size) => size.name.trim().toLowerCase() === key && samePrinted(size)
     );
@@ -674,6 +694,25 @@ function isExtractedFigureRelabel(
   );
 }
 
+/** Keep the printed figure for currency checks even when the provider's
+ * contradictory amount was withheld from the review form. */
+function printedPrice(line: {
+  extractedPriceRaw: string | null;
+  extractedPriceAmount: Prisma.Decimal | null;
+  extractedCurrency: string | null;
+}) {
+  const { printedAmount, currency, conflict } = inspectMenuPrice(
+    line.extractedPriceRaw,
+    line.extractedPriceAmount?.toString() ?? null,
+    line.extractedCurrency
+  );
+  return {
+    amount: printedAmount === null ? line.extractedPriceAmount : new Prisma.Decimal(printedAmount),
+    currency,
+    requiresCorrection: conflict || (line.extractedPriceAmount === null && printedAmount !== null),
+  };
+}
+
 function trimmedOrNull(value: string | null | undefined, max: number): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -703,6 +742,7 @@ export async function reviewMenuImportLine(
       importId: true,
       extractedProductName: true,
       extractedPriceAmount: true,
+      extractedPriceRaw: true,
       extractedCurrency: true,
       reviewedPriceAmount: true,
       reviewedCurrency: true,
@@ -760,20 +800,24 @@ export async function reviewMenuImportLine(
       priceAmount = null;
     }
   }
+  const printed = printedPrice(line);
   // Compare against the ORIGINAL extraction too, not only the previous review.
   // Otherwise a two-step relabel (currency first, then the printed figure in the
   // new currency) would pass as a fresh amount because the line's previous
   // currency is already the new one.
   if (
     priceAmount &&
-    isExtractedFigureRelabel(
-      line.extractedPriceAmount,
-      line.extractedCurrency,
-      priceAmount,
-      nextCurrency
-    )
+    isExtractedFigureRelabel(printed.amount, printed.currency, priceAmount, nextCurrency)
   ) {
     priceAmount = null;
+  }
+
+  const reviewedPrice = priceAmount === undefined ? line.reviewedPriceAmount : priceAmount;
+  if (input.decision !== 'REJECTED' && reviewedPrice == null && printed.requiresCorrection) {
+    throw new MenuImportError(
+      'Check the printed price and enter a corrected amount before accepting or merging this line.',
+      'PRICE_REQUIRED'
+    );
   }
 
   // Only an acceptance review confirms sizes. Accepting the line later reuses
@@ -859,7 +903,7 @@ export async function reviewMenuImportLine(
         'INVALID'
       );
     }
-    const effectivePrice = priceAmount ?? line.extractedPriceAmount;
+    const effectivePrice = reviewedPrice ?? line.extractedPriceAmount;
     if (effectivePrice === null || effectivePrice === undefined) {
       throw new MenuImportError(
         'Accepting a line needs a price; the menu did not state one.',
@@ -1012,22 +1056,49 @@ const VARIANT_SHAPE = z.array(
   z.object({
     name: z.string(),
     price: z
-      .object({ amount: z.string().nullable(), currency: z.string().nullable() })
+      .object({
+        amount: z.string().nullable(),
+        currency: z.string().nullable(),
+        raw: z.string().nullable(),
+      })
       .partial()
       .passthrough(),
   })
 );
 
-function resolveVariants(
-  raw: Prisma.JsonValue
-): Array<{ name: string; amount: string | null; currency: string | null }> {
+function resolveVariants(raw: Prisma.JsonValue) {
   const parsed = VARIANT_SHAPE.safeParse(raw);
   if (!parsed.success) return [];
-  return parsed.data.map((variant) => ({
-    name: variant.name,
-    amount: variant.price?.amount ?? null,
-    currency: variant.price?.currency ?? null,
-  }));
+  return parsed.data.map(({ name, price }) => {
+    const amount = price.amount ?? null;
+    const { printedAmount, currency, conflict } = inspectMenuPrice(
+      price.raw ?? null,
+      amount,
+      price.currency ?? null
+    );
+    return {
+      name,
+      amount,
+      currency,
+      printedAmount: printedAmount ?? amount,
+      requiresCorrection: conflict || (amount === null && printedAmount !== null),
+    };
+  });
+}
+
+/** The editor pre-fills sizes, so an old, inconsistent candidate must not
+ * count as a correction just because the whole set was submitted. */
+function hasUnresolvedSizePrice(
+  extracted: ReturnType<typeof resolveVariants>,
+  name: string,
+  amount: string | null
+) {
+  return extracted.some(
+    (size) =>
+      size.requiresCorrection &&
+      size.name.trim().toLowerCase() === name.trim().toLowerCase() &&
+      (amount === null || (size.amount !== null && new Prisma.Decimal(amount).equals(size.amount)))
+  );
 }
 
 export type CommitMenuImportInput = {
@@ -1083,6 +1154,12 @@ export async function commitMenuImport(
         organizationId: true,
         status: true,
         fileName: true,
+        adapter: true,
+        pageCount: true,
+        pages: {
+          orderBy: { pageNumber: 'asc' },
+          select: { pageNumber: true, _count: { select: { lines: true } } },
+        },
         storageObjectName: true,
         committedMenuId: true,
         committedPriceListVersionId: true,
@@ -1135,6 +1212,17 @@ export async function commitMenuImport(
       );
     }
 
+    // Recheck previously saved VISION drafts. Old workers could store incomplete pages.
+    if (
+      record.adapter === 'VISION' &&
+      !hasCompleteMenuCoverage(record.pageCount, record.pages, (page) => page._count.lines)
+    ) {
+      throw new MenuImportError(
+        'Menu pages are missing or empty. Check the source and re-upload the menu.',
+        'REVIEW_INCOMPLETE'
+      );
+    }
+
     // Share-lock the organization row before reading its currency. A platform
     // currency UPDATE conflicts with FOR SHARE, so it either completes before
     // this read or waits until all imported prices commit. FOR SHARE (unlike
@@ -1161,6 +1249,7 @@ export async function commitMenuImport(
         extractedProductName: true,
         extractedDescription: true,
         extractedPriceAmount: true,
+        extractedPriceRaw: true,
         extractedCurrency: true,
         extractedVariants: true,
         reviewedVariants: true,
@@ -1187,6 +1276,13 @@ export async function commitMenuImport(
     for (const line of lines) {
       if (line.reviewStatus === 'REJECTED') continue;
       const productName = line.reviewedProductName ?? line.extractedProductName;
+      const printed = printedPrice(line);
+      if (line.reviewedPriceAmount == null && printed.requiresCorrection) {
+        throw new MenuImportError(
+          'Check and correct the conflicting printed price before importing.',
+          'REVIEW_INCOMPLETE'
+        );
+      }
       const price = line.reviewedPriceAmount ?? line.extractedPriceAmount;
       if (!productName || price === null) {
         // `reviewMenuImportLine` refuses to accept such a line, so reaching here
@@ -1196,7 +1292,7 @@ export async function commitMenuImport(
           'REVIEW_INCOMPLETE'
         );
       }
-      const extractedCurrency = line.extractedCurrency?.toUpperCase() ?? null;
+      const extractedCurrency = printed.currency?.toUpperCase() ?? null;
       const reviewedCurrency = line.reviewedCurrency?.toUpperCase() ?? null;
       const priceCurrency = reviewedCurrency ?? extractedCurrency;
       const extractedIsForeign = extractedCurrency !== null && extractedCurrency !== tenantCurrency;
@@ -1207,8 +1303,8 @@ export async function commitMenuImport(
         reviewedCurrency === tenantCurrency &&
         line.reviewedPriceAmount !== null &&
         !isExtractedFigureRelabel(
-          line.extractedPriceAmount,
-          line.extractedCurrency,
+          printed.amount,
+          printed.currency,
           line.reviewedPriceAmount,
           reviewedCurrency
         );
@@ -1225,10 +1321,11 @@ export async function commitMenuImport(
       // Merges write only the reviewed base price to the chosen catalog target;
       // sizes are imported only when creating a new product, and only as the
       // reviewer confirmed them — never straight from the OCR extraction.
+      const extractedSizes = resolveVariants(line.extractedVariants);
       if (
         line.reviewStatus === 'ACCEPTED' &&
         line.reviewedVariants === null &&
-        resolveVariants(line.extractedVariants).length > 0
+        extractedSizes.length > 0
       ) {
         throw new MenuImportError(
           'An accepted line has extracted sizes nobody confirmed; review its sizes again.',
@@ -1237,6 +1334,12 @@ export async function commitMenuImport(
       }
       const variants =
         line.reviewStatus === 'MERGED' ? [] : resolveVariants(line.reviewedVariants ?? []);
+      if (variants.some((size) => hasUnresolvedSizePrice(extractedSizes, size.name, size.amount))) {
+        throw new MenuImportError(
+          'Correct the conflicting size price or remove the size before importing.',
+          'REVIEW_INCOMPLETE'
+        );
+      }
       // Menus often print one currency for a whole line ("Small 500 / Large 800"),
       // so a size price with no currency of its own inherits the line's confirmed
       // currency (already verified equal to the organization's above). This never

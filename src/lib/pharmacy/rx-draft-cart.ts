@@ -1,3 +1,4 @@
+import { normalizeNameText } from './medicine-names';
 import type { RxOcrAdapterName, RxOcrExtraction, RxOcrField } from './rx-ocr';
 
 /**
@@ -44,6 +45,7 @@ export type RxDraftCartLine = Readonly<{
   dose: RxOcrField;
   /** Below the configured confidence threshold: the pharmacist must read the photo. */
   lowConfidence: boolean;
+  doseLowConfidence: boolean;
   candidates: readonly RxDraftCandidate[];
   /** A suggestion only when one exact salt-and-strength match exists. Never confirmed. */
   suggestedMedicineId: string | null;
@@ -67,14 +69,7 @@ export type RxDraftCartOptions = {
   maxCandidates?: number;
 };
 
-const words = (value: string) =>
-  value
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .split(' ')
-    .filter(Boolean);
+const words = (value: string) => normalizeNameText(value).split(' ').filter(Boolean);
 
 const UNIT_SCALE: Record<string, { family: string; factor: number }> = {
   g: { family: 'mass', factor: 1_000_000 },
@@ -285,14 +280,17 @@ export function buildRxDraftCart(
       .slice(0, maxCandidates);
     const exact = candidates.filter((c) => c.matchKind === 'SALT_AND_STRENGTH');
     const suggested = exact.length === 1 ? exact[0]! : null;
+    const doseLowConfidence =
+      line.dose.value === null || line.dose.confidence < options.minConfidence;
     return {
       lineNumber: index + 1,
       drugName: line.drugName,
       strength: line.strength,
       dose: line.dose,
-      lowConfidence: [line.drugName, line.strength].some(
-        (field) => field.confidence < options.minConfidence
-      ),
+      doseLowConfidence,
+      lowConfidence:
+        doseLowConfidence ||
+        [line.drugName, line.strength].some((field) => field.confidence < options.minConfidence),
       candidates,
       suggestedMedicineId: suggested?.medicineId ?? null,
       suggestedPresentationId:

@@ -13,13 +13,18 @@
  * so the assistant can never exceed the acting user's real permissions, even
  * under prompt injection.
  */
+import { approvedVersion } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import * as authz from '@/lib/authz';
 import { appUrl, templates } from '@/lib/email';
 import { computePunctuality } from '@/lib/meeting-occurrence';
-import { legacyRecurrenceToRule } from '@/lib/meetings/recurrence';
+import {
+  legacyRecurrenceToRule,
+  parseRecurrenceRule,
+  slotsInRange,
+} from '@/lib/meetings/recurrence';
 import { materializeMeetingOccurrences } from '@/lib/meetings/materialize';
 import { resolveRelevantOccurrence } from '@/lib/meetings/occurrences';
 import { isMeetingTimeRangeValid, MEETING_TIME_ORDER_ERROR } from '@/lib/meetings/time-range';
@@ -50,6 +55,84 @@ function formatDuration(start: Date, end: Date): string {
   const hours = Math.floor(min / 60);
   const rem = min % 60;
   return rem ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+/** Materialised instances override their original slots, including moves and
+ * cancellations. Expand the remaining slots in the series' wall-clock zone. */
+export async function upcomingMeetings(h: AssistantHelpers, withinDays?: number | null) {
+  const now = h.now();
+  const until = new Date(now.getTime() + (withinDays ?? 400) * DAY_MS);
+  const scheduled = { scheduledStart: { lte: until }, scheduledEnd: { gt: now } };
+  const meetings = await h.db.meeting.findMany({
+    where: {
+      attendees: { some: { userId: h.ctx.userId } },
+      OR: [
+        {
+          startTime: { lte: until },
+          OR: [{ endTime: { gt: now } }, { recurrenceRule: { not: null } }],
+        },
+        { occurrences: { some: scheduled } },
+      ],
+    },
+    select: {
+      title: true,
+      startTime: true,
+      endTime: true,
+      location: true,
+      recurrence: true,
+      recurrenceRule: true,
+      timezone: true,
+      materializedThrough: true,
+      attendees: { select: { user: { select: { name: true } } } },
+      occurrences: {
+        where: { OR: [scheduled, { seriesSlotStart: { gte: now, lte: until } }] },
+        select: { seriesSlotStart: true, scheduledStart: true, scheduledEnd: true, status: true },
+      },
+    },
+  });
+
+  return meetings
+    .flatMap((m) => {
+      const duration = +m.endTime - +m.startTime;
+      const through = m.materializedThrough?.getTime() ?? -Infinity;
+      const overridden = new Set(m.occurrences.map((row) => +row.seriesSlotStart));
+      const times = m.occurrences
+        .filter(
+          (row) =>
+            row.status !== 'CANCELLED' && row.scheduledEnd > now && row.scheduledStart <= until
+        )
+        .map((row) => ({ startTime: row.scheduledStart, endTime: row.scheduledEnd }));
+      // A moved slot might be outside the query window in either direction.
+      let rule;
+      try {
+        rule = m.recurrenceRule ? parseRecurrenceRule(m.recurrenceRule) : null;
+      } catch {
+        // Follow the meeting list's fallback for malformed legacy rules.
+        rule = null;
+      }
+      const slots = slotsInRange({
+        anchor: m.startTime,
+        timeZone: m.timezone || 'UTC',
+        rule,
+        from: new Date(Math.max(+now - duration + 1, through + 1)),
+        until,
+        limit: 30 + overridden.size,
+      });
+      for (const startTime of slots) {
+        if (!overridden.has(+startTime))
+          times.push({ startTime, endTime: new Date(+startTime + duration) });
+      }
+      times.sort((a, b) => +a.startTime - +b.startTime);
+      const attendees = m.attendees.map((a) => a.user.name);
+      return (withinDays == null ? times.slice(0, 1) : times).map((t) => ({
+        title: m.title,
+        ...t,
+        location: m.location,
+        recurrence: m.recurrence,
+        attendees,
+      }));
+    })
+    .sort((a, b) => +a.startTime - +b.startTime);
 }
 
 export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
@@ -86,46 +169,13 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
         withinDays: z.number().int().nullish().describe('Only meetings starting within N days'),
       }),
       execute: async ({ withinDays }) => {
-        const upperBound =
-          withinDays != null ? new Date(h.now().getTime() + withinDays * DAY_MS) : undefined;
-        // Combine the visibility scope, the "still upcoming OR recurring" window,
-        // and the optional upper bound with AND so the non-admin scope is always
-        // enforced (a flat object would let later OR keys clobber the scope).
-        const where: Prisma.MeetingWhereInput = {
-          AND: [
-            { attendees: { some: { userId: h.ctx.userId } } },
-            // WHA-235: `recurrenceRule`, not the deprecated `recurrence`. Both
-            // describe the same series, but the rule is what the materialiser
-            // and every occurrence path expand, so selecting on it keeps this
-            // query and the occurrence table describing one set.
-            { OR: [{ endTime: { gte: h.now() } }, { recurrenceRule: { not: null } }] },
-            ...(upperBound ? [{ startTime: { lte: upperBound } }] : []),
-          ],
-        };
-        const meetings = await db.meeting.findMany({
-          where,
-          take: 30,
-          orderBy: { startTime: 'asc' },
-          select: {
-            title: true,
-            startTime: true,
-            endTime: true,
-            location: true,
-            // Display label only — the cadence word the tool description
-            // promises the model. Nothing branches on it; the predicate above
-            // selects on `recurrenceRule`.
-            recurrence: true,
-            attendees: { select: { user: { select: { name: true } } } },
-          },
-        });
-        return meetings.map((m) => ({
-          title: m.title,
-          startTime: m.startTime,
-          endTime: m.endTime,
-          location: m.location,
-          recurrence: m.recurrence,
-          attendees: m.attendees.map((a) => a.user.name),
-        }));
+        if (
+          withinDays != null &&
+          (withinDays < 0 ||
+            Number.isNaN(new Date(h.now().getTime() + withinDays * DAY_MS).getTime()))
+        )
+          return { error: 'Provide a valid number of days.' };
+        return (await upcomingMeetings(h, withinDays)).slice(0, 30);
       },
     }),
 
@@ -420,7 +470,7 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
 
         if (startTime != null || endTime != null) {
           const current = await db.meeting.findUnique({
-            where: { id: meetingId },
+            where: { id: meetingId, ...approvedVersion(meetingId) },
             select: { startTime: true, endTime: true },
           });
           if (!current) return { error: 'Meeting not found.' };
@@ -448,16 +498,17 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
             ids.push(pr.value.id);
             names.push(pr.value.name);
           }
-          await db.meetingAttendee.deleteMany({ where: { meetingId } });
+          // Replace attendees atomically with the version-checked meeting.
           const allAttendees = [...new Set([h.ctx.userId, ...ids])];
-          await db.meetingAttendee.createMany({
-            data: allAttendees.map((userId) => ({ meetingId, userId })),
-          });
+          data.attendees = {
+            deleteMany: {},
+            createMany: { data: allAttendees.map((userId) => ({ userId })) },
+          };
           attendeeNames = names;
         }
 
         const updated = await db.meeting.update({
-          where: { id: meetingId },
+          where: { id: meetingId, ...approvedVersion(meetingId) },
           data,
           select: {
             title: true,
@@ -523,10 +574,10 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
         }
 
         const existing = await db.meeting.findUnique({
-          where: { id: meetingId },
+          where: { id: meetingId, ...approvedVersion(meetingId) },
           select: { title: true },
         });
-        await db.meeting.delete({ where: { id: meetingId } });
+        await db.meeting.delete({ where: { id: meetingId, ...approvedVersion(meetingId) } });
 
         const label = existing?.title ?? r.value.name;
         h.audit({

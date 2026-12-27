@@ -71,7 +71,7 @@ beforeEach(() => {
   attempts = [];
   events = [];
   optedOut = false;
-  templateBody = 'Store update. Reply STOP.';
+  templateBody = 'Store update. Reply STOP to opt out.';
   catalog = [];
   failPersist = false;
   index = 0;
@@ -190,8 +190,15 @@ it('persists one attempt under double dispatch and replay', async () => {
   expect(events.map((e) => e.state)).toEqual(['PROVIDER_ACCEPTED', 'DELIVERED']);
   expect(history).toMatchObject({ mode: 'SANDBOX', accepted: 1, delivered: 1 });
 });
+it('rechecks old captured templates for an explicit opt-out before reserving an attempt', async () => {
+  templateBody = 'Store update. Stop by today.';
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toThrow('opt-out');
+  expect(attempts).toHaveLength(0);
+  expect(events).toHaveLength(0);
+});
+
 it('blocks a captured campaign before reserving an attempt if the catalogue changed', async () => {
-  templateBody = 'Visit our store for Glo w-max. Reply STOP.';
+  templateBody = 'Visit our store for Glo w-max. Reply STOP to opt out.';
   catalog = ['Glowmax Cream 30g'];
   await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toMatchObject({
     subject: 'MARKETING_CAMPAIGN',

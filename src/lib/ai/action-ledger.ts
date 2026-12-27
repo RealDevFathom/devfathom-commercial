@@ -49,6 +49,7 @@ import 'server-only';
 
 import { createHash, createHmac } from 'node:crypto';
 
+import { writeScope, type ApprovalSnapshot } from './approval-scope';
 import type { StreamTextTransform, ToolSet } from 'ai';
 
 export type AIAssistantActionStatus = 'PROPOSED' | 'EXECUTING' | 'SUCCEEDED' | 'FAILED';
@@ -93,6 +94,8 @@ export type ActionLedgerContext = {
   /** Key for ids and payload hashes; null means plain SHA-256 (development and tests). */
   digestKey: Uint8Array | null;
   store: ActionLedgerStore;
+  /** Installed by the registry for this request. Only the digest is persisted. */
+  resolveTargets?: (toolName: string, input: unknown) => Promise<ApprovalSnapshot>;
 };
 
 type Env = Record<string, string | undefined>;
@@ -314,6 +317,7 @@ export function isFailureResult(value: unknown): boolean {
 export type ApprovalRequestPart = {
   type: 'tool-approval-request';
   approvalId: string;
+  reason?: string;
   isAutomatic?: boolean;
   toolCall: { toolCallId: string; toolName: string; input: unknown };
 };
@@ -330,6 +334,14 @@ export async function recordProposal(
   if (part.isAutomatic === true) return;
   const { toolCallId, toolName, input } = part.toolCall;
   try {
+    const snapshot = await ctx.resolveTargets?.(toolName, input);
+    if (snapshot?.clarification || snapshot?.error) {
+      part.reason = 'Cannot confirm: ' + (snapshot.clarification ?? snapshot.error);
+    } else if (snapshot?.targets.length) {
+      part.reason = snapshot.targets
+        .map(({ kind, name, id }) => `${kind}: ${name} (${id})`)
+        .join('\n');
+    }
     await ctx.store.insertProposal({
       id: actionIdempotencyKey(
         { organizationId: ctx.organizationId, userId: ctx.userId, toolCallId, toolName, input },
@@ -339,9 +351,10 @@ export async function recordProposal(
       toolName,
       toolCallId,
       approvalId: part.approvalId,
-      payloadHash: actionPayloadHash(input, ctx.digestKey),
+      payloadHash: actionPayloadHash(snapshot ? { input, snapshot } : input, ctx.digestKey),
     });
   } catch {
+    part.reason = 'Cannot confirm: This change could not be verified. Please ask again.';
     console.error('ASSISTANT_ACTION_PROPOSAL_FAILED', { toolName });
   }
 }
@@ -391,7 +404,6 @@ function ledgeredExecute(ctx: ActionLedgerContext, toolName: string, execute: Ex
       { organizationId: ctx.organizationId, userId: ctx.userId, toolCallId, toolName, input },
       ctx.digestKey
     );
-    const payloadHash = actionPayloadHash(input, ctx.digestKey);
 
     let row: ActionRecord | null;
     try {
@@ -403,7 +415,12 @@ function ledgeredExecute(ctx: ActionLedgerContext, toolName: string, execute: Ex
     if (row.userId !== ctx.userId || row.toolName !== toolName) {
       return refuse('ACTOR_OR_TOOL_MISMATCH', toolName, ACTION_LEDGER_MESSAGES.refused);
     }
-    if (row.payloadHash !== payloadHash || row.id !== id) {
+    // The id already binds actor, tool, call id and canonical input. A replay
+    // of a completed delete must work even after the target has disappeared.
+    if (
+      row.id !== id ||
+      (!ctx.resolveTargets && row.payloadHash !== actionPayloadHash(input, ctx.digestKey))
+    ) {
       return refuse('PAYLOAD_MISMATCH', toolName, ACTION_LEDGER_MESSAGES.refused);
     }
     if (row.status === 'SUCCEEDED') return row.result;
@@ -411,6 +428,23 @@ function ledgeredExecute(ctx: ActionLedgerContext, toolName: string, execute: Ex
       return refuse('OUTCOME_UNKNOWN', toolName, ACTION_LEDGER_MESSAGES.outcomeUnknown);
     }
 
+    let snapshot: ApprovalSnapshot | undefined;
+    if (ctx.resolveTargets) {
+      try {
+        snapshot = await ctx.resolveTargets(toolName, input);
+      } catch {
+        return refuse('TARGET_UNAVAILABLE', toolName, ACTION_LEDGER_MESSAGES.unavailable);
+      }
+      if (row.payloadHash !== actionPayloadHash({ input, snapshot }, ctx.digestKey)) {
+        return refuse(
+          'TARGET_CHANGED',
+          toolName,
+          'The target changed. Review it and request a new confirmation.'
+        );
+      }
+      if (snapshot.error) return { error: snapshot.error };
+      if (snapshot.clarification) return { needsClarification: snapshot.clarification };
+    }
     let claimed: boolean;
     try {
       claimed = await ctx.store.claim(id);
@@ -426,7 +460,7 @@ function ledgeredExecute(ctx: ActionLedgerContext, toolName: string, execute: Ex
 
     let result: unknown;
     try {
-      result = await execute(input, options);
+      result = await writeScope.run({ targets: snapshot?.targets }, () => execute(input, options));
     } catch (error) {
       await ctx.store
         .finish(id, 'FAILED', { error: 'failed' })

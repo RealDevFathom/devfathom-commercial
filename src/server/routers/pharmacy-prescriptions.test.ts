@@ -1234,7 +1234,10 @@ describe('PH-A3 prescription OCR prefill', () => {
       lines: [
         {
           confirmed: false,
-          lowConfidence: false,
+          // The fixture directions score 0.64, below the requested 0.7 threshold.
+          dose: { confidence: 0.64 },
+          doseLowConfidence: true,
+          lowConfidence: true,
           suggestedMedicineId: 'medicine-rx',
           suggestedPresentationId: 'pres-rx',
           candidates: [

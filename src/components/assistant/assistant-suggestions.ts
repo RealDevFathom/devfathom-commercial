@@ -99,20 +99,22 @@ export function assistantEntry(
       : [];
 
   const description =
-    vertical !== 'RESTAURANT' && vertical !== 'PHARMACY'
-      ? 'Ask about the workspace information you can access. Available starting points are shown below.'
-      : vertical === 'RESTAURANT'
-        ? isModuleGranted('restaurant-core', entitlements.enabledModules)
-          ? 'Ask about available workspace information or Restaurant and Catering reports. Report access is checked when you ask. Operational changes are unavailable here.'
-          : 'Ask about available workspace information. Restaurant reports are not enabled for this workspace.'
-        : isModuleGranted('pharmacy-reports', entitlements.enabledModules) &&
-            pharmacyCapabilities.includes('reports:operational')
-          ? 'Ask about available workspace information or pharmacy reports. Report access is checked when you ask. Patient and clinical actions are unavailable here.'
-          : shortcuts.length > 0
-            ? 'Start with a stock lookup or find a receipt for a return at the Counter. Patient and clinical actions are unavailable here.'
-            : isModuleGranted('pharmacy-reports', entitlements.enabledModules)
-              ? 'Ask about the workspace information you can access. Patient and clinical actions are unavailable here.'
-              : 'Ask about available workspace information. Pharmacy reports are not enabled for this workspace. Patient and clinical actions are unavailable here.';
+    vertical === 'HOSPITALITY'
+      ? 'Ask about shared workspace tools you have access to. Hotel operations, bookings and room availability are unavailable here.'
+      : vertical !== 'RESTAURANT' && vertical !== 'PHARMACY'
+        ? 'Ask about the workspace information you can access. Available starting points are shown below.'
+        : vertical === 'RESTAURANT'
+          ? isModuleGranted('restaurant-core', entitlements.enabledModules)
+            ? 'Ask about available workspace information or Restaurant and Catering reports. Report access is checked when you ask. Operational changes are unavailable here.'
+            : 'Ask about available workspace information. Restaurant reports are not enabled for this workspace.'
+          : isModuleGranted('pharmacy-reports', entitlements.enabledModules) &&
+              pharmacyCapabilities.includes('reports:operational')
+            ? 'Ask about available workspace information or pharmacy reports. Report access is checked when you ask. Patient and clinical actions are unavailable here.'
+            : shortcuts.length > 0
+              ? 'Start with a stock lookup or find a receipt for a return at the Counter. Patient and clinical actions are unavailable here.'
+              : isModuleGranted('pharmacy-reports', entitlements.enabledModules)
+                ? 'Ask about the workspace information you can access. Patient and clinical actions are unavailable here.'
+                : 'Ask about available workspace information. Pharmacy reports are not enabled for this workspace. Patient and clinical actions are unavailable here.';
 
   return {
     title: `Your ${VERTICALS[vertical].label.toLowerCase()} workspace`,

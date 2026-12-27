@@ -10,7 +10,10 @@
  *
  * Resignations are owned by a separate domain file — nothing here touches them.
  */
+import { invalidLeaveDates, selectPendingLeave } from '../leave-selection';
+import { approvedVersion, approvedTarget, writeScope } from '../approval-scope';
 import { tool } from 'ai';
+import { workspaceToday } from '@/lib/timezone';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import {
@@ -52,9 +55,6 @@ const titleCase = (s: string) => (s === 'HR' ? 'HR' : s.charAt(0) + s.slice(1).t
 // How long an invitation link stays valid (mirrors team.inviteMember).
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Display-ready short date, e.g. "Jun 30".
-const shortDate = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
 // WHA-278: departments are tenant-configured rows, not a fixed enum — a
 // restaurant tenant has KITCHEN/FRONT_OF_HOUSE and no LEADERSHIP at all. The
 // tool schema therefore takes a free-form key and every write validates it
@@ -66,6 +66,14 @@ const departmentKey = z
 export function buildPeopleTools(h: AssistantHelpers): ToolSet {
   const { ctx } = h;
   const tools: ToolSet = {};
+
+  async function leaveToday() {
+    const organization = await h.db.organization.findUnique({
+      where: { id: ctx.organizationId },
+      select: { timezone: true },
+    });
+    return new Date(workspaceToday(organization?.timezone, h.now()));
+  }
 
   /**
    * DEV-959B: in a pharmacy, a write that changes a member's role or status runs inside the
@@ -216,7 +224,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       let leave: { type: string; startDate: Date; endDate: Date; status: string }[] | null = null;
       if (privileged) {
         leave = await h.db.leaveRequest.findMany({
-          where: { userId: u.id, endDate: { gte: h.now() } },
+          where: { userId: u.id, endDate: { gte: await leaveToday() } },
           orderBy: { startDate: 'asc' },
           select: { type: true, startDate: true, endDate: true, status: true },
           take: 5,
@@ -279,11 +287,12 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         where: {
           ...(h.isAdminOrHr ? {} : { userId: ctx.userId }),
           ...(status ? { status } : {}),
-          ...(upcomingOnly === false ? {} : { endDate: { gte: h.now() } }),
+          ...(upcomingOnly === false ? {} : { endDate: { gte: await leaveToday() } }),
         },
         take: 50,
         orderBy: { startDate: 'asc' },
         select: {
+          id: true,
           type: true,
           startDate: true,
           endDate: true,
@@ -293,6 +302,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         },
       });
       return leave.map((l) => ({
+        requestId: l.id,
         person: l.user.name,
         type: l.type,
         startDate: l.startDate,
@@ -311,16 +321,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       execute: async () => {
         if (!h.isAdminOrHr) return { error: 'The HR overview is restricted to admins and HR.' };
         const now = h.now();
-        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const todayEnd = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate(),
-          23,
-          59,
-          59,
-          999
-        );
+        const todayStart = await leaveToday();
+        const todayEnd = new Date(todayStart.getTime() + 86_400_000 - 1);
         const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
         const thirtyDaysAhead = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
@@ -467,12 +469,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
     }),
     needsApproval: true,
     execute: async ({ type, startDate, endDate, reason }) => {
+      const error = invalidLeaveDates({ startDate, endDate });
+      if (error) return { error };
       const start = new Date(startDate);
       const end = new Date(endDate);
-      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-        return { error: 'Provide valid start and end dates (ISO format, e.g. 2026-07-01).' };
-      }
-      if (end < start) return { error: 'The end date cannot be before the start date.' };
 
       const created = await h.db.leaveRequest.create({
         data: { type, startDate: start, endDate: end, reason: reason ?? null, userId: ctx.userId },
@@ -566,11 +566,20 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         "Approve or decline a team member's PENDING time-off request. Use for \"approve <name>'s vacation\", \"decline <name>'s leave\". Give the person's name; if they have more than one pending request you'll be asked which dates. The requester is notified of the decision. ADMIN / HR only.",
       inputSchema: z.object({
         name: z.string().describe('The requester\'s name, e.g. "Aisha Khan"'),
+        requestId: z
+          .string()
+          .nullish()
+          .describe('Specific pending request ID from getLeaveOverview'),
+        startDate: z
+          .string()
+          .nullish()
+          .describe('Exact start date YYYY-MM-DD to choose a pending request'),
+        endDate: z.string().nullish().describe('Exact inclusive end date YYYY-MM-DD'),
         status: z.enum(['APPROVED', 'REJECTED']).describe('REJECTED = declined'),
         note: z.string().nullish().describe('Optional note (recorded in the audit trail)'),
       }),
       needsApproval: true,
-      execute: async ({ name, status, note }) => {
+      execute: async ({ name, status, note, requestId, startDate, endDate }) => {
         if (!(await h.can('leave:approve'))) {
           return { error: 'You do not have permission to approve leave requests.' };
         }
@@ -584,25 +593,16 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { error: 'You cannot approve or reject your own leave request.' };
         }
 
-        const pending = await h.db.leaveRequest.findMany({
-          where: { userId: r.value.id, status: 'PENDING' },
-          orderBy: { startDate: 'asc' },
-          select: { id: true, type: true, startDate: true, endDate: true },
+        const selection = await selectPendingLeave(h, r.value.id, {
+          requestId,
+          startDate,
+          endDate,
         });
-        if (pending.length === 0) {
-          return { error: `${r.value.name} has no pending leave request to act on.` };
-        }
-        if (pending.length > 1) {
-          const options = pending
-            .map((p) => `${titleCase(p.type)} ${shortDate(p.startDate)}–${shortDate(p.endDate)}`)
-            .join(', ');
-          return {
-            needsClarification: `${r.value.name} has several pending requests — which one? ${options}`,
-          };
-        }
-
+        if (!selection.request) return selection;
+        const { id } = selection.request;
+        if (!approvedTarget(id)) return { error: 'This request changed. Please ask again.' };
         const leave = await h.db.leaveRequest.update({
-          where: { id: pending[0].id },
+          where: { id, status: 'PENDING', ...approvedVersion(id) },
           data: { status, approvedById: ctx.userId },
           select: {
             id: true,
@@ -616,9 +616,11 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
 
         const displayStatus = status === 'REJECTED' ? 'DECLINED' : 'APPROVED';
         const range = `${leave.startDate.toLocaleDateString('en-US', {
+          timeZone: 'UTC',
           month: 'short',
           day: 'numeric',
         })} – ${leave.endDate.toLocaleDateString('en-US', {
+          timeZone: 'UTC',
           month: 'short',
           day: 'numeric',
           year: 'numeric',
@@ -670,7 +672,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
     // THE headline action: lay off / terminate a member (mirrors team.layOffMember).
     tools.layOffMember = tool({
       description:
-        'Lay off / terminate / fire / offboard a team member — sets them INACTIVE (they lose access) and emails them a deactivation notice with the reason. A soft-delete: their records are kept. Use for "fire <name>", "lay off <name>", "terminate <name>", "let <name> go". Call this DIRECTLY with the person\'s name — it resolves the name itself, including former/inactive members, so do NOT look them up with listTeam first. Requires a reason; if none was given, ask for one. Admins may lay off anyone; HR may lay off non-admins only. You cannot lay off yourself or the last active admin.',
+        'Lay off / terminate / fire / offboard a team member — sets them INACTIVE (they lose access) and emails them a deactivation notice with the reason. A soft-delete: their records are kept. Use for "fire <name>", "lay off <name>", "terminate <name>", "let <name> go". Use the exact member name, including former or inactive members. Ask for clarification if uncertain. Requires a reason; if none was given, ask for one. Admins may lay off anyone; HR may lay off non-admins only. You cannot lay off yourself or the last active admin.',
       inputSchema: z.object({
         name: z.string().describe('The team member to lay off, e.g. "Aisha Khan"'),
         reason: z
@@ -723,7 +725,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           async (db) => ({
             targetId: before.id,
             value: await db.user.update({
-              where: { id: before.id },
+              where: { id: before.id, ...approvedVersion(before.id) },
               data: { status: 'INACTIVE' },
               select: { id: true, name: true },
             }),
@@ -816,7 +818,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
             value: await atomically(async (tx) => {
               await lockOrganizationSeat(tx, ctx.organizationId, seatLimit, before.id);
               return tx.user.update({
-                where: { id: before.id },
+                where: { id: before.id, ...approvedVersion(before.id) },
                 data: { status },
                 select: { id: true, name: true, status: true },
               });
@@ -978,6 +980,13 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (existing && existing.status !== 'INVITED') {
           return { error: 'A user with this email already exists.' };
         }
+        const approved = writeScope.getStore()?.targets;
+        const changed = 'This invitation has changed. Request a new confirmation.';
+        if (
+          approved &&
+          approved.find((target) => target.kind === 'Pending member')?.id !== existing?.id
+        )
+          return { error: changed };
         // Keep the early refusal, but never rely on this snapshot to claim a seat.
         // Reissues verify the same still-INVITED account under the organization lock.
         const admission = existing
@@ -1024,6 +1033,23 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
                 // The assistant can run outside the pharmacy access guard.
                 // Lock before relying on the earlier lookup, as acceptance does.
                 await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${ctx.organizationId} FOR UPDATE`;
+                if (approved) {
+                  const link = approved.find((target) => target.kind === 'Invitation');
+                  const current = await tx.user.findFirst({
+                    where: {
+                      id: admission.id,
+                      ...approvedVersion(admission.id),
+                      status: 'INVITED',
+                      email: lowerEmail,
+                      invitation: link
+                        ? { is: { id: link.id, updatedAt: link.updatedAt } }
+                        : { is: null },
+                    },
+                    select: { id: true },
+                  });
+                  if (!current)
+                    throw new InvitationReissueError({ code: 'CONFLICT', message: changed });
+                }
                 await reissueMemberInvitation(tx, {
                   organizationId: ctx.organizationId,
                   actorId: ctx.userId,
@@ -1033,7 +1059,12 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
                   expiresAt,
                 });
                 return tx.user.update({
-                  where: { id: admission.id, status: 'INVITED', email: lowerEmail },
+                  where: {
+                    id: admission.id,
+                    ...approvedVersion(admission.id),
+                    status: 'INVITED',
+                    email: lowerEmail,
+                  },
                   data: { ...profile, password: null, status: 'INVITED' },
                 });
               }
@@ -1220,7 +1251,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           async (db) => ({
             targetId: before.id,
             value: await db.user.update({
-              where: { id: before.id },
+              where: { id: before.id, ...approvedVersion(before.id) },
               data,
               select: { name: true, role: true, department: true, title: true },
             }),
@@ -1297,7 +1328,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         const retiredPasswordHash = await unusablePasswordHash();
         const user = await h.db.$transaction(async (tx) => {
           const updated = await tx.user.update({
-            where: { id: target.id },
+            where: { id: target.id, ...approvedVersion(target.id) },
             data: adminPasswordResetData(retiredPasswordHash),
             select: { id: true, name: true, email: true },
           });

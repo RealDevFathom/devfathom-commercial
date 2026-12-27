@@ -227,6 +227,79 @@ describe('checkGrounding with realistic tool results', () => {
     expect(grounded('Khata aging is Rs 98,765.', evidence)).toBe(true);
   });
 
+  it.each(['Revenue:98765', '**Sales**:98,765', 'Margin:17%', 'Total=98765', 'فروخت:۹۸۷۶۵'])(
+    'checks compact figures in %s',
+    (text) => {
+      expect(grounded(text, evidenceFrom())).toBe(false);
+      expect(grounded(text, evidenceFrom({ total: 98765, marginPercent: 17 }))).toBe(true);
+    }
+  );
+
+  it.each([
+    ['Revenue,98765', 98765],
+    ['Revenue-98765', 98765],
+    ['Net margin:.17%', 0.17],
+    ['خالص منافع:۷٪', 7],
+    ['منافع:۷ فیصد', 7],
+  ] as const)('checks figures in %s without requiring whitespace', (text, value) => {
+    expect(grounded(text, evidenceFrom())).toBe(false);
+    expect(grounded(text, evidenceFrom({ value }))).toBe(true);
+  });
+
+  it('exempts record references and relative query strings, but checks adjacent amounts', () => {
+    const refs = 'ID:1234 Ref=5299 INV-1234 inv-2026-0012 /pharmacy/reports?days=30&branch=97';
+    expect(checkableFigures(refs)).toEqual([]);
+    expect(grounded(refs + ' Amount:9999', evidenceFrom())).toBe(false);
+  });
+
+  it('requires the right scale for expiry claims, even with a numbered horizon', () => {
+    const evidence = evidenceFrom({ metricKey: 'expiryValueMinor30', value: 27890 });
+    for (const text of ['Rs 278.90', '27,890 paisa', '27,890 in minor units'])
+      expect(grounded(text, evidence)).toBe(true);
+    for (const text of ['Rs 27,890', 'PKR 27890', '27,890 روپے', 'Expiry:27890', '27,890%'])
+      expect(grounded(text, evidence)).toBe(false);
+  });
+
+  it('keeps a horizon from authorizing a mislabelled paisa amount', () => {
+    const evidence = evidenceFrom({
+      claims: [
+        {
+          metricKey: 'expiryValueMinor30',
+          label: 'Expiry value · 30 days',
+          moneyUnit: 'integer_minor',
+          value: 30,
+          currency: 'PKR',
+          display: 'Rs 0.30',
+        },
+      ],
+    });
+    evidence.addUserText('What expires in 30 days?');
+    expect(grounded('Expiry within 30 days is Rs 0.30.', evidence)).toBe(true);
+    expect(grounded('30 paisa', evidence)).toBe(true);
+    for (const text of ['Rs 30', 'PKR 30', '₨ 30', '30 rupees', '۳۰ روپے'])
+      expect(grounded(text, evidence)).toBe(false);
+  });
+
+  it('respects explicit minor units in user and tool text', () => {
+    const evidence = evidenceFrom({ message: 'Book value is 11,500 in minor units.' });
+    evidence.addUserText('How much is 27,890 paisa worth?');
+    for (const text of ['Rs 278.90', '27,890 paisa', 'Rs 115', '11,500 paise'])
+      expect(grounded(text, evidence)).toBe(true);
+    for (const text of ['Rs 27,890', 'Rs 11,500']) expect(grounded(text, evidence)).toBe(false);
+  });
+
+  it('keeps counts and percentages unscaled under a report moneyUnit', () => {
+    const evidence = evidenceFrom({
+      moneyUnit: 'integer_minor',
+      coverage: { observedRows: 42, rowsWithUnknownUnitCost: 26, coveragePercent: 33 },
+      facts: [{ bookValueMinor: 27890 }, { amount: 11500 }],
+    });
+    expect(grounded('26 of 42 rows have unknown unit cost. Coverage:33%.', evidence)).toBe(true);
+    expect(grounded('Rs 278.90 and Rs 115.', evidence)).toBe(true);
+    for (const text of ['Rs 0.26', 'Rs 26', '26 paisa', 'Rs 0.42', 'Rs 33', 'Rs 0.33'])
+      expect(grounded(text, evidence)).toBe(false);
+  });
+
   it('accepts a negative variance stated as a shortfall', () => {
     const evidence = evidenceFrom(pharmacyClaims);
     expect(grounded('The cash variance is -Rs 450.50.', evidence)).toBe(true);

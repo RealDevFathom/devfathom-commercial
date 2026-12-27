@@ -1,3 +1,4 @@
+import { approvedVersion } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
@@ -245,8 +246,8 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       visibility: NoteVisibilityEnum.nullish().describe(
         'PRIVATE (only you), TEAM (editable with team-wide access), or SHARED (only people you share with). Default PRIVATE.'
       ),
-      projectName: z.string().nullish().describe('Attach to this project (fuzzy name match)'),
-      clientName: z.string().nullish().describe('Attach to this client (fuzzy name match)'),
+      projectName: z.string().nullish().describe('Attach to this project (exact name)'),
+      clientName: z.string().nullish().describe('Attach to this client (exact name)'),
     }),
     needsApproval: true,
     execute: async ({
@@ -337,9 +338,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
   tools.updateNote = tool({
     description:
-      'Update an existing note / doc, found by its title (fuzzy match). Can change the title, replace the body (plain text), change visibility, or re-attach it to a project/client. Use for "update the <X> note", "change the onboarding doc to say ...", "make the <X> note team-visible". Only the author, an editor, or a member with team-wide access to a TEAM note can update it. Replacing the body REPLACES the entire content.',
+      'Update an existing note / doc, found by its title (exact match). Can change the title, replace the body (plain text), change visibility, or re-attach it to a project/client. Use for "update the <X> note", "change the onboarding doc to say ...", "make the <X> note team-visible". Only the author, an editor, or a member with team-wide access to a TEAM note can update it. Replacing the body REPLACES the entire content.',
     inputSchema: z.object({
-      title: z.string().describe('The current title of the note to update (fuzzy match)'),
+      title: z.string().describe('The current title of the note to update (exact match)'),
       newTitle: z.string().min(1).nullish().describe('A new title'),
       content: z
         .string()
@@ -348,8 +349,8 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       visibility: NoteVisibilityEnum.nullish().describe(
         'Change visibility (PRIVATE / TEAM / SHARED)'
       ),
-      projectName: z.string().nullish().describe('Re-attach to this project (fuzzy name match)'),
-      clientName: z.string().nullish().describe('Re-attach to this client (fuzzy name match)'),
+      projectName: z.string().nullish().describe('Re-attach to this project (exact name)'),
+      clientName: z.string().nullish().describe('Re-attach to this client (exact name)'),
     }),
     needsApproval: true,
     execute: async ({ title, newTitle, content, visibility, projectName, clientName }) => {
@@ -379,7 +380,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const existing = await h.db.note.findUnique({
-        where: { id: r.value.id, AND: [access.where] },
+        where: { id: r.value.id, ...approvedVersion(r.value.id), AND: [access.where] },
         include: { shares: true },
       });
       if (!existing) return { error: 'That note was not found.' };
@@ -481,9 +482,9 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
   tools.deleteNote = tool({
     description:
-      'Delete a note / doc permanently, found by its title (fuzzy match). Use for "delete the <X> note", "remove the doc about <topic>". Only the author (or an admin) can delete a note. This cannot be undone.',
+      'Delete a note / doc permanently, found by its title (exact match). Use for "delete the <X> note", "remove the doc about <topic>". Only the author (or an admin) can delete a note. This cannot be undone.',
     inputSchema: z.object({
-      title: z.string().describe('The title of the note to delete (fuzzy match)'),
+      title: z.string().describe('The title of the note to delete (exact match)'),
     }),
     needsApproval: true,
     execute: async ({ title }) => {
@@ -501,7 +502,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const note = await h.db.note.findUnique({
-        where: { id: r.value.id, AND: [access.where] },
+        where: { id: r.value.id, ...approvedVersion(r.value.id), AND: [access.where] },
         select: { id: true, title: true, authorId: true },
       });
       if (!note) return { error: 'That note was not found.' };
@@ -510,7 +511,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { error: `You can only delete notes you authored.` };
       }
 
-      await h.db.note.delete({ where: { id: note.id } });
+      await h.db.note.delete({ where: { id: note.id, ...approvedVersion(note.id) } });
 
       h.audit({
         category: 'NOTE',
@@ -530,7 +531,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
     description:
       'Set who a note / doc is shared with and at what level (VIEW or EDIT), by note title + people\'s names. Use for "share the <X> note with Aisha and Bob", "give Aisha edit access to the onboarding doc", "stop sharing the <X> note" (pass an empty list). This REPLACES the note\'s entire share list. Only the note\'s author can change shares. Shares only grant access when the note\'s visibility is SHARED.',
     inputSchema: z.object({
-      title: z.string().describe('The title of the note to share (fuzzy match)'),
+      title: z.string().describe('The title of the note to share (exact match)'),
       shares: z
         .array(
           z.object({
@@ -560,7 +561,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return { needsClarification: `Which note — ${r.candidates.join(', ')}?` };
 
       const note = await h.db.note.findUnique({
-        where: { id: r.value.id, AND: [access.where] },
+        where: { id: r.value.id, ...approvedVersion(r.value.id), AND: [access.where] },
         select: { id: true, title: true, authorId: true, visibility: true, updatedAt: true },
       });
       if (!note) return { error: 'That note was not found.' };

@@ -128,6 +128,11 @@ function isShortDate(text: string, index: number, first: number, second: number)
 const EXEMPT_SPANS: RegExp[] = [
   /\]\([^)\s]*\)/g,
   /\b(?:https?:\/\/|www\.)\S+/gi,
+  // Keep query parameters inside relative workspace links out of the figures.
+  /(?<!\S)\/[\w/-]+\?[^\s]+/g,
+  /\b(?:id|ref|reference)\s*[:=]\s*\d+\b/gi,
+  // Distinguish record identifiers from compact figures such as "Revenue-98765".
+  /\b(?:inv(?:oice)?|ord(?:er)?|po|sku|ref|id|task|ticket|txn|rcpt|grn)-\d+(?:-\d+)*\b/gi,
   /\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g,
   /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/g,
   /\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|a\.m\.|p\.m\.))?/gi,
@@ -149,10 +154,10 @@ const MONTH_DAY = new RegExp(
 /**
  * One figure: optional currency, optional sign, the digits (Western or South Asian
  * grouping, optional decimals), an optional scale word and an optional percent sign.
- * The look-behinds skip digits inside identifiers ("INV-0042", "Q3", "v2", "#12", "3/5"'s 5).
+ * The look-behinds skip identifier digits ("Q3", "v2", "#12"), numeric suffixes and fractions.
  */
 const FIGURE =
-  /(?<![\p{L}\p{N}_.,/#:=?&])(?<![\p{L}\p{N}][-–])((?:rs\.?|pkr|usd|\$)\s?)?([-−–]\s?)?((?:rs\.?|pkr|usd|\$)\s?)?(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(thousand|hazaa?r|hazaron|ہزار|lakhs?|lacs?|لاکھ|crores?|cr|karor|karod|karore|کروڑ|millions?|mn|billions?|bn|arab|ارب)(?![\p{L}])|([kKmM])(?![\p{L}\p{N}]))?(\s?%|\s+percent\b)?/giu;
+  /(?<![\p{L}\p{N}_./#])(?<!\d[,–-])((?:rs\.?|pkr|usd|\$|₨)\s?)?([-−–]\s?)?((?:rs\.?|pkr|usd|\$|₨)\s?)?(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:\s?(thousand|hazaa?r|hazaron|ہزار|lakhs?|lacs?|لاکھ|crores?|cr|karor|karod|karore|کروڑ|millions?|mn|billions?|bn|arab|ارب)(?![\p{L}])|([kKmM])(?![\p{L}\p{N}]))?(\s?[%٪]|\s+(?:percent\b|فیصد))?/giu;
 
 const blank = (match: string) => ' '.repeat(match.length);
 
@@ -216,9 +221,31 @@ function extract(ascii: string): Figure[] {
   return figures;
 }
 
+function isMinorAmount(figure: Figure, text: string): boolean {
+  return (
+    /^[\d,]+$/.test(figure.raw) &&
+    /^\s+(?:in\s+)?(?:minor units?\b|paisa\b|paise\b|پیسے|پیسہ)/iu.test(
+      text.slice(figure.index + figure.raw.length)
+    )
+  );
+}
+
+function isCurrencyAmount(figure: Figure, text: string): boolean {
+  return (
+    /^(?:[-−–]\s?)?(?:rs\.?|pkr|usd|\$|₨)/i.test(figure.raw) ||
+    /^\s*(?:rupees?\b|rupay\b|روپے|روپیہ)/iu.test(text.slice(figure.index + figure.raw.length))
+  );
+}
+
 function isExemptFigure(figure: Figure, ascii: string): boolean {
   const digits = figure.raw.replace(/^[-−–]\s?/, '');
-  if (!/^\d+$/.test(digits) || figure.percent) return false;
+  if (
+    !/^\d+$/.test(digits) ||
+    figure.percent ||
+    isCurrencyAmount(figure, ascii) ||
+    isMinorAmount(figure, ascii)
+  )
+    return false;
   if (figure.value <= SMALL_INTEGER_EXEMPTION) return true;
   // A four-digit year, where the words around it say so ("in 2026", not "sold 2000").
   return (
@@ -237,21 +264,35 @@ export function checkableFigures(text: string): Figure[] {
 /** Numeric values the current turn may restate. */
 export class GroundingEvidence {
   private values: number[] = [];
+  // A label such as "30 days" is evidence for the horizon, never for "Rs 30".
+  private currencyValues: number[] = [];
+  // Raw paisa must never corroborate a rupee amount. Only an explicitly
+  // labelled minor-unit statement may repeat the original integer.
+  private minorAmounts = new Set<number>();
   private sorted = true;
 
   get size(): number {
     return this.values.length;
   }
 
-  private add(value: number) {
+  private add(value: number, currency = false) {
     if (!Number.isFinite(value)) return;
     this.values.push(Math.abs(value));
+    if (currency) this.currencyValues.push(Math.abs(value));
     this.sorted = false;
   }
 
   private addNumber(value: number, key: string, minor = false) {
-    this.add(value);
-    if (minor || /minor$/i.test(key)) this.add(value / 100);
+    // A moneyUnit on the enclosing report describes amounts only. Metadata
+    // such as coverage.observedRows and percentages retain their own units.
+    if (/minor\d*$/i.test(key) || (minor && /^(?:amount|value|total)$/i.test(key))) {
+      this.minorAmounts.add(Math.abs(value));
+      this.add(value / 100, true);
+      return;
+    }
+    const count = /^(?:count|days|rows)$|(?:Count|Days|Rows)$/.test(key);
+    const ratio = /(?:percent|pct|ratio|share|fraction|proportion)$/i.test(key);
+    this.add(value, !minor && !count && !ratio);
     if (/percent|pct/i.test(key)) this.add(value / 100);
     else if (
       /ratio|rate|share|fraction|proportion/i.test(key) ||
@@ -266,8 +307,16 @@ export class GroundingEvidence {
       this.addNumber(Number(trimmed), key, minor);
       return;
     }
+    this.addProse(text);
+  }
+
+  private addProse(text: string) {
     for (const figure of extractFigures(text)) {
-      this.add(figure.value);
+      if (isMinorAmount(figure, text)) {
+        this.addNumber(figure.value, 'amount', true);
+        continue;
+      }
+      this.add(figure.value, isCurrencyAmount(figure, text));
       if (figure.percent) this.add(figure.value / 100);
     }
   }
@@ -304,10 +353,7 @@ export class GroundingEvidence {
 
   /** Add the figures a user typed. */
   addUserText(text: string) {
-    for (const figure of extractFigures(text)) {
-      this.add(figure.value);
-      if (figure.percent) this.add(figure.value / 100);
-    }
+    this.addProse(text);
   }
 
   /**
@@ -327,21 +373,24 @@ export class GroundingEvidence {
   }
 
   /** Whether some evidence lies within the figure's displayed precision. */
-  matches(figure: Figure): boolean {
+  matches(figure: Figure, text = ''): boolean {
+    if (isMinorAmount(figure, text)) return this.minorAmounts.has(figure.value);
     if (!this.sorted) {
       this.values.sort((a, b) => a - b);
+      this.currencyValues.sort((a, b) => a - b);
       this.sorted = true;
     }
+    const eligible = isCurrencyAmount(figure, text) ? this.currencyValues : this.values;
     const slack = figure.tolerance + 1e-9 * Math.max(1, figure.value);
     const low = figure.value - slack;
     let lo = 0;
-    let hi = this.values.length;
+    let hi = eligible.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (this.values[mid]! < low) lo = mid + 1;
+      if (eligible[mid]! < low) lo = mid + 1;
       else hi = mid;
     }
-    return lo < this.values.length && this.values[lo]! <= figure.value + slack;
+    return lo < eligible.length && eligible[lo]! <= figure.value + slack;
   }
 }
 
@@ -349,7 +398,7 @@ export type GroundingResult = { ok: boolean; figures: number; unmatched: number 
 
 export function checkGrounding(text: string, evidence: GroundingEvidence): GroundingResult {
   const figures = checkableFigures(text);
-  const unmatched = figures.filter((figure) => !evidence.matches(figure)).length;
+  const unmatched = figures.filter((figure) => !evidence.matches(figure, text)).length;
   return { ok: unmatched === 0, figures: figures.length, unmatched };
 }
 

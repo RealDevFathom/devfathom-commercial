@@ -704,3 +704,125 @@ describe('Ask Fathom lifecycle and keyboard', () => {
     ).toHaveLength(1);
   });
 });
+
+describe('reviewing the full action', () => {
+  it.each([
+    ['deleteTask', { taskId: 'task_12' }, 'task_12'],
+    ['deleteTransaction', { id: 'tx_123' }, 'tx_123'],
+    [
+      'setNoteShares',
+      {
+        shares: [
+          { person: 'Ana', permission: 'EDIT' },
+          { person: 'Max', permission: 'VIEW' },
+        ],
+      },
+      'Max',
+    ],
+    ['setNoteShares', { shares: [] }, 'Remove all shares'],
+    ['setNoteShares', { shares: [{ person: 'Ana', permission: null }] }, 'Permission — VIEW'],
+    ['setNoteShares', { shares: [{ person: 'Max' }] }, 'Replace all note shares'],
+    ['addProjectMember', { person: 'Ana', role: null }, 'MEMBER'],
+    ['updateMeeting', { attendees: [] }, 'Remove everyone except you'],
+    ['setTaskAssignees', { assignees: ['Max'] }, 'Replace all assignees'],
+    ['createInvoice', { currency: null, items: [{ quantity: 3, unitPrice: 700 }] }, 'USD'],
+    ['createTransaction', { amount: 5 }, 'USD'],
+    ['createRecurringExpense', { amount: 7 }, 'USD'],
+    ['createInvoice', { items: [{ quantity: 3, unitPrice: 700 }] }, '700'],
+    ['sendMessage', { text: 'Hello '.repeat(40) + 'End of message' }, 'End of message'],
+  ] as const)('shows consequential fields for %s', (name, input, expected) => {
+    tool({
+      type: 'tool-' + name,
+      input,
+      state: 'approval-requested',
+      approval: { id: 'approval' },
+    });
+    render(panel());
+    expect(screen.getByRole('dialog')).toHaveTextContent(expected);
+  });
+  it('expires prior approval controls after the conversation moves on', () => {
+    tool({ state: 'approval-requested', approval: { id: 'approval' } });
+    fixtures.messages.push({
+      id: 'newer',
+      role: 'user',
+      parts: [{ type: 'text', text: 'Another question' }],
+    });
+    render(panel());
+    expect(screen.getByText(/Approval expired/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Confirm & run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+  });
+
+  it('distinguishes omitted input from an explicit clear action', () => {
+    tool({
+      type: 'tool-createTask',
+      input: { title: 'Scope', assignees: null, dueDate: null },
+      state: 'approval-requested',
+      approval: { id: 'approval' },
+    });
+    render(panel());
+    expect(screen.getByRole('dialog')).toHaveTextContent('You if you belong to the project');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Clear');
+  });
+
+  it('shows the resolved target and prevents confirming an unresolved one', () => {
+    const show = (requestReason: string) => {
+      tool({
+        type: 'tool-deleteProject',
+        input: { project: 'Acme' },
+        state: 'approval-requested',
+        approval: { id: 'approval', requestReason },
+      });
+      return render(panel());
+    };
+    const view = show('Project Acme (p_1)');
+    expect(screen.getByText('Project Acme (p_1)')).toBeVisible();
+    view.unmount();
+    show('Cannot confirm: provide an exact project name.');
+    expect(screen.getByText(/provide an exact/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Confirm & run' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+});
+
+describe('request size recovery', () => {
+  it('allows a shorter question without discarding a valid history', async () => {
+    fixtures.messages = [8000, 8000, 8000, 7900].map((n, i) => ({
+      id: String(i),
+      role: 'user' as const,
+      parts: [{ type: 'text' as const, text: 'a'.repeat(n) }],
+    }));
+    render(panel());
+    enter('b'.repeat(200));
+    expect(screen.getByRole('alert')).toHaveTextContent('Shorten the question');
+    expect(fetchMock).not.toHaveBeenCalled();
+    enter('Hi');
+    expect(await screen.findByText('Synthetic answer')).toBeVisible();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).messages).toHaveLength(5);
+  });
+  it('keeps oversized drafts editable and out of future requests', async () => {
+    render(panel());
+    const field = screen.getByLabelText('Your question');
+    const text = 'q'.repeat(8001);
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.getByRole('alert')).toHaveTextContent('8,000');
+    expect(field).toHaveValue(text);
+    expect(fetchMock).not.toHaveBeenCalled();
+    enter('Hi');
+    expect(await screen.findByText('Synthetic answer')).toBeVisible();
+    expect(fetchMock.mock.calls[0][1]?.body).not.toContain(text);
+  });
+  it('can discard rejected history after HTTP 413 while keeping the draft', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 413 }));
+    render(panel());
+    enter('First draft');
+    fireEvent.click(await screen.findByRole('button', { name: 'Start new chat' }));
+    expect(screen.getByLabelText('Your question')).toHaveValue('First draft');
+    enter('Hi');
+    expect(await screen.findByText('Synthetic answer')).toBeVisible();
+    const sent = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(sent.messages).toHaveLength(1);
+    expect(sent.messages[0].parts[0].text).toEqual('Hi');
+  });
+});

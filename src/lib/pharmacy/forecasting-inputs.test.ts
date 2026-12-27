@@ -181,6 +181,7 @@ describe('loadForecastingInputs', () => {
     expect(transfers).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
+          NOT: { warehouseReservation: { is: { state: 'CANCELLED' } } },
           organizationId,
           transfer: {
             organizationId,

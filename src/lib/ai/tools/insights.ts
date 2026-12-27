@@ -16,6 +16,7 @@ import { workspaceMonthRange } from '@/lib/timezone';
  *   - getTeamWorkload                → team-stats.getAll (admins/HR) / getForUser (self)
  *   - searchAuditLog                 → audit.list (ADMIN ONLY)
  */
+import { fromCurrencyGroups } from '@/lib/finance/currency';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
@@ -26,6 +27,7 @@ import {
   type ToolSet,
 } from '@/lib/ai/context';
 import { visibleActivityTypes } from '@/lib/activity-access';
+import { upcomingMeetings } from './meetings';
 import { assistantNoteAccess } from './notes';
 import { auditActorBranches, auditAtBranches } from '@/server/audit-actor-branches';
 
@@ -57,12 +59,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           },
           select: { title: true, dueDate: true, priority: true },
         }),
-        h.db.meeting.count({
-          where: {
-            OR: [{ createdById: h.ctx.userId }, { attendees: { some: { userId: h.ctx.userId } } }],
-            startTime: { gte: now, lte: weekAhead },
-          },
-        }),
+        upcomingMeetings(h, 7).then((rows) => rows.length),
         h.db.leaveRequest.count({ where: { userId: h.ctx.userId, status: 'PENDING' } }),
         h.db.project.count({
           where: {
@@ -105,7 +102,8 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
               ],
             },
           }),
-          h.db.invoice.aggregate({
+          h.db.invoice.groupBy({
+            by: ['currency'],
             _sum: { total: true },
             _count: true,
             where: { status: { in: ['SENT', 'OVERDUE'] } },
@@ -115,8 +113,8 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           overdueTasksTeamWide: overdueTeam,
           projectsBehindSchedule: behind,
           outstandingInvoices: {
-            count: outstanding._count,
-            total: Number(outstanding._sum.total || 0),
+            count: outstanding.reduce((n, row) => n + row._count, 0),
+            byCurrency: fromCurrencyGroups(outstanding, 'total'),
           },
         };
       }
@@ -307,19 +305,19 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         const userId = h.ctx.userId;
         const [openTasks, overdueTasks, completedThisWeek] = await Promise.all([
           h.db.task.count({
-            where: { assignees: { some: { userId } }, column: { name: { not: 'Done' } } },
+            where: { assignees: { some: { userId } }, column: { name: { notIn: h.DONE_COLUMNS } } },
           }),
           h.db.task.count({
             where: {
               assignees: { some: { userId } },
               dueDate: { lt: now },
-              column: { name: { not: 'Done' } },
+              column: { name: { notIn: h.DONE_COLUMNS } },
             },
           }),
           h.db.task.count({
             where: {
               assignees: { some: { userId } },
-              column: { name: 'Done' },
+              column: { name: { in: h.DONE_COLUMNS } },
               updatedAt: { gte: weekAgo },
             },
           }),
@@ -347,20 +345,20 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           orderBy: { name: 'asc' },
         }),
         h.db.task.findMany({
-          where: { assignees: { some: {} }, column: { name: { not: 'Done' } } },
+          where: { assignees: { some: {} }, column: { name: { notIn: h.DONE_COLUMNS } } },
           select: { assignees: { select: { userId: true } } },
         }),
         h.db.task.findMany({
           where: {
             dueDate: { lt: now },
-            column: { name: { not: 'Done' } },
+            column: { name: { notIn: h.DONE_COLUMNS } },
             assignees: { some: {} },
           },
           select: { assignees: { select: { userId: true } } },
         }),
         h.db.task.findMany({
           where: {
-            column: { name: 'Done' },
+            column: { name: { in: h.DONE_COLUMNS } },
             updatedAt: { gte: weekAgo },
             assignees: { some: {} },
           },
@@ -500,7 +498,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           h.db.task.count({
             where: {
               ...(isAdmin ? {} : { assignees: { some: { userId } } }),
-              column: { name: 'Done' },
+              column: { name: { in: h.DONE_COLUMNS } },
               updatedAt: { gte: new Date(now.getTime() - 7 * DAY_MS) },
             },
           }),
@@ -526,18 +524,20 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         });
         const startOfMonth = workspaceMonthRange(org?.timezone, now).from;
         const [incomeResult, expenseResult, outstandingResult] = await Promise.all([
-          h.db.transaction.aggregate({
+          h.db.transaction.groupBy({
+            by: ['currency'],
             _sum: { amount: true },
             where: { type: 'INCOME', date: { gte: startOfMonth, lte: now } },
           }),
-          h.db.transaction.aggregate({
+          h.db.transaction.groupBy({
+            by: ['currency'],
             _sum: { amount: true },
             where: { type: 'EXPENSE', date: { gte: startOfMonth, lte: now } },
           }),
           h.db.invoice.count({ where: { status: { in: ['SENT', 'OVERDUE'] } } }),
         ]);
-        result.revenueThisMonth = Number(incomeResult._sum.amount || 0);
-        result.expensesThisMonth = Number(expenseResult._sum.amount || 0);
+        result.revenueThisMonthByCurrency = fromCurrencyGroups(incomeResult, 'amount');
+        result.expensesThisMonthByCurrency = fromCurrencyGroups(expenseResult, 'amount');
         result.outstandingInvoices = outstandingResult;
       }
 

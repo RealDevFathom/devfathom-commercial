@@ -246,14 +246,20 @@ export async function readRepeatPurchasing(
         FROM pharmacy_sale_lines l JOIN eligible_originals s
           ON s.id = l."saleId" AND s."organizationId" = l."organizationId" AND s."branchId" = l."branchId"
         WHERE l."organizationId" = ${organizationId} AND l."branchId" IN (${branches}) AND l."createdAt" <= ${asOf}
-      ), returned AS (
-        SELECT l.id, sum(r."canonicalUnits"::numeric) AS units
-        FROM lines l JOIN pharmacy_sale_return_lines r
-          ON r."saleLineId" = l.id AND r."organizationId" = l."organizationId" AND r."branchId" = l."branchId"
+      ), return_lines AS MATERIALIZED (
+        -- Match each return to its header once. Joining through the original
+        -- sale first can rescan every return for every line on a large receipt.
+        SELECT r."saleLineId", r."organizationId", r."branchId", h."originalSaleId", r."canonicalUnits"
+        FROM pharmacy_sale_return_lines r
         JOIN pharmacy_sale_returns h ON h.id = r."returnId" AND h."organizationId" = r."organizationId"
-          AND h."branchId" = r."branchId" AND h."originalSaleId" = l."saleId"
+          AND h."branchId" = r."branchId"
         WHERE r."organizationId" = ${organizationId} AND r."branchId" IN (${branches}) AND r."createdAt" <= ${asOf}
           AND h."organizationId" = ${organizationId} AND h."branchId" IN (${branches}) AND h."createdAt" <= ${asOf}
+      ), returned AS (
+        SELECT l.id, sum(r."canonicalUnits"::numeric) AS units
+        FROM lines l JOIN return_lines r
+          ON r."saleLineId" = l.id AND r."organizationId" = l."organizationId" AND r."branchId" = l."branchId"
+          AND r."originalSaleId" = l."saleId"
         GROUP BY l.id
       ), line_totals AS (
         SELECT l."saleId", sum(l.gross) AS gross,

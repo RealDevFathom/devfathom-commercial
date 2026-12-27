@@ -40,7 +40,10 @@ import { Prisma } from '@/generated/prisma/client';
 import { commitMenuImport, reviewMenuImportLine } from './menu-import';
 
 /** One import line whose review writes persist, so review and commit share state. */
-function statefulDb(lineOverrides: Record<string, unknown> = {}) {
+function statefulDb(
+  lineOverrides: Record<string, unknown> = {},
+  importOverrides: Record<string, unknown> = {}
+) {
   const line: Record<string, unknown> = {
     id: 'line_1',
     importId: 'imp_1',
@@ -74,6 +77,7 @@ function statefulDb(lineOverrides: Record<string, unknown> = {}) {
         storageObjectName: null,
         committedMenuId: null,
         committedPriceListVersionId: null,
+        ...importOverrides,
       })),
       update: vi.fn(async () => ({})),
     },
@@ -108,6 +112,50 @@ describe('two-step currency relabel of a foreign extracted price', () => {
     mocks.addPriceListEntry.mockResolvedValue({ id: 'entry_1' });
     mocks.createMenuItem.mockResolvedValue({ id: 'item_1' });
   });
+
+  it.each(
+    [
+      [{ pageNumber: 1, _count: { lines: 1 } }],
+      [
+        { pageNumber: 1, _count: { lines: 1 } },
+        { pageNumber: 2, _count: { lines: 0 } },
+      ],
+    ].map((pages) => ({ pages }))
+  )('blocks an older partial vision draft before any writes, case %#', async ({ pages }) => {
+    const { db } = statefulDb(
+      { reviewStatus: 'ACCEPTED', extractedCurrency: 'PKR' },
+      { adapter: 'VISION', pageCount: 2, pages }
+    );
+    await expect(commit(db)).rejects.toMatchObject({ reason: 'REVIEW_INCOMPLETE' });
+    expect(mocks.createProduct).not.toHaveBeenCalled();
+    expect(mocks.createMenu).not.toHaveBeenCalled();
+    expect(db.restaurantMenuImport.update).not.toHaveBeenCalled();
+  });
+  it.each([null, new Prisma.Decimal('125')])(
+    'requires an explicit correction for conflicting current or saved prices %s',
+    async (amount) => {
+      const { db, line } = statefulDb({
+        extractedPriceAmount: amount,
+        extractedPriceRaw: 'PKR 1,250.00',
+        extractedCurrency: 'PKR',
+      });
+      for (const decision of ['ACCEPTED', 'MERGED'] as const) {
+        await expect(
+          reviewMenuImportLine(db, { lineId: 'line_1', decision, reviewedById: 'user_1' })
+        ).rejects.toMatchObject({ reason: 'PRICE_REQUIRED' });
+      }
+      line.reviewStatus = 'ACCEPTED';
+      await expect(commit(db)).rejects.toMatchObject({ reason: 'REVIEW_INCOMPLETE' });
+      await reviewMenuImportLine(db, {
+        lineId: 'line_1',
+        decision: 'ACCEPTED',
+        reviewedById: 'user_1',
+        priceAmount: '1250',
+      });
+      await commit(db);
+      expect(String(mocks.addPriceListEntry.mock.calls[0][1].price)).toBe('1250');
+    }
+  );
 
   it('does not store the extracted figure as a reviewed PKR amount and refuses commit', async () => {
     const { db, line } = statefulDb();

@@ -12,7 +12,9 @@
  * the acting user is an admin, AND are guarded again inside `execute` (belt +
  * braces). Every write sets `needsApproval: true` and records `h.audit`.
  */
+import { approvedVersion } from '../approval-scope';
 import { tool } from 'ai';
+import { sumByCurrency } from '@/lib/finance/currency';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { appUrl, templates } from '@/lib/email';
@@ -130,7 +132,9 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           projects: projectsEnabled
             ? { where: projectVisibility(), select: { name: true, status: true } }
             : false,
-          invoices: financeEnabled ? { select: { status: true, total: true } } : false,
+          invoices: financeEnabled
+            ? { select: { status: true, total: true, currency: true } }
+            : false,
         },
       });
       if (!c) return { error: 'That client was not found.' };
@@ -159,7 +163,9 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           ? {
               total: c.invoices.length,
               outstanding: outstanding.length,
-              outstandingAmount: outstanding.reduce((s, i) => s + Number(i.total), 0),
+              outstandingByCurrency: sumByCurrency(
+                outstanding.map((i) => ({ currency: i.currency, amount: Number(i.total) }))
+              ),
             }
           : undefined,
         scopeNote: r.interpreted ? `Interpreted "${name}" as ${c.name}.` : undefined,
@@ -276,7 +282,7 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
       description:
         'Update an existing client (found by name): rename it, change its website / industry / location / timezone / notes, or set its status (ACTIVE / INACTIVE / PROSPECT). ADMIN ONLY. Use for "mark <client> as inactive", "update <client>\'s industry", "rename <client> to <new name>". Give the client name plus the fields to change.',
       inputSchema: z.object({
-        name: z.string().describe('The client to update (fuzzy name match)'),
+        name: z.string().describe('The client to update (exact name)'),
         newName: z.string().min(1).nullish().describe('Rename the client to this'),
         website: z.string().nullish(),
         industry: z.string().nullish(),
@@ -296,7 +302,7 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           return { needsClarification: `Which client — ${r.candidates.join(', ')}?` };
 
         const existing = await db.client.findUnique({
-          where: { id: r.value.id },
+          where: { id: r.value.id, ...approvedVersion(r.value.id) },
           select: {
             name: true,
             website: true,
@@ -333,7 +339,10 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           return { error: 'Nothing to update — provide at least one field to change.' };
         }
 
-        const updated = await db.client.update({ where: { id: r.value.id }, data });
+        const updated = await db.client.update({
+          where: { id: r.value.id, ...approvedVersion(r.value.id) },
+          data,
+        });
         h.audit({
           category: 'CLIENT',
           action: 'update',
@@ -357,7 +366,7 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
       description:
         'Delete a client from the hub (found by name). Also removes its contacts. ADMIN ONLY. Use for "remove <client>", "delete the client <name>". Destructive — the user is asked to approve first.',
       inputSchema: z.object({
-        name: z.string().describe('The client to delete (fuzzy name match)'),
+        name: z.string().describe('The client to delete (exact name)'),
       }),
       needsApproval: true,
       execute: async ({ name }) => {
@@ -369,10 +378,10 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
           return { needsClarification: `Which client — ${r.candidates.join(', ')}?` };
 
         const client = await db.client.findUnique({
-          where: { id: r.value.id },
+          where: { id: r.value.id, ...approvedVersion(r.value.id) },
           select: { name: true },
         });
-        await db.client.delete({ where: { id: r.value.id } });
+        await db.client.delete({ where: { id: r.value.id, ...approvedVersion(r.value.id) } });
 
         if (client) {
           h.activity({
@@ -400,7 +409,7 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
       description:
         'Add a contact person to a client (name, plus optional role, email, phone, and whether they are the primary contact). ADMIN ONLY. Use for "add a contact to <client>", "<name> is the new point of contact at <client>". Give the client name and the contact details.',
       inputSchema: z.object({
-        clientName: z.string().describe('The client to add the contact to (fuzzy name match)'),
+        clientName: z.string().describe('The client to add the contact to (exact name)'),
         name: z.string().min(1).describe("The contact person's name"),
         role: z.string().nullish().describe('Their role / title, e.g. "CTO"'),
         email: z.string().nullish(),
@@ -448,8 +457,8 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
       description:
         'Remove a contact from a client, identified by the client name and the contact\'s name. ADMIN ONLY. Use for "remove <contact> from <client>", "delete <client>\'s contact <name>".',
       inputSchema: z.object({
-        clientName: z.string().describe('The client the contact belongs to (fuzzy name match)'),
-        contactName: z.string().describe('The contact to remove (fuzzy name match)'),
+        clientName: z.string().describe('The client the contact belongs to (exact name)'),
+        contactName: z.string().describe('The contact to remove (exact name)'),
       }),
       needsApproval: true,
       execute: async ({ clientName, contactName }) => {
@@ -472,7 +481,9 @@ export function buildClientsTools(h: AssistantHelpers): ToolSet {
         if (cr.kind === 'ambiguous')
           return { needsClarification: `Which contact — ${cr.candidates.join(', ')}?` };
 
-        await db.clientContact.delete({ where: { id: cr.value.id } });
+        await db.clientContact.delete({
+          where: { id: cr.value.id, ...approvedVersion(cr.value.id) },
+        });
         h.audit({
           category: 'CLIENT',
           action: 'deleteContact',

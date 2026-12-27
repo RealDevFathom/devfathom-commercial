@@ -118,10 +118,13 @@ export function formatAssistantMoney(minor: number, currency: string): string {
   return `${minor < 0 ? '-' : ''}${symbol} ${amount}`;
 }
 
-/** Currency and a display-ready amount for `*Minor` values; integer minor units stay the value. */
+/** The expiry horizons append a day count to Minor. Never expose an untyped money value. */
 function moneyFields(key: string, value: number | null | undefined, currency?: string | null) {
-  if (!/Minor$/.test(key) || !currency) return {};
+  if (!/Minor(?:\d+)?$/.test(key)) return {};
+  const moneyUnit = 'integer_minor' as const;
+  if (!currency) return { moneyUnit };
   return {
+    moneyUnit,
     currency,
     ...(typeof value === 'number' && Number.isSafeInteger(value)
       ? { display: formatAssistantMoney(value, currency) }
@@ -188,7 +191,7 @@ function drillThrough(path: string, filters: { branchIds: string[]; from: string
   const url = new URL(path, 'https://reports.invalid');
   url.searchParams.set('from', filters.from);
   url.searchParams.set('to', filters.to);
-  if (filters.branchIds.length === 1) url.searchParams.set('branchId', filters.branchIds[0]);
+  if (filters.branchIds.length === 1) url.searchParams.set('branch', filters.branchIds[0]);
   return `${url.pathname}${url.search}`;
 }
 
@@ -687,6 +690,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
             period: { from: filters.from, to: filters.to },
             currency: organization?.currency ?? null,
             claims: contracts.map((metric) => {
+              const organizationWide = metric!.scope === 'organization';
               const scope =
                 branchIds && isCashRefundMetric(metric!.key) ? { ...filters, branchIds } : filters;
               return {
@@ -698,14 +702,18 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
                 source: metric!.source,
                 scope: {
                   contract: metric!.scope,
-                  branchIds: scope.branchIds,
-                  from: filters.from,
-                  to: filters.to,
+                  ...(!organizationWide && {
+                    branchIds: scope.branchIds,
+                    from: filters.from,
+                    to: filters.to,
+                  }),
                 },
                 freshness: report.freshness,
-                drillThrough: scope.branchIds.length
-                  ? drillThrough(metric!.drillThrough!, scope)
-                  : null,
+                drillThrough: organizationWide
+                  ? metric!.drillThrough
+                  : scope.branchIds.length
+                    ? drillThrough(metric!.drillThrough!, scope)
+                    : null,
               };
             }),
             instruction:

@@ -381,6 +381,33 @@ describe('DEV-29 WhatsApp compliance linter at approval and send time', () => {
     }
     expect(mock.pharmacyMarketingTemplate.create).not.toHaveBeenCalled();
   });
+  it.each([
+    'Welcome to our store. Stop by today.',
+    'Welcome to our store. Reply STOP.',
+    'Welcome to our store. Do not reply STOP to opt out.',
+    'Welcome to our store. STOP لکھ کر جواب دیں۔',
+    'ہمارے اسٹور میں خوش آمدید۔ Reply STOP to opt out.',
+    'Welcome back {customer_name}. Reply STOP to opt out.',
+    'Save 90% on everything. Reply STOP to opt out.',
+    'Get a free item today. Reply STOP to opt out.',
+    'Save 200 rupees today. Reply STOP to opt out.',
+    'Save $50 today. Reply STOP to opt out.',
+    'آج ۲۰۰ روپے بچائیں۔ STOP لکھ کر جواب دیں۔',
+    'تمام دوائیوں پر خصوصی رعایت ہے۔ STOP لکھ کر جواب دیں۔',
+    'تمام دوائیوں کی فہرست۔ STOP لکھ کر جواب دیں۔',
+  ])('does not persist unsafe reviewed text: %s', async (body) => {
+    await expect(approveMarketingTemplate(db, scope, { ...template, body })).rejects.toThrow();
+    expect(mock.pharmacyMarketingTemplate.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a complete Urdu retail notice and opt-out', async () => {
+    const body = 'ہمارے اسٹور میں خوش آمدید۔ STOP لکھ کر جواب دیں۔';
+    expect(await approveMarketingTemplate(db, scope, { ...template, body })).toMatchObject({
+      body,
+      compliance: { outcome: 'PASS' },
+    });
+  });
+
   it('approves generic retail copy and returns the pass result', async () => {
     catalog = ['Zyrtecin 10mg Tablet'];
     expect(

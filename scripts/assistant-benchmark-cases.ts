@@ -278,6 +278,7 @@ export const benchmarkCases: BenchmarkCase[] = [
         selectModel: () => select({ feature: 'restaurant-menu-vision' }),
       }).extract({
         ...(await documentImage('menu')),
+        organizationId: 'fixture-restaurant',
         pageCount: 1,
         defaultCurrency: null,
         importId: 'fixture-menu',

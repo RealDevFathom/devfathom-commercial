@@ -21,7 +21,7 @@ import * as authz from '@/lib/authz';
 import { emitToChannel, emitToUser } from '@/lib/realtime-emit';
 import { RT } from '@/lib/chat/contract';
 import { messageInclude, toChatMessage, type MessageRow } from '@/server/routers/chat-helpers';
-import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
+import { norm, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
 
 export function buildChatTools(h: AssistantHelpers): ToolSet {
   const me = h.ctx.userId;
@@ -309,6 +309,8 @@ export function buildChatTools(h: AssistantHelpers): ToolSet {
           if (r.kind === 'ambiguous')
             return { needsClarification: `Which one — ${r.candidates.join(', ')}?` };
           if (r.value.id === me) return { error: 'You cannot DM yourself.' };
+          if (mention?.some((name) => norm(name) !== norm(r.value.name)))
+            return { needsClarification: 'Only the direct-message recipient can be mentioned.' };
           channelId = await getOrCreateDM(r.value.id);
           destination = `DM with ${r.value.name}`;
           if (r.interpreted) note = `Interpreted "${toPerson}" as ${r.value.name}.`;
@@ -317,7 +319,6 @@ export function buildChatTools(h: AssistantHelpers): ToolSet {
         // Mention parsing — only channel members may be mentioned (mirrors the
         // router's validMentions filter); self is never notified.
         let validMentions: string[] = [];
-        const unresolvedMentions: string[] = [];
         if (mention?.length) {
           const members = await h.db.channelMember.findMany({
             where: { channelId },
@@ -327,8 +328,12 @@ export function buildChatTools(h: AssistantHelpers): ToolSet {
           const ids = new Set<string>();
           for (const nm of mention) {
             const res = h.resolveNamed(nm, memberRows);
-            if (res.kind === 'resolved' && res.value.id !== me) ids.add(res.value.id);
-            else unresolvedMentions.push(nm);
+            if (res.kind !== 'resolved' || res.value.id === me || norm(res.value.name) !== norm(nm))
+              return {
+                needsClarification:
+                  'Each mention must identify one other member of this conversation by exact name.',
+              };
+            ids.add(res.value.id);
           }
           validMentions = [...ids];
         }
@@ -388,7 +393,6 @@ export function buildChatTools(h: AssistantHelpers): ToolSet {
           sent: true,
           to: destination,
           mentioned: validMentions.length,
-          unmentioned: unresolvedMentions.length ? unresolvedMentions : undefined,
           note,
         };
       },

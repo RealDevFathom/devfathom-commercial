@@ -119,6 +119,8 @@ export type MenuExtractionResult = {
 };
 
 export type MenuExtractionRequest = {
+  /** Billed tenant from the stored import. Never sent as model content. */
+  organizationId: string;
   /** The stored upload. Adapters must not assume it is text. */
   content: Buffer;
   mimeType: string;
@@ -156,6 +158,23 @@ export class MenuExtractionError extends Error {
     super(message);
     this.name = 'MenuExtractionError';
   }
+}
+
+/** Reject gaps, duplicate pages and empty or silently truncated transcriptions.
+ * A saved import can be checked from line counts without reloading menu content. */
+export function hasCompleteMenuCoverage<T extends { pageNumber: number }>(
+  pageCount: number,
+  pages: readonly T[],
+  lineCount: (page: T) => number
+): boolean {
+  return (
+    pageCount > 0 &&
+    pages.length === pageCount &&
+    pages.every((page, index) => {
+      const count = lineCount(page);
+      return page.pageNumber === index + 1 && count > 0 && count <= MAX_LINES_PER_PAGE;
+    })
+  );
 }
 
 // ── Sanitization (rule 2) ─────────────────────────────────────────────────────
@@ -338,20 +357,44 @@ export function parseAmount(raw: string | null): ParsedAmount {
 
 // ── Normalization (applied to EVERY adapter's output) ─────────────────────────
 
-function normalizePrice(input: unknown): { price: ExtractedPrice; ambiguous: boolean } {
+/** Compare the two representations at extraction and when reading older drafts.
+ * A valid ISO code disambiguates a symbol like "$". An explicit code in print
+ * takes precedence over any different code supplied by the provider. */
+export function inspectMenuPrice(
+  raw: string | null,
+  amount: string | null,
+  currency: string | null
+) {
+  const printed = parseAmount(raw);
+  const parsed = amount === null ? printed : parseAmount(amount);
+  const declared = currency && /^[a-z]{3}$/i.test(currency) ? currency.toUpperCase() : null;
+  const codes = raw?.toUpperCase().match(/\b[A-Z]{3}\b/g);
+  const explicit = CURRENCY_TOKENS.find(([, code]) => codes?.includes(code))?.[1];
+  const conflict =
+    (printed.amount !== null && printed.amount !== parsed.amount) ||
+    (explicit !== undefined && declared !== null && explicit !== declared);
+  return {
+    printedAmount: printed.amount,
+    currency: explicit ?? declared ?? detectCurrency(raw),
+    amount: conflict ? null : parsed.amount,
+    ambiguous: parsed.ambiguous || printed.ambiguous || conflict,
+    conflict,
+  };
+}
+
+function normalizePrice(input: unknown): {
+  price: ExtractedPrice;
+  ambiguous: boolean;
+  conflict: boolean;
+} {
   const source = (input ?? {}) as Partial<ExtractedPrice>;
   const raw = sanitizeExtractedText(source.raw, 120);
-  const declared = sanitizeExtractedText(source.amount, 40);
-  const parsed = parseAmount(declared ?? raw);
-  const currency = sanitizeExtractedText(source.currency, 8)?.toUpperCase() ?? null;
-  return {
-    price: {
-      amount: parsed.amount,
-      currency: currency && /^[A-Z]{3}$/.test(currency) ? currency : detectCurrency(raw),
-      raw,
-    },
-    ambiguous: parsed.ambiguous,
-  };
+  const { amount, currency, ambiguous, conflict } = inspectMenuPrice(
+    raw,
+    sanitizeExtractedText(source.amount, 40),
+    sanitizeExtractedText(source.currency, 8)
+  );
+  return { price: { amount, currency, raw }, ambiguous, conflict };
 }
 
 function normalizeStringList(value: unknown, max: number): string[] {
@@ -371,7 +414,7 @@ export function normalizeProductKey(name: string | null | undefined): string | n
   const folded = [...name.toLowerCase().normalize('NFKD')]
     .filter((char) => !isCombiningMark(char.codePointAt(0)!))
     .join('');
-  const key = folded.replace(/[^a-z0-9]+/g, ' ').trim();
+  const key = folded.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   return key || null;
 }
 
@@ -392,7 +435,13 @@ export function normalizeLine(
   const productName = sanitizeExtractedText(source.productName, 200);
   const description = sanitizeExtractedText(source.description, MAX_TEXT_LENGTH);
   const ingredients = normalizeStringList(source.ingredients, MAX_INGREDIENTS);
-  const { price, ambiguous } = normalizePrice(source.price);
+  let conflict = false;
+  function readPrice(value: unknown) {
+    const normalized = normalizePrice(value);
+    if (normalized.conflict) conflict = true;
+    return normalized;
+  }
+  const { price, ambiguous } = readPrice(source.price);
 
   const variants: ExtractedVariant[] = Array.isArray(source.variants)
     ? source.variants
@@ -400,7 +449,7 @@ export function normalizeLine(
         .map((entry) => {
           const record = (entry ?? {}) as Record<string, unknown>;
           const name = sanitizeExtractedText(record.name, 120);
-          return name ? { name, price: normalizePrice(record.price).price } : null;
+          return name ? { name, price: readPrice(record.price).price } : null;
         })
         .filter((entry): entry is ExtractedVariant => entry !== null)
     : [];
@@ -413,7 +462,7 @@ export function normalizeLine(
           const groupName = sanitizeExtractedText(record.groupName, 120);
           const optionName = sanitizeExtractedText(record.optionName, 120);
           return groupName && optionName
-            ? { groupName, optionName, priceDelta: normalizePrice(record.priceDelta).price }
+            ? { groupName, optionName, priceDelta: readPrice(record.priceDelta).price }
             : null;
         })
         .filter((entry): entry is ExtractedModifier => entry !== null)
@@ -431,7 +480,8 @@ export function normalizeLine(
   if (!productName) flags.add('MISSING_NAME');
   if (!price.amount) flags.add('MISSING_PRICE');
   if (price.amount && !price.currency) flags.add('MISSING_CURRENCY');
-  if (ambiguous) flags.add('AMBIGUOUS_AMOUNT');
+  if (ambiguous || conflict) flags.add('AMBIGUOUS_AMOUNT');
+  if (conflict) flags.add('LOW_CONFIDENCE');
 
   // Only fields the source actually produced can be "low confidence" — a field
   // the menu simply omits is already reported by its own MISSING_* flag.

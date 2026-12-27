@@ -145,8 +145,7 @@ describe('normalizeRxOcrExtraction', () => {
     });
   });
 
-  // An incoming lone surrogate survives normalization as a confident strength.
-  it.fails('discards a strength made only of half an emoji', () => {
+  it('discards a strength made only of half an emoji', () => {
     const raw = [{ drugName, strength: { value: '💊'.slice(0, 1), confidence: 0.8 } }];
     expect(normalizeRxOcrExtraction('VISION', 'synthetic-v1', raw).lines[0]?.strength).toEqual(
       unread

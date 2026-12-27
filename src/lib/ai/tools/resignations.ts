@@ -1,3 +1,4 @@
+import { approvedVersion, approvedTarget } from '../approval-scope';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
@@ -172,10 +173,11 @@ export function buildResignationsTools(h: AssistantHelpers, req?: Request): Tool
       try {
         const caller = await resignationCaller(h, req);
         const pending = (await caller.mine()).find((row) => row.status === 'PENDING');
-        if (!pending) return { error: 'You have no pending resignation to withdraw.' };
+        if (!pending || !approvedTarget(pending.id))
+          return { error: 'You have no pending resignation to withdraw.' };
         const updated = await caller.withdraw({
           id: pending.id,
-          expectedUpdatedAt: pending.updatedAt,
+          expectedUpdatedAt: approvedVersion(pending.id).updatedAt ?? pending.updatedAt,
         });
         return { status: updated.status, message: 'Your resignation has been withdrawn.' };
       } catch (error) {

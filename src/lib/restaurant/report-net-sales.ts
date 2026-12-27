@@ -2,6 +2,7 @@ import type { Prisma } from '@/generated/prisma/client';
 import { sub } from './money';
 
 type CloseSalesComponents = {
+  manualCardSummary?: unknown;
   grossSales: Prisma.Decimal;
   netSales: Prisma.Decimal;
   compTotal: Prisma.Decimal;
@@ -16,11 +17,13 @@ type CloseSalesComponents = {
  * service charge and must never be subtracted from a current close.
  * Legacy closes stored netSales before any refund deduction (net equals
  * gross − comp − discount); only those are normalized by subtracting refundTotal.
- * Known limitation: a current close whose refunds have no sales part at all (only
- * tax/service) also matches that shape and is normalized the legacy way.
+ * Every close since the manual-card migration carries that immutable snapshot,
+ * even for zero card activity. That writer always deducted only the sales part.
+ * Older unversioned closes retain the legacy fallback when the net never changed.
  * This read boundary leaves the recorded close and its tender/ledger totals intact.
  */
 export function reportNetSales(close: CloseSalesComponents): Prisma.Decimal {
+  if (close.manualCardSummary != null) return close.netSales;
   const salesBeforeRefunds = sub(sub(close.grossSales, close.compTotal), close.discountTotal);
   if (!close.netSales.equals(salesBeforeRefunds)) return close.netSales;
   return sub(salesBeforeRefunds, close.refundTotal);

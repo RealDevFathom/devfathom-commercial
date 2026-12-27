@@ -131,3 +131,37 @@ it('rejects an English draft whose only Urdu is the opt-out sentence', async () 
     )
   ).toMatchObject({ available: false, body: null });
 });
+
+it.each([
+  ['en', 'Welcome to our store. Stop by today.'],
+  ['en', 'Welcome to our store. STOP لکھ کر جواب دیں۔'],
+  ['ur', 'ہمارے اسٹور میں خوش آمدید۔ Reply STOP to opt out.'],
+  ['en', 'Welcome back {customer_name}. Reply STOP to opt out.'],
+  ['en', 'Save 90% on everything. Reply STOP to opt out.'],
+  ['en', 'Enjoy half-price deals. Reply STOP to opt out.'],
+  ['en', 'Save 200 rupees today. Reply STOP to opt out.'],
+  ['en', 'Save $50 today. Reply STOP to opt out.'],
+  ['ur', 'آج ۲۰۰ روپے بچائیں۔ STOP لکھ کر جواب دیں۔'],
+  ['en', 'Guaranteed results. Reply STOP to opt out.'],
+  ['ur', 'تمام دوائیوں کی فہرست۔ STOP لکھ کر جواب دیں۔'],
+  ['ur', 'تمام دوائیوں پر خصوصی رعایت ہے۔ STOP لکھ کر جواب دیں۔'],
+] as const)('withholds unsafe generic %s copy: %s', async (locale, text) => {
+  mocks.route.mockResolvedValue({ text, finishReason: 'stop' });
+  expect(
+    await draftMarketingCopy({ occasion: 'RETAIL_OFFER', tone: 'FRIENDLY' }, { ...context, locale })
+  ).toEqual({
+    available: false,
+    body: null,
+    approved: false,
+  });
+});
+
+it('allows a generic invitation to contact customer service', async () => {
+  const text = 'Feel free to contact our customer service team. Reply STOP to opt out.';
+  mocks.route.mockResolvedValue({ text, finishReason: 'stop' });
+  expect(await draftMarketingCopy({ occasion: 'WELCOME', tone: 'FORMAL' }, context)).toEqual({
+    available: true,
+    body: text,
+    approved: false,
+  });
+});

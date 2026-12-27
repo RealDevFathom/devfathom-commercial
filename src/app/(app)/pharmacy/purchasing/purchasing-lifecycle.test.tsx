@@ -192,6 +192,19 @@ function callerStub(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// Base UI checks the element's window when a review popover mounts.
+// Stub navigation while preserving the DOM constructors for those checks.
+function stubWorkspaceLocation(replace = vi.fn()) {
+  vi.stubGlobal('window', {
+    document,
+    Node,
+    Element,
+    HTMLElement,
+    ShadowRoot,
+    location: { origin: 'https://workspace.test', replace },
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(revalidatePath).mockReset();
@@ -395,7 +408,7 @@ it('review: submitted order success remains visible after refreshed status remov
       }),
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }));
@@ -413,7 +426,7 @@ it('review: refreshed authorization offers the distinct withdrawal action', asyn
   mocks.createCaller.mockReturnValue(
     callerStub({ suppliers: list, setSupplierAuthorization: write })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Authorize this supplier' }));
@@ -431,7 +444,7 @@ it('keeps a sibling supplier draft, caret, focus and selected record through aut
     callerStub({ suppliers: list, setSupplierAuthorization: write })
   );
   const replace = vi.fn();
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test', replace } });
+  stubWorkspaceLocation(replace);
   const view = render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   const draft = screen.getByLabelText(/Trading name/) as HTMLInputElement;
   fireEvent.change(draft, { target: { value: 'Unfinished supplier' } });
@@ -458,7 +471,7 @@ it('offers the validated new supplier destination without selecting it automatic
   const write = vi.fn().mockResolvedValue({ id: 'new-supplier', name: 'New supplier' });
   mocks.createCaller.mockReturnValue(callerStub({ createSupplier: write }));
   const replace = vi.fn();
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test', replace } });
+  stubWorkspaceLocation(replace);
   render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   fireEvent.change(screen.getByLabelText(/Trading name/), { target: { value: 'New supplier' } });
   await act(async () => {
@@ -489,7 +502,7 @@ it('does not unlock pending or uncertain supplier writes through operation chang
   mocks.createCaller.mockReturnValue(
     callerStub({ suppliers: list, setSupplierAuthorization: write })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   fireEvent.click(screen.getByRole('button', { name: 'Authorize this supplier' }));
   list.mockResolvedValue([{ ...licensedSupplier, authorized: true }]);
@@ -520,7 +533,7 @@ it('retains a completed operation lock when refreshed props or selection remount
       setSupplierAuthorization: write,
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Authorize this supplier' }));
@@ -572,7 +585,7 @@ it('delivers the order outcome even when revalidation removes its form before th
       }),
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
   fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }));
   list.mockResolvedValue([{ ...order, status: 'SUBMITTED' }]);
@@ -604,7 +617,7 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
   mocks.createCaller.mockReturnValue(
     callerStub({ goodsReceipts: list, postGoodsReceipt: post, reverseGoodsReceipt: reverse })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await ReceivingPage({ searchParams: params({ receipt: 'gr-1' }) }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post into stock' }));
@@ -614,11 +627,9 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
   view.rerender(await ReceivingPage({ searchParams: params({ receipt: 'gr-1' }) }));
   const reverseButton = screen.getByRole('button', { name: 'Reverse posting' });
   expect(reverseButton).toBeEnabled();
-  expect(screen.getByRole('status')).toHaveTextContent('posted');
-  expect(screen.getByRole('status')).toHaveTextContent(
-    'open DRAP recall was quarantined (SYNTH-RECALL)'
-  );
-  expect(screen.getByRole('status')).not.toHaveTextContent('saleable');
+  const receiptStatus = screen.getByText(/Receipt posted/, { selector: '[role="status"]' });
+  expect(receiptStatus).toHaveTextContent('open DRAP recall was quarantined (SYNTH-RECALL)');
+  expect(receiptStatus).not.toHaveTextContent('saleable');
   expect(reverse).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Invoice correction' },
@@ -680,7 +691,7 @@ it.each(['QUARANTINE', 'DAMAGED'] as const)(
         submitPurchaseReturn: submit,
       })
     );
-    vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+    stubWorkspaceLocation();
     const view = render(
       await ReturnsPage({
         searchParams: params({ branch: 'branch-1', lot: 'held-lot', bin: 'held-bin' }),
@@ -763,7 +774,7 @@ it('keeps Returns success and sibling credit draft when Submit becomes Dispatch'
   mocks.createCaller.mockReturnValue(
     callerStub({ purchaseReturns: list, submitPurchaseReturn: write })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await ReturnsPage({ searchParams: params({ return: 'ret-1' }) }));
   const draft = screen.getByLabelText(/Credit note reference/) as HTMLInputElement;
   fireEvent.change(draft, { target: { value: 'Unsaved credit' } });
@@ -1052,7 +1063,7 @@ it('review: same allocation cannot repeat through the credit and debit-note form
       allocateSupplierCredit: write,
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   render(await ReturnsPage({ searchParams: params({ return: 'ret-1' }) }));
   const buttons = screen.getAllByRole('button', { name: 'Allocate' });
   expect(buttons).toHaveLength(2);
@@ -1088,7 +1099,7 @@ it('review: supplier outcome and same-operation lock survive refreshed read fail
   mocks.createCaller.mockReturnValue(
     callerStub({ suppliers: list, setSupplierAuthorization: write })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   const view = render(await SuppliersPage({ searchParams: params({ supplier: 'sup-ok' }) }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Authorize this supplier' }));
@@ -1147,7 +1158,7 @@ function allocationFixture(write: ReturnType<typeof vi.fn>) {
       allocateSupplierCredit: write,
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
 }
 
 function allocationForm(presentation: 'credit' | 'debit', id: string) {
@@ -1329,7 +1340,7 @@ it('collects a fresh independent witness when reversing a controlled receipt', a
       controlledReversalWitnesses: reversalWitnesses,
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   render(await ReceivingPage({ searchParams: params({ receipt: receipt.id }) }));
   // Reversal must not reuse the posting query, which only offers the original qualified person.
   expect(reversalWitnesses).toHaveBeenCalledWith(
@@ -1428,7 +1439,7 @@ it('allows a wholly quarantined controlled receipt to reverse without safety wit
       controlledReversalWitnesses: reversalWitnesses,
     })
   );
-  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  stubWorkspaceLocation();
   render(await ReceivingPage({ searchParams: params({ receipt: receipt.id }) }));
   expect(reversalWitnesses).not.toHaveBeenCalled();
   expect(screen.queryByLabelText('Reversal witness')).not.toBeInTheDocument();

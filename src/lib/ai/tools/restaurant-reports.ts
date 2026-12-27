@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
 import { businessDateToUtcDate } from '@/lib/restaurant/business-date';
 import {
-  readCateringReport,
+  readUpcomingCateringOrders,
   readPaymentsReport,
   validateRestaurantReportRange,
 } from '@/lib/restaurant/reports';
@@ -83,6 +83,15 @@ const financialBreakdownSchema = paymentsSchema.extend({
   cashExpected: money,
   cashCounted: money,
   cashVariance: money,
+  cashCountCoverage: z
+    .object({
+      status: z.enum(['COMPLETE', 'INCOMPLETE', 'NO_CLOSED_DAYS']),
+      drawerSessionCount: z.number().int().nonnegative(),
+      missingCountSessionCount: z.number().int().nonnegative(),
+      unverifiedCloseSessionCount: z.number().int().nonnegative(),
+      mismatchedCloseDayCount: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 const cateringSchema = z.object({
   truncated: z.boolean(),
@@ -230,7 +239,12 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
               await readPaymentsReport(h.db, range)
             );
             if (!report.success) return { ...context, ...unavailable() };
-            const { freshness, range: reportedRange, ...values } = report.data;
+            const {
+              freshness,
+              range: reportedRange,
+              cashCountCoverage: counts,
+              ...values
+            } = report.data;
             const expectedDays = validateRestaurantReportRange(range).days;
             if (
               reportedRange.branchIds[0] !== branchId ||
@@ -243,15 +257,31 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
               freshness.correctedDayCount > freshness.closedDayCount
             )
               return { ...context, ...unavailable() };
+            const verified =
+              counts?.status === 'COMPLETE' &&
+              counts.missingCountSessionCount === 0 &&
+              counts.unverifiedCloseSessionCount === 0 &&
+              counts.mismatchedCloseDayCount === 0;
             const coverage = {
               expectedDayCount: freshness.expectedDayCount,
               closedDayCount: freshness.closedDayCount,
               missingClosedDayCount: freshness.missingClosedDayCount,
               definition:
                 'Only authoritative closed business dates are included. Missing dates are unknown, not zero; partial coverage is not a whole-period total.',
-              drawerCountCompleteness: 'unknown',
-              drawerCountCaveat:
-                'The reader does not expose drawer counts or missing counts; its close aggregate substitutes zero for missing counted cash. A reported zero does not prove a verified count or absence of activity.',
+              drawerCountCompleteness: verified ? 'COMPLETE' : counts ? 'INCOMPLETE' : 'unknown',
+              drawerCountEvidence: counts
+                ? {
+                    drawerSessionCount: counts.drawerSessionCount,
+                    missingCountSessionCount: counts.missingCountSessionCount,
+                    unverifiedCloseSessionCount: counts.unverifiedCloseSessionCount,
+                    mismatchedCloseDayCount: counts.mismatchedCloseDayCount,
+                  }
+                : null,
+              drawerCountCaveat: !verified
+                ? 'Missing, unverified or inconsistent drawer evidence. Counted cash and variance are unknown. Never infer a zero count or a shortage.'
+                : counts.drawerSessionCount === 0
+                  ? 'No drawer sessions on the covered days. The zero close is not a recorded drawer count.'
+                  : 'Drawer counts reconcile to the covered closed days. An explicit zero is a recorded count.',
             };
             if (
               freshness.status === 'STALE' ||
@@ -271,6 +301,7 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
               ...context,
               kind: 'answer',
               dataState:
+                !verified ||
                 freshness.status === 'PARTIAL' ||
                 freshness.missingClosedDayCount > 0 ||
                 freshness.unprojectedDayCount > 0
@@ -290,17 +321,17 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
                 refunds: {
                   value: values.refundTotal,
                   definition:
-                    'Refund amounts on their processing business date, possibly for earlier sales. Already deducted from netSales; do not subtract again. Not evidence of the cause of a refund.',
+                    'Refund amounts on their processing business date, possibly for earlier sales. Current closes include refunded tax and service in refunds. Only the sales portion reduces net sales. Do not subtract refunds again or infer a cause.',
                 },
                 tax: {
                   value: values.taxTotal,
                   definition:
-                    'Tax on SETTLED bills, excluded from netSales; not profit or a calculation of tax payable.',
+                    'Tax on SETTLED bills less refunded tax for current closes. Tax is excluded from netSales and does not establish tax payable.',
                 },
                 serviceCharges: {
                   value: values.serviceChargeTotal,
                   definition:
-                    'Service charges on SETTLED bills, excluded from netSales; the reader does not establish allocation or profit treatment.',
+                    'Service charges on SETTLED bills less refunded service charges for current closes. They are excluded from netSales. The reader does not establish allocation or profit treatment.',
                 },
                 tips: {
                   value: values.tipTotal,
@@ -313,12 +344,12 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
                     'Expected drawer cash from ledger folds, not sales revenue. Paid-in cash is a drawer movement, not a sale.',
                 },
                 cashCounted: {
-                  value: values.cashCounted,
+                  value: verified ? values.cashCounted : null,
                   definition:
-                    'Reported drawer counted cash; missing drawer counts may be zero-filled by the close aggregate. This reader cannot verify count completeness.',
+                    'Counted cash on covered closed days. Withheld for missing drawer counts or inconsistent evidence.',
                 },
                 cashVariance: {
-                  value: values.cashVariance,
+                  value: verified ? values.cashVariance : null,
                   definition:
                     'Reported counted cash minus expected drawer cash. Positive is over and negative is short relative to expected; incomplete counts can affect it. Not realized loss, theft, or proof of causality.',
                 },
@@ -382,7 +413,7 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
                 netSales: {
                   value: values.netSales,
                   definition:
-                    'Gross sales minus comps, discounts and refunds (refunds on their processing date); excludes delivery fees, tax, service charges and tips.',
+                    'Gross sales minus comps, discounts and the sales portion of refunds on their processing date for current closes. Excludes delivery fees, tax, service charges and tips. Historical closes may use an earlier refund formula.',
                 },
                 comps: {
                   value: values.compTotal,
@@ -396,7 +427,7 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
                 refunds: {
                   value: values.refundTotal,
                   definition:
-                    'Refund amounts on their processing business date, which may differ from the original sale date. Already deducted from netSales; not an additional sale.',
+                    'Refunds on the processing business date may include refunded tax and service. Only the sales portion reduces current net sales. Do not subtract these amounts again.',
                 },
               },
               openUnpaid: {
@@ -422,7 +453,9 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
               message:
                 'Upcoming Catering dates must start on or after today on the branch calendar.',
             };
-          const report = cateringSchema.safeParse(await readCateringReport(h.db, range, 50));
+          const report = cateringSchema.safeParse(
+            await readUpcomingCateringOrders(h.db, range, 50)
+          );
           if (
             !report.success ||
             report.data.orders.some(
@@ -440,7 +473,7 @@ export function buildRestaurantReportTools(h: AssistantHelpers): ToolSet {
             dataState: report.data.truncated ? 'partial' : events.length ? 'available' : 'empty',
             definition:
               'Upcoming non-delivered, non-closed, non-cancelled Catering orders by stored event date. Drafts/quotes are plans, not sales or confirmed bookings.',
-            source: 'readCateringReport / RestaurantCateringOrder',
+            source: 'readUpcomingCateringOrders / RestaurantCateringOrder',
             freshness: {
               status: 'UNKNOWN',
               reason:

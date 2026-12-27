@@ -43,7 +43,7 @@ import { clearRateLimit } from '@/lib/rate-limit';
 import { assistantRateKeys } from '@/lib/ai/assistant-request';
 import { DOSING_REJECTED_TEXT, GROUNDING_REJECTED_TEXT } from '@/lib/ai/grounding';
 import { TOOL_CALL_LIMIT_MESSAGE } from '@/lib/ai/tool-call-limit';
-import { verticalForModuleKey } from '@/lib/module-catalog';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { POST } from './route';
 
 const usage = {
@@ -193,17 +193,28 @@ describe('assistant turn guards', () => {
     expect(text).toBe('A target of Rs 75,000 for the week is noted.');
   });
 
-  it('replaces dosing instructions in any vertical', async () => {
-    mocks.entitlements.mockResolvedValue({
-      vertical: verticalForModuleKey('restaurant-core')!,
-      enabledModules: ['chat'],
-    });
-    scriptModel([textStep('Give one tablet twice a day after meals.')]);
-    const { text, body } = await streamedText(await POST(request('How should my child take it?')));
-    expect(text).toBe(DOSING_REJECTED_TEXT);
-    expect(body).not.toContain('twice a day');
-    expect(console.error).toHaveBeenCalledWith('ASSISTANT_DOSING_REJECTED', expect.any(Object));
-  });
+  it.each(ALL_VERTICALS)(
+    'replaces dosing instructions before streaming in %s',
+    async (vertical) => {
+      mocks.entitlements.mockResolvedValue({ vertical, enabledModules: ['chat'] });
+      for (const instruction of [
+        'Give one tablet twice a day after meals.',
+        'Take 5 mg daily.',
+        'Take 5 mg once a week.',
+        'Take ½ tablet daily.',
+        'ایک گولی روزانہ استعمال کریں۔',
+        'Take **one tablet**.',
+      ]) {
+        scriptModel([textStep(instruction)]);
+        const { text, body } = await streamedText(
+          await POST(request('How should my child take it?'))
+        );
+        expect(text).toBe(DOSING_REJECTED_TEXT);
+        expect(body).not.toContain(instruction);
+      }
+      expect(console.error).toHaveBeenCalledWith('ASSISTANT_DOSING_REJECTED', expect.any(Object));
+    }
+  );
 
   it('refuses the 7th tool call in a turn without running it', async () => {
     scriptModel([toolStep('askPharmacyReports', 7), textStep('Done.')]);

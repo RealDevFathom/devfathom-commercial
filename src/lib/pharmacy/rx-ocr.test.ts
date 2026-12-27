@@ -114,20 +114,22 @@ describe('normalizing Rx OCR', () => {
     });
   });
 
-  it('caps text at 200 and takes ten usable lines in input order', () => {
+  it('withholds overlong directions and takes ten usable lines in input order', () => {
     const result = normalize([
       {},
       ...Array.from({ length: 11 }, (_, i) => ({
         drugName: { value: `Line ${i}` },
         strength: { value: 'a'.repeat(200) },
-        dose: { value: 'b'.repeat(201) },
+        dose: { value: 'b'.repeat(201), confidence: 0.98 },
       })),
     ]);
     expect(result.lines.map((line) => line.drugName.value)).toEqual(
       Array.from({ length: 10 }, (_, i) => `Line ${i}`)
     );
     expect(result.lines[0].strength.value).toBe('a'.repeat(200));
-    expect(result.lines[0].dose.value).toBe('b'.repeat(200));
+    expect(result.lines[0].dose).toEqual({ value: null, confidence: 0, truncated: true });
+    const dose = { value: 'b'.repeat(199) + '💊', confidence: 0.98 };
+    expect(normalize([{ dose }]).lines[0].dose).toEqual(dose);
   });
 
   it('keeps a whole Unicode code point at the text cap and drops the next one', () => {
@@ -254,6 +256,21 @@ describe('vision OCR with a local provider double', () => {
 });
 
 describe('prefill proposal', () => {
+  it('keeps an exact Urdu name ahead of partial matches without selecting it', () => {
+    const name = 'سنتھیٹک';
+    const medicines = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: String(i),
+        productName: name + i,
+        brandName: null,
+      })),
+      { id: 'exact', productName: name, brandName: null },
+    ];
+    const proposal = proposeRxPrefill(normalize([{ drugName: { value: name } }]), medicines);
+    expect(proposal.requiresPharmacistConfirmation).toBe(true);
+    expect(proposal.lines[0].medicineCandidates[0]).toEqual({ medicineId: 'exact', label: name });
+  });
+
   it('caps ordered product and brand candidates without selecting one', () => {
     const extraction = normalize([{ drugName: { value: 'ＴＡＢlet 100', confidence: 0.8 } }]);
     const medicines = [

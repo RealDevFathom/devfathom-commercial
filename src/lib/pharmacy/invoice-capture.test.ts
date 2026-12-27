@@ -108,6 +108,10 @@ describe('printed column parsing', () => {
   it('reads whole counts only', () => {
     expect(parseInvoiceCount('20')).toBe(20);
     expect(parseInvoiceCount('1,200')).toBe(1_200);
+    expect(parseInvoiceCount('1,00,000')).toBe(100_000);
+    for (const badGrouping of ['2,5', '1,,2', ',100', '2,', '2.00', '12,34']) {
+      expect(parseInvoiceCount(badGrouping)).toBeNull();
+    }
     expect(parseInvoiceCount('2.5')).toBeNull();
     expect(parseInvoiceCount('-2')).toBeNull();
     expect(parseInvoiceCount('ten')).toBeNull();
@@ -136,6 +140,9 @@ describe('printed column parsing', () => {
     expect(parseInvoiceDate('14/11/2026')).toBe('2026-11-14');
     expect(parseInvoiceDate('03/04/2026')).toBeNull();
     expect(parseInvoiceDate('11/2026')).toBeNull();
+    expect(parseInvoiceDate('EXP 2027-03-15')).toBeNull();
+    expect(parseInvoiceDate('Use By 15/03/2027')).toBeNull();
+    expect(parseInvoiceDate('15 MAR 2027')).toBe('2027-03-15');
     expect(parseInvoiceDate(null)).toBeNull();
   });
 });
@@ -278,6 +285,23 @@ describe('proposeInvoiceCapture', () => {
       'LOW_CONFIDENCE',
     ]);
     expect(proposal.warnings).toEqual(['SUPPLIER_NOT_MATCHED']);
+  });
+
+  it('requires correction instead of inferring a billed quantity, free packs or invoice date', () => {
+    const proposal = proposeInvoiceCapture(
+      {
+        ...extraction({ quantity: read('2,5'), bonus: read('10+1') }),
+        invoiceDate: read('EXP 2027-03-15'),
+      },
+      context()
+    );
+    expect(proposal.invoiceDate.date).toBeNull();
+    expect(proposal.warnings).toContain('INVOICE_DATE_UNREADABLE');
+    expect(proposal.lines[0]).toMatchObject({
+      receivedPacks: null,
+      bonusPacks: null,
+      warnings: expect.arrayContaining(['QUANTITY_UNREADABLE', 'BONUS_UNREADABLE']),
+    });
   });
 
   it('reports an invoice it could not read at all', () => {

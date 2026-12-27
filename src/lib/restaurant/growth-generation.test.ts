@@ -79,6 +79,14 @@ beforeEach(() => {
 });
 it('production orchestration uses shared generator and stores envelope/attribution/output', async () => {
   expect((await generateRestaurantGrowth(h, request)).status).toBe('READY');
+  expect(mocks.model).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      feature: 'growth-recommendations',
+      organizationId: 'org',
+      branchId: 'branch',
+    })
+  );
   const call = write.mock.calls[0],
     saved = JSON.parse(call[10]);
   expect(call.slice(6, 10)).toEqual([

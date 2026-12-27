@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
+import { ASSISTANT_LIMITS, messagesTooLarge, utf8Bytes } from '@/lib/ai/assistant-limits';
 import { assistantEntry } from './assistant-suggestions';
 import { useChat } from '@ai-sdk/react';
 import {
@@ -125,9 +126,17 @@ export function AssistantPanel() {
 // Keeping it outside React refs avoids treating constructor-time callback setup
 // as a render-time ref read. Effect replay can reactivate the same conversation.
 type RequestError =
-  'permission' | 'companyOff' | 'demo' | 'configuration' | 'rateLimited' | 'provider';
+  | 'permission'
+  | 'companyOff'
+  | 'demo'
+  | 'configuration'
+  | 'rateLimited'
+  | 'tooLarge'
+  | 'historyLimit'
+  | 'provider';
 
 type Refusal =
+  | 'ASSISTANT_TOO_LARGE'
   | 'ASSISTANT_PERMISSION_DENIED'
   | 'ASSISTANT_COMPANY_OFF'
   | 'ASSISTANT_DEMO'
@@ -137,6 +146,7 @@ type Refusal =
 async function refusalFor(response: Response): Promise<Refusal | null> {
   if (response.ok) return null;
   const { status } = response;
+  if (status === 413) return 'ASSISTANT_TOO_LARGE';
   if (status === 429) return 'ASSISTANT_RATE_LIMITED';
   if (status !== 401 && status !== 403 && status !== 503) return null;
   const body = await response
@@ -153,6 +163,7 @@ async function refusalFor(response: Response): Promise<Refusal | null> {
 }
 
 const REFUSAL_KIND: Record<Refusal, RequestError> = {
+  ASSISTANT_TOO_LARGE: 'tooLarge',
   ASSISTANT_PERMISSION_DENIED: 'permission',
   ASSISTANT_COMPANY_OFF: 'companyOff',
   ASSISTANT_DEMO: 'demo',
@@ -174,6 +185,10 @@ function requestErrorMessage(kind: RequestError): string {
       return DEMO_WORKSPACE_MESSAGE;
     case 'configuration':
       return ASK_FATHOM_NOT_CONFIGURED_ERROR;
+    case 'historyLimit':
+      return 'This question and chat history exceed the limit. Shorten the question or start a new chat to keep your draft.';
+    case 'tooLarge':
+      return 'This conversation is too long to send. Start a new chat to clear its history and keep your draft.';
     case 'rateLimited':
       return 'Too many questions in a short time. Wait a minute, then try again. Your question is saved.';
     case 'provider':
@@ -184,6 +199,8 @@ function requestErrorMessage(kind: RequestError): string {
 // Refusals that retrying cannot fix: the composer stays closed for these.
 const BLOCKING: ReadonlySet<RequestError> = new Set<RequestError>([
   'permission',
+  'tooLarge',
+  'historyLimit',
   'configuration',
   'companyOff',
   'demo',
@@ -203,6 +220,12 @@ function createConversationTransport(canChat: boolean) {
       api: '/api/assistant',
       fetch: async (url, options) => {
         if (!active || !canChat) throw new DOMException('Stopped', 'AbortError');
+        // Automatic tool continuations also include the full serialized history.
+        if (
+          typeof options?.body === 'string' &&
+          utf8Bytes(options.body) > ASSISTANT_LIMITS.bodyBytes
+        )
+          throw new Error('ASSISTANT_TOO_LARGE');
         const response = await fetch(url, options);
         // Only the server's fixed `error` string is read, never shown or logged.
         const refusal = await refusalFor(response);
@@ -226,45 +249,46 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
 
   const [conversation] = useState(() => createConversationTransport(entry.canChat));
 
-  const { messages, sendMessage, status, stop, clearError, addToolApprovalResponse } = useChat({
-    transport: conversation.transport,
-    onError: (error) => {
-      if (!conversation.isActive()) return;
-      // Log only a fixed event: SDK errors can carry provider or patient payloads.
-      console.error('ASSISTANT_REQUEST_FAILED');
-      sending.current = false;
-      setRequestError(requestErrorFor(error));
-      // The SDK reports provider errors through onError; sendMessage can resolve
-      // on failure. Keep the draft, including failures in later tool steps.
-      setInput((draft) => draft || submittedInput.current);
-    },
-    onFinish: ({ isAbort, isError, message }) => {
-      if (!conversation.isActive()) return;
-      sending.current = false;
-      if (isAbort || isError) return;
-      const parts = message.parts as AnyPart[];
-      const failed = parts.some(
-        (part) => part.state === 'output-error' || resultMessage(part.output)?.kind === 'error'
-      );
-      setInput((draft) =>
-        failed ? draft || submittedInput.current : draft === submittedInput.current ? '' : draft
-      );
-      const hasContent = parts.some(
-        (part) => (part.type === 'text' && part.text?.trim()) || part.type.startsWith('tool-')
-      );
-      setNotice(
-        hasContent ? '' : 'No answer was returned. Your question is still available to retry.'
-      );
-      if (!hasContent) setInput((draft) => draft || submittedInput.current);
-    },
-    // Auto-continue reads and explicit approval responses, but never a run that
-    // belonged to an unmounted tenant context.
-    sendAutomaticallyWhen: (opts) =>
-      conversation.isActive() &&
-      entry.canChat &&
-      (lastAssistantMessageIsCompleteWithApprovalResponses(opts) ||
-        lastAssistantMessageIsCompleteWithToolCalls(opts)),
-  });
+  const { messages, setMessages, sendMessage, status, stop, clearError, addToolApprovalResponse } =
+    useChat({
+      transport: conversation.transport,
+      onError: (error) => {
+        if (!conversation.isActive()) return;
+        // Log only a fixed event: SDK errors can carry provider or patient payloads.
+        if (requestErrorFor(error) !== 'tooLarge') console.error('ASSISTANT_REQUEST_FAILED');
+        sending.current = false;
+        setRequestError(requestErrorFor(error));
+        // The SDK reports provider errors through onError; sendMessage can resolve
+        // on failure. Keep the draft, including failures in later tool steps.
+        setInput((draft) => draft || submittedInput.current);
+      },
+      onFinish: ({ isAbort, isError, message }) => {
+        if (!conversation.isActive()) return;
+        sending.current = false;
+        if (isAbort || isError) return;
+        const parts = message.parts as AnyPart[];
+        const failed = parts.some(
+          (part) => part.state === 'output-error' || resultMessage(part.output)?.kind === 'error'
+        );
+        setInput((draft) =>
+          failed ? draft || submittedInput.current : draft === submittedInput.current ? '' : draft
+        );
+        const hasContent = parts.some(
+          (part) => (part.type === 'text' && part.text?.trim()) || part.type.startsWith('tool-')
+        );
+        setNotice(
+          hasContent ? '' : 'No answer was returned. Your question is still available to retry.'
+        );
+        if (!hasContent) setInput((draft) => draft || submittedInput.current);
+      },
+      // Auto-continue reads and explicit approval responses, but never a run that
+      // belonged to an unmounted tenant context.
+      sendAutomaticallyWhen: (opts) =>
+        conversation.isActive() &&
+        entry.canChat &&
+        (lastAssistantMessageIsCompleteWithApprovalResponses(opts) ||
+          lastAssistantMessageIsCompleteWithToolCalls(opts)),
+    });
 
   useEffect(() => {
     conversation.activate();
@@ -282,6 +306,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
     });
   }, [messages, status, open, reducedMotion]);
 
+  const overLimit = input.trim().length > ASSISTANT_LIMITS.messageChars;
   const busy = status === 'submitted' || status === 'streaming';
   const failed = requestError !== null || status === 'error';
   const send = async (text: string) => {
@@ -300,6 +325,15 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
       (requestError !== null && BLOCKING.has(requestError))
     )
       return;
+    if (t.length > ASSISTANT_LIMITS.messageChars) {
+      inputRef.current?.focus();
+      return;
+    }
+    if (messagesTooLarge([...messages, { parts: [{ text: t }] }])) {
+      setInput(text);
+      setRequestError('historyLimit');
+      return;
+    }
     sending.current = true;
     submittedInput.current = text;
     setInput(text);
@@ -368,8 +402,14 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               disabled={busy || failed}
             />
           ) : (
-            messages.map((m) => (
-              <MessageBubble key={m.id} message={m} onApprove={approve} disabled={busy || failed} />
+            messages.map((m, index) => (
+              <MessageBubble
+                key={m.id}
+                message={m}
+                onApprove={approve}
+                disabled={busy || failed}
+                current={index === messages.length - 1}
+              />
             ))
           )}
           {busy && <Thinking />}
@@ -384,6 +424,22 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
               <p>{requestErrorMessage(requestError ?? 'provider')}</p>
+              {(requestError === 'tooLarge' || requestError === 'historyLimit') && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="touch"
+                  onClick={() => {
+                    setMessages([]);
+                    clearError();
+                    setRequestError(null);
+                    setNotice('');
+                    inputRef.current?.focus();
+                  }}
+                >
+                  Start new chat
+                </Button>
+              )}
               {(requestError === 'provider' || requestError === 'rateLimited') && (
                 <Button
                   type="button"
@@ -419,11 +475,20 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
             <textarea
               ref={inputRef}
               id="assistant-question"
+              aria-invalid={overLimit}
+              aria-describedby={overLimit ? 'assistant-limit' : undefined}
               disabled={!entry.canChat || requestError === 'permission'}
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
                 setEmptyHint(false);
+                // Only a local rejection leaves the SDK history unchanged.
+                if (
+                  requestError === 'historyLimit' &&
+                  !messagesTooLarge([...messages, { parts: [{ text: e.target.value.trim() }] }])
+                ) {
+                  setRequestError(null);
+                }
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -454,6 +519,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
                 type="submit"
                 disabled={
                   !input.trim() ||
+                  overLimit ||
                   !entry.canChat ||
                   (requestError !== null && BLOCKING.has(requestError))
                 }
@@ -464,6 +530,12 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               </Button>
             )}
           </div>
+          {overLimit && (
+            <p id="assistant-limit" role="alert" className="mt-2 px-1 text-xs text-destructive">
+              Shorten your question to {ASSISTANT_LIMITS.messageChars.toLocaleString('en-US')}{' '}
+              characters or fewer. Your draft is saved here.
+            </p>
+          )}
           {emptyHint && (
             <p role="status" className="mt-2 px-1 text-xs text-destructive">
               Type a question before sending.
@@ -487,7 +559,7 @@ type AnyPart = {
   input?: unknown;
   output?: unknown;
   errorText?: string;
-  approval?: { id: string; approved?: boolean };
+  approval?: { id: string; approved?: boolean; requestReason?: string };
 };
 
 /** A tool can succeed at the SDK level but return a refusal/clarification in its
@@ -512,8 +584,10 @@ function MessageBubble({
   message,
   onApprove,
   disabled,
+  current,
 }: {
   message: { id: string; role: string; parts: unknown[] };
+  current: boolean;
   onApprove: (approvalId: string, approved: boolean) => void;
   disabled: boolean;
 }) {
@@ -543,6 +617,14 @@ function MessageBubble({
             );
           }
           if (part.type.startsWith('tool-')) {
+            // The SDK only continues the most recent assistant message.
+            if (!current && part.state === 'approval-requested') {
+              return (
+                <p key={i} className="text-muted-foreground">
+                  Approval expired. Ask again to review this action.
+                </p>
+              );
+            }
             return (
               <ToolPart
                 key={i}
@@ -588,6 +670,7 @@ function ToolPart({
         toolName={toolName}
         input={part.input}
         approvalId={part.approval.id}
+        requestReason={part.approval.requestReason}
         onApprove={onApprove}
         disabled={disabled}
       />
@@ -687,50 +770,71 @@ function ApprovalCard({
   toolName,
   input,
   approvalId,
+  requestReason,
   onApprove,
   disabled,
 }: {
   toolName: string;
   input: unknown;
   approvalId: string;
+  requestReason?: string;
   onApprove: (approvalId: string, approved: boolean) => void;
   disabled: boolean;
 }) {
   const { title, fields } = describeAction(toolName, input);
   const proposal = toolName === 'reviewResignation';
+  const blocked = requestReason?.startsWith('Cannot confirm: ');
+  const destructive = /^(delete|remove|layOff|resetMemberPassword)/.test(toolName);
   return (
     <div className="rounded-xl border border-primary/30 bg-primary/[0.05] p-3">
       <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
         <Wrench className="h-3.5 w-3.5 text-primary" />
         {title}
-        {!proposal && ' — needs your approval'}
+        {!proposal && !blocked && ' — needs your approval'}
       </div>
+      {requestReason && (
+        <p
+          className={cn(
+            'mt-2 whitespace-pre-wrap wrap-anywhere text-sm',
+            blocked && 'text-destructive'
+          )}
+        >
+          {requestReason}
+        </p>
+      )}
       {proposal && (
         <p className="mt-2 text-xs text-muted-foreground">
           The resignation will stay pending until HR records a decision.
         </p>
       )}
       <dl className="mt-2 space-y-1 rounded-lg bg-background/70 p-2.5 text-[12px]">
-        {fields.map(([k, v]) => (
-          <div key={k} className="flex gap-2">
-            <dt className="w-16 shrink-0 text-muted-foreground">{k}</dt>
-            <dd className="min-w-0 break-words text-foreground">{v}</dd>
+        {fields.map(([k, v], index) => (
+          <div key={index} className="grid grid-cols-[30%_1fr] gap-2 wrap-anywhere">
+            <dt className="text-muted-foreground">{k}</dt>
+            <dd dir="auto" className="min-w-0 whitespace-pre-wrap text-foreground">
+              {v}
+            </dd>
           </div>
         ))}
       </dl>
-      <div className="mt-2.5 flex gap-2">
-        <Button
-          disabled={disabled}
-          onClick={() => onApprove(approvalId, true)}
-          className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
-        >
-          <Check className="h-3.5 w-3.5" /> {proposal ? 'Prepare proposal' : 'Confirm & run'}
-        </Button>
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        {!blocked && (
+          <Button
+            disabled={disabled}
+            variant={destructive ? 'destructive' : 'default'}
+            size="touch"
+            onClick={() => onApprove(approvalId, true)}
+            className="flex-1 text-xs"
+          >
+            <Check aria-hidden="true" /> {proposal ? 'Prepare proposal' : 'Confirm & run'}
+          </Button>
+        )}
         <Button
           disabled={disabled}
           variant="outline"
+          size="touch"
           onClick={() => onApprove(approvalId, false)}
-          className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="text-xs"
         >
           Cancel
         </Button>
@@ -748,13 +852,15 @@ const ACTION_TITLES: Record<string, string> = {
   reviewResignation: 'Resignation proposal',
   updateInvoiceStatus: 'Update invoice status',
   setTaskAssignees: 'Set task assignees',
-  setNoteShares: 'Share note',
+  setNoteShares: 'Replace all note shares',
+  addProjectMember: 'Add member or replace their project role',
   markJoined: 'Mark attendance',
   toggleChecklistItem: 'Toggle checklist item',
 };
 
 // Field key → human label. Unmapped keys are title-cased from the key.
 const FIELD_LABELS: Record<string, string> = {
+  id: 'Record ID',
   name: 'Name',
   title: 'Title',
   reason: 'Reason',
@@ -805,15 +911,24 @@ const spaceCamel = (s: string) =>
     .toLowerCase();
 const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
-function formatValue(v: unknown): string {
-  if (Array.isArray(v)) {
-    if (v.length === 0) return '—';
-    if (v.every((x) => typeof x === 'string' || typeof x === 'number')) return v.join(', ');
-    return `${v.length} item${v.length === 1 ? '' : 's'}`;
+// Show the whole signed input. Counts and previews conceal material changes
+// such as a second recipient, an invoice price or the end of a message.
+function formatValue(value: unknown): string {
+  if (value == null) return 'Not specified';
+  if (value === '') return 'Empty text';
+  if (Array.isArray(value)) {
+    if (!value.length) return 'None';
+    return value.map((item, i) => i + 1 + '. ' + formatValue(item)).join('\n');
   }
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  const s = String(v);
-  return s.length > 160 ? `${s.slice(0, 160)}…` : s;
+  if (typeof value === 'object')
+    return Object.entries(value)
+      .map(
+        ([key, item]) =>
+          (FIELD_LABELS[key] ?? capitalize(spaceCamel(key))) + ' — ' + formatValue(item)
+      )
+      .join('\n');
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value);
 }
 
 function describeAction(
@@ -825,9 +940,25 @@ function describeAction(
 
   const fields: [string, string][] = [];
   for (const [k, v] of Object.entries(o)) {
-    if (v === undefined || v === null || v === '') continue;
-    // Don't surface raw record ids in the approval card — they're for chaining.
-    if (/(^id$|Id$|Ids$)/.test(k)) continue;
+    // The tool schemas allow providers to send null for omitted options.
+    if (v == null) continue;
+    if (toolName === 'createTask' && k === 'assignees' && Array.isArray(v) && !v.length) continue;
+    if (toolName === 'setNoteShares' && k === 'shares' && Array.isArray(v)) {
+      fields.push([
+        'Shares',
+        v.length
+          ? formatValue(v.map((share) => ({ ...share, permission: share.permission ?? 'VIEW' })))
+          : 'Remove all shares',
+      ]);
+      continue;
+    }
+    if (toolName === 'updateMeeting' && k === 'attendees' && Array.isArray(v)) {
+      fields.push([
+        'Replace attendees',
+        v.length ? 'You and the following people\n' + formatValue(v) : 'Remove everyone except you',
+      ]);
+      continue;
+    }
     if (
       toolName === 'reviewResignation' &&
       k === 'decision' &&
@@ -837,6 +968,24 @@ function describeAction(
       continue;
     }
     fields.push([FIELD_LABELS[k] ?? capitalize(spaceCamel(k)), formatValue(v)]);
+  }
+  if (toolName === 'setTaskAssignees' && o.mode == null)
+    fields.push(['Mode', 'Replace all assignees']);
+  if (toolName === 'addProjectMember' && o.role == null) fields.push(['Role', 'MEMBER']);
+  if (
+    ['createInvoice', 'createTransaction', 'createRecurringExpense'].includes(toolName) &&
+    o.currency == null
+  ) {
+    fields.push(['Currency', 'USD']);
+  }
+  if (toolName === 'createTask') {
+    const self = !Array.isArray(o.assignees) || !o.assignees.length;
+    fields.push([
+      'Assignment',
+      self
+        ? 'You if you belong to the project, plus eligible column defaults'
+        : 'Includes eligible column defaults',
+    ]);
   }
   return { title, fields };
 }

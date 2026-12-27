@@ -220,9 +220,9 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'safetyQueue',
     'Safety queue',
-    'Unsigned pharmacist review items plus open controlled-register incidents.',
+    'Organization-wide unsigned pharmacist review items plus open controlled-register incidents.',
     'pharmacy_pharmacist_review_items + pharmacy_pharmacist_review_decisions + pharmacy_register_incidents',
-    'selected branches at read time',
+    'organization',
     '/pharmacy/pharmacist-queue',
     'reports:operational',
   ],
