@@ -1,8 +1,50 @@
 import { signOut } from 'next-auth/react';
+import posthog from 'posthog-js';
+import { useEffect } from 'react';
 
 import { clearCounterReadinessOkay } from '@/lib/pharmacy/counter-readiness-okay';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
 import { clearAllDayCloseDrafts } from '@/lib/pharmacy/day-close-draft-keys';
+
+type AnalyticsUser = {
+  /** The stable database id of the signed-in user. Never an email. */
+  id: string | undefined;
+  email?: string;
+  name?: string;
+  role?: string;
+  organizationId?: string;
+  isPlatformOperator?: boolean;
+};
+
+/** Ties everything PostHog records in this browser to the signed-in user. */
+export function useIdentifyUser({
+  id,
+  email,
+  name,
+  role,
+  organizationId,
+  isPlatformOperator,
+}: AnalyticsUser) {
+  useEffect(() => {
+    if (!id || !posthog.__loaded) return;
+    // Another account was identified here and never signed out (expired session,
+    // a second workspace): start clean so the two people are not joined.
+    const previousId = posthog.get_property('$user_id');
+    if (previousId && previousId !== id) posthog.reset();
+    posthog.identify(id, {
+      email,
+      name,
+      role,
+      organization_id: organizationId,
+      is_platform_operator: isPlatformOperator,
+    });
+  }, [id, email, name, role, organizationId, isPlatformOperator]);
+}
+
+/** Call on sign-out, so the next person at this browser is not recorded as this one. */
+export function resetAnalyticsIdentity() {
+  if (posthog.__loaded) posthog.reset();
+}
 
 /** Loaded only when signing out, so the counter store never weighs on other pages. */
 async function clearOfflineCounterDrafts(): Promise<void> {
@@ -52,5 +94,6 @@ export async function signOutEverything(callbackUrl = '/login') {
   }
   await shellCleared;
   await draftsCleared;
+  resetAnalyticsIdentity();
   await signOut({ callbackUrl });
 }

@@ -25,6 +25,7 @@ import {
   CredentialLifecycleError,
 } from '@/lib/restaurant/credential-lifecycle';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { can, subjectFromSession } from '@/lib/abac';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { hasModule } from '@/lib/entitlements';
@@ -1269,7 +1270,7 @@ const purchasingRouter = router({
         // DEV-753: one transaction. The owner policy is share-locked while the order is
         // written, and an order raised past the unchecked gate commits with its evidence,
         // named by its own id, or not at all.
-        return await ctx.db.$transaction(async (tx) => {
+        const purchaseOrderCreated = await ctx.db.$transaction(async (tx) => {
           const db = txDb(tx);
           const supplierGate = await assertOrderableSupplier(
             db,
@@ -1362,6 +1363,14 @@ const purchasingRouter = router({
           }
           return created;
         });
+        await captureServerEvent('purchase_order_created', {
+          purchase_order_id: purchaseOrderCreated?.id,
+          branch_id: input.branchId,
+          line_count: input.lines.length,
+          from_quote: input.quoteId !== undefined,
+          from_requisition: input.requisitionId !== undefined,
+        });
+        return purchaseOrderCreated;
       } catch (error) {
         domainError(error);
       }

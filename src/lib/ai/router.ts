@@ -54,6 +54,7 @@ import {
   type StoredAISettings,
 } from './spend';
 import type { AITier } from './tiers';
+import { traceModel } from './tracing';
 import { claimModelCall, remainingMs } from './turn-budget';
 import { needsDeepStrategyOptIn, resolveWorkload, type WorkloadPolicy } from './workload';
 
@@ -653,7 +654,17 @@ async function prepareAttempt(
     return {
       provider,
       modelId,
-      model: dependencies.model({ provider, modelId, apiKey, env }),
+      // Traced here, on the concrete model, so PostHog sees the provider that was called
+      // and the prompt as sent (masked for Bedrock).
+      model: traceModel(
+        dependencies.model({ provider, modelId, apiKey, env }),
+        planned.context.trace,
+        {
+          provider,
+          feature: planned.context.feature,
+          organizationId: planned.context.organizationId,
+        }
+      ),
       reservationId: reservation.id,
       callOptions: callOptionsFor(provider, options),
     };

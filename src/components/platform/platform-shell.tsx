@@ -13,6 +13,7 @@ import { PageTransition } from '@/components/motion/page-transition';
 import { useTheme } from '@/components/theme-provider';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import { resetAnalyticsIdentity, useIdentifyUser } from '@/lib/auth/sign-out';
 
 const groupOrder: PlatformNavGroup[] = ['Operations', 'Revenue', 'Governance'];
 
@@ -160,6 +161,13 @@ export function PlatformShell({
   const { theme, setTheme } = useTheme();
   const nav = platformNavigationFor(identity.role);
   const currentPage = nav.find((item) => isActivePath(pathname, item.href)) ?? nav[0];
+  useIdentifyUser({
+    id: identity.id,
+    email: identity.email,
+    name: identity.name,
+    role: identity.role,
+    isPlatformOperator: true,
+  });
 
   useLayoutEffect(() => {
     const rail = desktopRailRef.current;
@@ -219,6 +227,7 @@ export function PlatformShell({
     }
 
     setSignOutFailed(false);
+    resetAnalyticsIdentity();
     router.replace('/platform/login');
     router.refresh();
   }

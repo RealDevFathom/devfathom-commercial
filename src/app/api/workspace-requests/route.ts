@@ -1,4 +1,7 @@
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { after } from 'next/server';
+import { captureServerEvent } from '@/lib/posthog-server';
+import { flushPostHogLogs, postHogLog } from '@/lib/posthog-logs';
 import { publicRequestOrigin } from '@/lib/http-origin';
 import { readBoundedBody } from '@/lib/http/read-bounded-body';
 import { rateLimit } from '@/lib/rate-limit';
@@ -105,6 +108,19 @@ export async function POST(request: Request) {
         select: { id: true },
       })
     );
+    await captureServerEvent('workspace_requested', {
+      vertical: parsed.data.vertical,
+      has_licence_document: document !== undefined,
+    });
+    postHogLog('info', 'Workspace request saved', {
+      vertical: parsed.data.vertical,
+      has_licence_document: document !== undefined,
+    });
+    try {
+      after(flushPostHogLogs);
+    } catch {
+      // No request scope (direct calls in tests): the batch timer sends the line.
+    }
     return Response.json(
       { id: lead.id, status: 'pending' },
       { status: 201, headers: { 'Cache-Control': 'no-store' } }

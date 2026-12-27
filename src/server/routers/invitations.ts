@@ -5,6 +5,7 @@ import type { PrismaClient } from '@/generated/prisma/client';
 import { router, publicProcedure } from '../trpc';
 import { anonymousTokenInput, invitationAcceptInput } from '@/lib/auth/anonymous-inputs';
 import { hashInviteToken } from '@/lib/invite-token';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { INVITATION_GENERIC_MESSAGE } from '@/lib/auth/anonymous-access';
 import { RESET_PARTY_SELECT } from '@/lib/auth/admin-password-reset';
 import { canGrantRole, loadRoleGrantIssuer } from '@/lib/team/invitation-authority';
@@ -96,7 +97,7 @@ export const invitationsRouter = router({
       // exhaust the pool and stall unrelated tenant traffic. The read above
       // already rejects missing, accepted, and expired tokens without hashing,
       // so the work moved here is only ever spent on a token that looked usable.
-      return ctx.db.$transaction(async (tx) => {
+      const accepted = await ctx.db.$transaction(async (tx) => {
         // Issuance and directory changes take this lock before writing the invitation.
         await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${invitation.organizationId} FOR UPDATE`;
 
@@ -247,5 +248,15 @@ export const invitationsRouter = router({
 
         return { email: invitation.user.email };
       });
+
+      await captureServerEvent(
+        'invitation_accepted',
+        {
+          vertical: invitation.user.organization.vertical,
+          organization_id: invitation.organizationId,
+        },
+        invitation.userId
+      );
+      return accepted;
     }),
 });

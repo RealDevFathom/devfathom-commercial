@@ -1,5 +1,6 @@
 import { memberOptionsProcedure } from './member-options';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { TRPCError } from '@trpc/server';
 import type { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { entitlementIndependentHistoryProcedure, protectedProcedure, router } from '../trpc';
@@ -380,6 +381,12 @@ export const meetingsRouter = router({
       // link and its `publicId` exist the moment the meeting does — an invite
       // sent before the first read would otherwise have nothing to point at.
       await materializeMeetingOccurrences(ctx.db, meeting.id);
+
+      await captureServerEvent('meeting_scheduled', {
+        meeting_id: meeting.id,
+        attendee_count: allAttendees.length,
+        recurrence: input.recurrence ?? 'none',
+      });
 
       return meeting;
     }),

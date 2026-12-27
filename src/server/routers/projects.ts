@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { hasModule } from '@/lib/entitlements';
 import { router, protectedProcedure, assertModuleLicensed } from '../trpc';
 import { TRPCError } from '@trpc/server';
@@ -209,6 +210,14 @@ export const projectsRouter = router({
         message: `created project ${project.name}`,
         entityType: 'Project',
         entityId: project.id,
+      });
+
+      await captureServerEvent('project_created', {
+        project_id: project.id,
+        project_type: input.type,
+        member_count: allMemberIds.length,
+        with_default_board: createDefaultBoard,
+        organization_id: orgId,
       });
 
       return project;
@@ -785,6 +794,14 @@ export const projectsRouter = router({
         title: task.title,
         columnId: task.columnId,
         projectId: board.project.id,
+      });
+
+      await captureServerEvent('task_created', {
+        task_id: task.id,
+        project_id: board.project.id,
+        priority: task.priority,
+        assignee_count: mergedAssignees.length,
+        has_due_date: task.dueDate !== null,
       });
 
       return task;

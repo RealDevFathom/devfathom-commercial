@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { hostname } from 'node:os';
 
+import { flushPostHogLogs, postHogLog } from '@/lib/posthog-logs';
+import { getPostHogClient } from '@/lib/posthog-server';
 import { runRestaurantWorker, runRestaurantWorkerTick } from '@/lib/restaurant/job-runner';
 
 /**
@@ -53,6 +55,7 @@ function parseArgs(argv: string[]): ParsedArgs {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv);
+  postHogLog('info', 'Restaurant jobs worker started', { mode: args.once ? 'once' : 'loop' });
 
   if (args.once) {
     const result = await runRestaurantWorkerTick({
@@ -61,6 +64,7 @@ async function main(): Promise<void> {
       maxOutboxPerOrg: args.maxOutboxPerOrg,
     });
     console.log(JSON.stringify({ mode: 'once', ...result }));
+    postHogLog('info', 'Restaurant jobs worker finished', { mode: 'once' });
     return;
   }
 
@@ -95,9 +99,24 @@ async function main(): Promise<void> {
     },
   });
   console.log(JSON.stringify({ mode: 'loop', ...result }));
+  postHogLog('info', 'Restaurant jobs worker finished', { mode: 'loop' });
 }
 
-void main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+void main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+    // The error class only: messages can carry row data.
+    postHogLog('error', 'Restaurant jobs worker failed', {
+      error_name: error instanceof Error ? error.name : 'unknown',
+    });
+  })
+  // Menu extraction jobs report their AI calls to PostHog: send them before exiting.
+  .finally(() =>
+    Promise.all([
+      getPostHogClient()
+        ?.shutdown(3000)
+        .catch(() => {}),
+      flushPostHogLogs(),
+    ])
+  );

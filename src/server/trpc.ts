@@ -37,6 +37,8 @@ import { mapAccountingPeriodError } from '@/server/trpc-period-errors';
 import { refusalReasonOf } from '@/server/refusal-reason';
 import { tagProcedureGate, type ProcedureGateTag } from '@/server/procedure-gate-tag';
 import { runInBranchReachScope } from '@/lib/pharmacy/branch-reach-scope';
+import { getPostHogClient } from '@/lib/posthog-server';
+import { aiActor } from '@/lib/ai/trace-actor';
 
 // A preview batch shares one transaction-local branch setting. Serializing SQL
 // statements alone would let a sibling change that setting between reads.
@@ -98,6 +100,7 @@ export const createTRPCContext = async (opts?: {
   const deviceId = headers?.get('x-pharmacy-approval-device');
   const sessionToken = headers?.get('x-terminal-session');
   const deviceProof = headers?.get('x-pharmacy-approval-proof');
+  const posthogSessionId = headers?.get('x-posthog-session-id');
   const organizationId = organization?.id ?? session?.user?.organizationId;
   if (!organizationId) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
@@ -122,6 +125,7 @@ export const createTRPCContext = async (opts?: {
     ...(deviceId && sessionToken && deviceProof
       ? { approvalCounter: { deviceId, sessionToken, deviceProof } }
       : {}),
+    ...(posthogSessionId ? { posthogSessionId } : {}),
     // Mutable per-request holder. A mutation can enrich its own audit entry via
     // `annotateAudit(ctx, {...})`; the audit middleware reads this after the
     // resolver runs. Stays a stable reference across middleware `ctx` spreads.
@@ -338,7 +342,27 @@ export function procedureRunsSupportSessionRule(procedure: {
   return procedure._def.middlewares.some((middleware) => SUPPORT_RULE_MIDDLEWARES.has(middleware));
 }
 
-const baseProcedure = t.procedure.use(mapDatabaseErrors).use(refuseSupportSessions);
+/**
+ * Everything PostHog captures while a signed-in procedure runs is attributed to that user.
+ * A support session is attributed to the platform operator, not the impersonated member.
+ */
+const bindPostHogIdentity = t.middleware(({ ctx, next }) => {
+  const posthog = getPostHogClient();
+  const distinctId = isSupportSessionActor(ctx)
+    ? supportOperatorIdentity(ctx)?.platformUserId
+    : ctx.session?.user?.id;
+  if (!posthog || !distinctId) return next();
+  const sessionId = ctx.posthogSessionId;
+  return posthog.withContext({ distinctId, sessionId }, () =>
+    // AI calls a procedure makes read their identity from here.
+    aiActor.run({ distinctId, sessionId, browserSessionId: sessionId }, () => next())
+  );
+});
+
+const baseProcedure = t.procedure
+  .use(mapDatabaseErrors)
+  .use(refuseSupportSessions)
+  .use(bindPostHogIdentity);
 
 export const publicProcedure = baseProcedure;
 

@@ -13,6 +13,7 @@ import {
   workspaceTimezone,
 } from '@/lib/timezone';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { Prisma } from '@/generated/prisma/client';
 import { router, adminProcedure, assertModuleLicensed, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
@@ -388,6 +389,13 @@ export const financeRouter = router({
       entityId: invoice.id,
     });
 
+    await captureServerEvent('invoice_created', {
+      invoice_id: invoice.id,
+      total: Number(invoice.total),
+      currency: invoice.currency,
+      line_item_count: lineItems.length,
+    });
+
     return invoice;
   }),
 
@@ -685,7 +693,7 @@ export const financeRouter = router({
       const amount = round2(input.amount);
 
       // IMP-REST-03: return the event from the tx, fire it only AFTER commit.
-      const { result, paidEvent } = await ctx.db.$transaction(async (tx) => {
+      const { result, paidEvent, replayed } = await ctx.db.$transaction(async (tx) => {
         // Use the same invoice-row lock as updateInvoice so settlement and edits
         // cannot both proceed from stale status/total snapshots.
         await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${input.invoiceId} FOR UPDATE`;
@@ -737,6 +745,7 @@ export const financeRouter = router({
               status: invoice.status,
             },
             paidEvent: null,
+            replayed: true,
           };
         }
 
@@ -824,6 +833,7 @@ export const financeRouter = router({
         }
 
         return {
+          replayed: false,
           result: {
             payment,
             amountPaid: newPaid,
@@ -854,6 +864,15 @@ export const financeRouter = router({
           entityId: paidEvent.invoiceId,
         });
         emitEvent(ctx.db, ctx.entitlements, 'invoice.paid', webhookEvent);
+      }
+
+      if (!replayed) {
+        await captureServerEvent('invoice_payment_recorded', {
+          invoice_id: input.invoiceId,
+          amount,
+          currency: result.payment.currency,
+          fully_paid: result.status === 'PAID',
+        });
       }
 
       return result;

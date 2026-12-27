@@ -1,6 +1,7 @@
 import { formatDateRange, leaveDayCount } from '@/lib/team/leave-dates';
 import { workspaceToday } from '@/lib/timezone';
 import { z } from 'zod';
+import { captureServerEvent } from '@/lib/posthog-server';
 import { hasModule } from '@/lib/entitlements';
 import { hash, compare } from 'bcryptjs';
 import { TRPCError } from '@trpc/server';
@@ -481,6 +482,12 @@ export const teamRouter = router({
         emailDelivery = 'FAILED';
         console.error('[inviteMember] invite email failed.');
       }
+
+      await captureServerEvent('member_invited', {
+        role: input.role,
+        email_delivery: emailDelivery,
+        organization_id: workspaceId(ctx),
+      });
 
       return { id: user.id, inviteUrl, emailDelivery };
     }),
