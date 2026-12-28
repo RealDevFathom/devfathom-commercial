@@ -123,9 +123,9 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@electric-sql/pglite": "0.4.3",
+    "@electric-sql/pglite": "0.6.3",
     "@playwright/test": "1.65.1",
-    "@smithy/core": "3.43.0",
+    "@smithy/core": "3.43.3",
     "@tailwindcss/postcss": "^4",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
