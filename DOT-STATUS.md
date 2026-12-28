@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## Dec 28, 2026 · 9:25 a.m. PKT · Dependency PR count reconciliation
+
+GitHub shows **36 open issues and 42 open PRs** (up from 38 PRs). The four additions are Dependabot updates, not product fixes or Codex launches: [#3016](https://github.com/RealDevFathom/devfathom-commercial/pull/3016) at `0067229f`, [#3017](https://github.com/RealDevFathom/devfathom-commercial/pull/3017) at `b3eae5d6`, [#3018](https://github.com/RealDevFathom/devfathom-commercial/pull/3018) at `c13ae3e9`, [#3019](https://github.com/RealDevFathom/devfathom-commercial/pull/3019) at `386f6e9e`. Four existing dependency PR records also updated (#2969, #2971, #2988, #2989). No new product fix commits, merges to `develop`, or issue closures verified; totals since Dec 19 remain 71 merges and 9 closures. Cloud: 0 running, 0 queued, 26 completed, 1 interrupted (E03). No new assignment; dependency updates stay outside the pharmacy release work.
+
 ## Dec 27, 2026 · 9:55 p.m. PKT · Stock label OCR PR
 
 - Main turn `01a2b85c-8672-74ff-a8ef-b4c1c4ffa8e8` completed and pushed [#3015](https://github.com/RealDevFathom/devfathom-commercial/pull/3015), branch `codex/pharmacy-stock-label-ocr`, head `87fcef2f2ed3374fba4ee9b79be02d0bbdca0fec`, against `develop`. Local English Tesseract proposes batch, expiry, MRP and GTIN. Only confirmed missing batch/expiry may be saved through the existing action. No automatic stock, price or identity changes, no migration or paid OCR calls.
