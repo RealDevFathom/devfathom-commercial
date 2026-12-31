@@ -1,5 +1,13 @@
 # Dot · DevFathom work tracker
 
+## Dec 31, 2026 · 6:05 a.m. PKT · Expanded assignment check
+
+Checked the latest turn in **73 distinct task threads** (72 IDs from this tracker plus E03), up from the 11-thread watch list. **72 turns completed, 1 interrupted, 0 running, 0 queued.** This counts turns, not verified fixes. No new product push, PR, merge or closure found. GitHub: 36 open issues, 44 open PRs, 71 merges to `develop` and 9 closures since Dec 19.
+
+- [Main](codex://threads/6b208d0a-dfbc-83ee-8664-7e7927e8d13a) `01a2b85c-8672-74ff-a8ef-b4c1c4ffa8e8` completed. Main still owns integration and merges. No reassignment of Counter or Warehouse.
+- [E03](codex://threads/6b278ce0-78e4-83ee-962a-f226497f0076) `01a2927e-be0f-723b-afd2-6bf5483ffe8e` interrupted. #1755 remains open after [#2952](https://github.com/RealDevFathom/devfathom-commercial/pull/2952). E03 retains the signed-in browser checks: real background/resume and a late successful response after denial. Confirm fresh permission within 30 seconds, hidden figures on denial and no stale reappearance. Neither Main nor E03 accepts a follow-up from here. No replacement task launched.
+- Catalogue and import patches remain with the owners of #2388 and #2411. Do not duplicate implementation, move real data to Cloud, or treat automated checks as independent approval. Retained-database evidence, release checks and physical device/issuer acceptance remain outstanding. No deployment or live messaging.
+
 ## Dec 29, 2026 · 9:15 a.m. PKT · Dependency PR count reconciliation
 
 GitHub shows **36 open issues and 44 open PRs**, up from 42 PRs. The additions are Dependabot Docker updates: [#3020](https://github.com/RealDevFathom/devfathom-commercial/pull/3020) (Bun 1.5.0) and [#3021](https://github.com/RealDevFathom/devfathom-commercial/pull/3021) (LiveKit Server 1.14.1). Neither is a new pharmacy fix or Codex assignment. No new product commits, merges to `develop`, or issue closures verified; totals since Dec 19 remain 71 merges and 9 closures. Among 11 rechecked Codex turns: 0 running, 0 queued, 10 completed, and E03 still interrupted. No existing assignment or integration gate changed.
